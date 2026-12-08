@@ -933,6 +933,10 @@ impl AppShell {
                 // chat, which drops what was selected on the card.
                 let scope = card.read(cx).selection_scope();
                 window.close_selection_overlay(scope, cx);
+                if this.profile_card.as_ref() != Some(card) {
+                    // A card that is no longer the shown one: leave the current card alone.
+                    return;
+                }
                 this.profile_card = None;
                 this.restore_focus(window, cx);
                 cx.notify();
