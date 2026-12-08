@@ -1,8 +1,10 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::Utc;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::GlobalState;
+use gpui_kit::base::{GlobalState, SelectableText, TextSelection};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -36,6 +38,8 @@ const STATUS_LINES: usize = 3;
 const REPORTS_MAX_HEIGHT: f32 = 168.;
 const ACTION_HEIGHT: f32 = 30.;
 const SKELETON_HEIGHT: f32 = 10.;
+/// A press that moves less than this before release is a click, not a drag-select.
+const CLICK_SLOP: f32 = 4.;
 const SCHEDULE_MEETING: &str = "Schedule meeting";
 const EMAIL: &str = "Email";
 
@@ -52,6 +56,9 @@ pub struct ProfileCard {
     organization_open: bool,
     reports_open: bool,
     copied: CopiedMark,
+    /// Set by a left press on selectable text, read by the card's own press
+    /// handler further up the same event, which then lets the selection start.
+    text_press: Rc<Cell<bool>>,
     focus_handle: FocusHandle,
     _observation: Subscription,
 }
@@ -112,6 +119,7 @@ impl ProfileCard {
             organization_open: true,
             reports_open: false,
             copied: CopiedMark::default(),
+            text_press: Rc::default(),
             focus_handle,
             _observation: observation,
         }
@@ -146,10 +154,23 @@ impl ProfileCard {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
+            TextSelection::clear(window, cx);
             cx.emit(ProfileCardEvent::Close);
         }
+    }
+
+    /// Makes `element` show `text` as selectable text, copied with Ctrl+C like
+    /// message text. The id carries the person, so the next profile shown in
+    /// the card starts without the previous one's selection.
+    fn selectable(&self, element: Div, field: &str, text: impl Into<SharedString>) -> Div {
+        let press = self.text_press.clone();
+        let id = ElementId::Name(format!("profile-{field}-{}", self.user_id).into());
+        element
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, _, _| press.set(true))
+            .child(SelectableText::new(id, text))
     }
 
     fn display_name(&self, profile: Option<&PersonProfile>, cx: &App) -> String {
@@ -187,12 +208,15 @@ impl ProfileCard {
         let details = v_flex()
             .gap(px(1.))
             .children(profile.into_iter().flat_map(|profile| {
-                [&profile.job_title, &profile.department]
-                    .into_iter()
-                    .flatten()
-                    .filter(|text| !text.trim().is_empty())
-                    .map(|text| muted_line(text.clone()))
-                    .collect::<Vec<_>>()
+                [
+                    ("job-title", &profile.job_title),
+                    ("department", &profile.department),
+                ]
+                .into_iter()
+                .filter_map(|(field, text)| Some((field, text.as_ref()?)))
+                .filter(|(_, text)| !text.trim().is_empty())
+                .map(|(field, text)| self.selectable(muted_line(), field, text.clone()))
+                .collect::<Vec<_>>()
             }));
         let work_location = profile
             .and_then(|profile| profile.work_location)
@@ -205,7 +229,11 @@ impl ProfileCard {
                     .gap(px(5.))
                     .items_center()
                     .child(icon(glyph, 13., theme::text_muted()))
-                    .child(muted_line(work_location_label(location).to_owned()))
+                    .child(self.selectable(
+                        muted_line(),
+                        "work-location",
+                        work_location_label(location),
+                    ))
             });
         let loading = profile.is_none() && !failed;
         h_flex().gap(px(12.)).items_center().child(photo).child(
@@ -214,15 +242,18 @@ impl ProfileCard {
                 .min_w_0()
                 .gap(px(2.))
                 .child(
-                    div()
-                        .truncate()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text())
-                        .child(name),
+                    self.selectable(
+                        div()
+                            .truncate()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text()),
+                        "name",
+                        name,
+                    ),
                 )
                 .when(!subline.is_empty(), |column| {
-                    column.child(muted_line(subline))
+                    column.child(self.selectable(muted_line(), "status-line", subline))
                 })
                 .children(work_location)
                 .child(details)
@@ -247,12 +278,11 @@ impl ProfileCard {
             .text_color(foreground)
             .text_size(px(12.))
             .line_height(relative(1.4))
-            .child(
-                div()
-                    .line_clamp(STATUS_LINES)
-                    .text_ellipsis()
-                    .child(status.text.clone()),
-            )
+            .child(self.selectable(
+                div().line_clamp(STATUS_LINES).text_ellipsis(),
+                "status",
+                status.text.clone(),
+            ))
             .tooltip(move |window, cx| Tooltip::new(full_text.clone()).build(window, cx))
             .into_any_element()
     }
@@ -445,21 +475,29 @@ impl ProfileCard {
             .rounded(px(6.))
             .child(icon(glyph, 14., glyph_color))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .text_color(theme::text())
-                    .child(row.value),
+                self.selectable(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme::text()),
+                    &format!("contact-{index}"),
+                    row.value,
+                ),
             )
             .when(copyable, |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(theme::row_hover()))
                     .tooltip(|window, cx| Tooltip::new(tr("app_menu.copy")).build(window, cx))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.copy_contact(copy.clone(), cx)),
-                    )
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        // A drag selects part of the value instead of copying all of it.
+                        if is_plain_click(event)
+                            && TextSelection::selected_text(window, cx).is_empty()
+                        {
+                            this.copy_contact(copy.clone(), cx)
+                        }
+                    }))
             })
     }
 
@@ -661,14 +699,29 @@ struct EntryState {
 }
 
 fn muted_text(text: String) -> Div {
-    div()
-        .text_size(px(12.))
-        .text_color(theme::text_muted())
-        .child(text)
+    muted_style().child(text)
 }
 
-fn muted_line(text: String) -> Div {
-    muted_text(text).truncate()
+fn muted_style() -> Div {
+    div().text_size(px(12.)).text_color(theme::text_muted())
+}
+
+fn muted_line() -> Div {
+    muted_style().truncate()
+}
+
+/// A mouse click whose pointer stayed within `CLICK_SLOP`; keyboard and touch
+/// clicks always count.
+fn is_plain_click(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(click) => within_click_slop(click.down.position, click.up.position),
+        _ => true,
+    }
+}
+
+fn within_click_slop(down: Point<Pixels>, up: Point<Pixels>) -> bool {
+    let (dx, dy) = (f32::from(up.x - down.x), f32::from(up.y - down.y));
+    dx.hypot(dy) < CLICK_SLOP
 }
 
 fn skeleton(width_ratio: f32) -> Div {
@@ -763,6 +816,7 @@ impl Render for ProfileCard {
                 .child("Back")
                 .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
         });
+        let text_press = self.text_press.clone();
         let card = v_flex()
             .id("profile-card")
             .track_focus(&self.focus_handle)
@@ -774,7 +828,12 @@ impl Render for ProfileCard {
             .text_color(theme::text())
             .occlude()
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                // On text the press goes on to the window selection layer;
+                // anywhere else it must not start a selection behind the card.
+                if text_press.take() {
+                    return;
+                }
                 GlobalState::suppress_text_selection(cx);
                 cx.stop_propagation();
             })
@@ -813,7 +872,18 @@ impl Render for ProfileCard {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_call_tooltip, video_call_tooltip};
+    use gpui_kit::{point, px};
+
+    use super::{audio_call_tooltip, video_call_tooltip, within_click_slop};
+
+    #[test]
+    fn only_a_press_that_barely_moved_is_a_click() {
+        let down = point(px(10.), px(10.));
+        assert!(within_click_slop(down, down));
+        assert!(within_click_slop(down, point(px(12.), px(12.))));
+        assert!(!within_click_slop(down, point(px(14.), px(10.))));
+        assert!(!within_click_slop(down, point(px(10.), px(4.))));
+    }
 
     #[test]
     fn call_tooltips_use_the_teams_wording() {
