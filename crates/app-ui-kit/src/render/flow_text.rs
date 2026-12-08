@@ -818,15 +818,7 @@ impl Element for FlowText {
                 let (tooltip_layouts, tooltip_links) = (hover_layouts.clone(), self.links.clone());
                 tooltip.paint(
                     &prepaint.hitbox,
-                    move |position| {
-                        tooltip_layouts.iter().find_map(|(layout, start)| {
-                            let index = layout.index_for_position(position).ok()?;
-                            tooltip_links
-                                .iter()
-                                .find(|(range, _)| range.contains(&(start + index)))
-                                .map(|(_, url)| url.clone())
-                        })
-                    },
+                    move |position| url_at(&tooltip_layouts, &tooltip_links, position),
                     window,
                 );
             }
@@ -855,9 +847,9 @@ impl Element for FlowText {
         if self.links.is_empty() {
             return;
         }
-        let links = std::mem::take(&mut self.links);
+        let links = Rc::new(std::mem::take(&mut self.links));
         let hitbox = prepaint.hitbox.clone();
-        let layouts: Vec<(TextLayout, usize)> = prepaint
+        let layouts: Rc<[(TextLayout, usize)]> = prepaint
             .fragments
             .iter()
             .map(|painted| (painted.layout.clone(), painted.fragment.range.start))
@@ -872,7 +864,8 @@ impl Element for FlowText {
             if !phase.bubble() || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
                 return;
             }
-            if super::link_drag::dragging() || !TextSelection::selected_text(window, cx).is_empty()
+            if super::link_drag::suppress_click()
+                || !TextSelection::selected_text(window, cx).is_empty()
             {
                 return;
             }

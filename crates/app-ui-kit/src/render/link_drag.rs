@@ -34,11 +34,13 @@ pub(super) fn listen(
 ) {
 }
 
-/// Whether a link drag is running: the mouse-up a drop onto this window produces is not a click.
-pub(super) fn dragging() -> bool {
+/// Whether a left release is not a click on a link: the press it ends turned into a link
+/// drag. That covers the mouse-up GPUI makes for a drop onto this window during the drag, the
+/// release after Escape cancelled a drag, and one still queued when a quick flick began it.
+pub(super) fn suppress_click() -> bool {
     #[cfg(windows)]
     {
-        windows_drag::DRAGGING.get()
+        windows_drag::DRAGGED.get()
     }
     #[cfg(not(windows))]
     {
@@ -60,7 +62,10 @@ mod windows_drag {
 
     thread_local! {
         static PRESS: RefCell<Option<Press>> = const { RefCell::new(None) };
-        pub(super) static DRAGGING: Cell<bool> = const { Cell::new(false) };
+        /// Set when a press turns into a drag, cleared by the next left press: any left release
+        /// before that ends this press. Not cleared on that release: its listeners run in
+        /// paint order, and another link's click listener may run after the one clearing it.
+        pub(super) static DRAGGED: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Far outside every window: a release there hits no element.
@@ -78,6 +83,9 @@ mod windows_drag {
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
             if phase.capture() {
                 PRESS.set(None);
+                if event.button == MouseButton::Left {
+                    DRAGGED.set(false);
+                }
                 return;
             }
             // Alt+drag selects a link's text instead, as in a browser.
@@ -109,9 +117,17 @@ mod windows_drag {
             let rect = app_base::link_drag::drag_rect();
             let scale = window.scale_factor();
             let started = PRESS.with_borrow_mut(|press| {
-                press.take_if(|press| left_drag_rect(press.origin, event.position, rect, scale))
+                press.take_if(|press| {
+                    app_base::link_drag::past_drag_distance(
+                        press.origin,
+                        event.position,
+                        rect,
+                        scale,
+                    )
+                })
             });
             if let Some(press) = started {
+                DRAGGED.set(true);
                 start(press.url, window, cx);
             }
         });
@@ -122,30 +138,13 @@ mod windows_drag {
         });
     }
 
-    /// Whether the pointer moved more than the system drag distance (`rect`, physical
-    /// pixels either side) away from the press, on either axis.
-    pub(super) fn left_drag_rect(
-        origin: Point<Pixels>,
-        position: Point<Pixels>,
-        rect: (i32, i32),
-        scale: f32,
-    ) -> bool {
-        let moved = |from: Pixels, to: Pixels| ((to - from) / px(1.)).abs() * scale;
-        moved(origin.x, position.x) > rect.0 as f32 || moved(origin.y, position.y) > rect.1 as f32
-    }
-
     /// The drag loop is modal and pumps this window's messages, so it runs from a task,
     /// outside the event that asked for it.
     fn start(url: String, window: &mut Window, cx: &mut App) {
         window
             .spawn(cx, async move |cx| {
-                let began = cx
+                let still_pressed = cx
                     .update(|window, cx| {
-                        // Released before the task ran: no drag, the release was handled.
-                        if !app_base::link_drag::left_button_down() {
-                            return false;
-                        }
-                        DRAGGING.set(true);
                         TextSelection::clear(window, cx);
                         // The drag loop keeps the button-up from the window. Release the press
                         // now, where nothing is, so no element stays pressed or clicks later.
@@ -156,54 +155,29 @@ mod windows_drag {
                             click_count: 1,
                         };
                         window.dispatch_event(release.to_platform_input(), cx);
-                        true
+                        // Released already (its mouse-up may still be queued): no drag, and
+                        // `DRAGGED` keeps that mouse-up from opening the link.
+                        app_base::link_drag::left_button_down()
                     })
                     .unwrap_or(false);
-                if !began {
-                    return;
+                if still_pressed {
+                    app_base::link_drag::drag_url(&url);
                 }
-                app_base::link_drag::drag_url(&url);
-                DRAGGING.set(false);
-                cx.update(|window, _| window.refresh()).ok();
+                cx.update(|window, cx| {
+                    // GPUI still has the pointer where the release above put it: move it back
+                    // to where it is, so hover and the cursor follow it again.
+                    if let Some(position) = app_base::link_drag::cursor_position(window) {
+                        let moved = MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: window.modifiers(),
+                        };
+                        window.dispatch_event(moved.to_platform_input(), cx);
+                    }
+                    window.refresh();
+                })
+                .ok();
             })
             .detach();
-    }
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use gpui_kit::{point, px};
-
-    use super::windows_drag::left_drag_rect;
-
-    #[test]
-    fn a_drag_starts_only_past_the_system_distance_in_physical_pixels() {
-        let origin = point(px(100.), px(100.));
-        assert!(!left_drag_rect(
-            origin,
-            point(px(104.), px(96.)),
-            (4, 4),
-            1.
-        ));
-        assert!(left_drag_rect(
-            origin,
-            point(px(104.5), px(100.)),
-            (4, 4),
-            1.
-        ));
-        assert!(left_drag_rect(origin, point(px(100.), px(95.)), (4, 4), 1.));
-        // At 200 % a logical pixel is two physical ones.
-        assert!(!left_drag_rect(
-            origin,
-            point(px(102.), px(100.)),
-            (4, 4),
-            2.
-        ));
-        assert!(left_drag_rect(
-            origin,
-            point(px(102.5), px(100.)),
-            (4, 4),
-            2.
-        ));
     }
 }

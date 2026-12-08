@@ -111,6 +111,8 @@ pub fn link_preview_card(
             .cursor_pointer()
             .hover(|button| button.bg(theme::popup_hover()))
             .child(icon(IconName::Close, 14., theme::text_muted()))
+            // A press here is not one on the card: it must not start the card's link drag.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 close(window, cx);

@@ -511,7 +511,7 @@ impl Element for SelectableRichText {
         if self.links.is_empty() {
             return;
         }
-        let links = std::mem::take(&mut self.links);
+        let links = Rc::new(std::mem::take(&mut self.links));
         let (drag_layout, drag_links) = (layout.clone(), links.clone());
         link_drag::listen(
             hitbox,
@@ -523,7 +523,7 @@ impl Element for SelectableRichText {
             if !phase.bubble() || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
                 return;
             }
-            if link_drag::dragging() || !TextSelection::selected_text(window, cx).is_empty() {
+            if link_drag::suppress_click() || !TextSelection::selected_text(window, cx).is_empty() {
                 return;
             }
             if let Some(url) = link_at(&layout, &links, event.position)
