@@ -23,6 +23,7 @@ pub mod fuzzy;
 pub mod image_clipboard;
 pub mod image_view_math;
 pub mod inline_image;
+pub mod link_drag;
 #[cfg(target_os = "linux")]
 pub mod linux_desktop;
 #[cfg(target_os = "linux")]
