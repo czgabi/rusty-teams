@@ -1,5 +1,5 @@
 //! Width of the list column next to the rail (chats, teams, activity, calls, ...), which the
-//! user drags to resize. Kept in the local DB: Teams has no such setting.
+//! user drags to resize. Our own setting, kept in the local DB.
 
 use std::cell::Cell;
 
@@ -42,6 +42,15 @@ pub fn fit(wanted: f32, viewport_width: f32) -> f32 {
     wanted.clamp(MIN_WIDTH, widest)
 }
 
+/// The width the user asked for, kept between the bounds but not fitted to the window, so a
+/// narrow window does not overwrite a wider preference. [`fit`] applies the window at render.
+pub fn clamp(wanted: f32) -> f32 {
+    if wanted.is_nan() {
+        return SIDEBAR_WIDTH;
+    }
+    wanted.clamp(MIN_WIDTH, MAX_WIDTH)
+}
+
 pub fn load(store: &Store) -> f32 {
     store
         .meta(META_KEY)
@@ -57,7 +66,7 @@ pub fn save(store: &Store, width: f32) {
 
 fn parse(text: &str) -> Option<f32> {
     let width: f32 = text.trim().parse().ok()?;
-    width.is_finite().then(|| width.clamp(MIN_WIDTH, MAX_WIDTH))
+    width.is_finite().then(|| clamp(width))
 }
 
 #[cfg(test)]
@@ -88,6 +97,17 @@ mod tests {
         assert_eq!(fit(SIDEBAR_WIDTH, 640.), SIDEBAR_WIDTH);
         assert_eq!(fit(MAX_WIDTH, 640.), SIDEBAR_WIDTH);
         assert_eq!(fit(MIN_WIDTH, 640.), MIN_WIDTH);
+    }
+
+    #[test]
+    fn clamp_keeps_a_wide_preference_a_narrow_window_cannot_draw() {
+        let window = 900.;
+        assert_eq!(clamp(500.), 500.);
+        assert!(fit(clamp(500.), window) < 500.);
+        assert_eq!(fit(clamp(500.), WIDE_WINDOW), 500.);
+        assert_eq!(clamp(100.), MIN_WIDTH);
+        assert_eq!(clamp(2000.), MAX_WIDTH);
+        assert_eq!(clamp(f32::NAN), SIDEBAR_WIDTH);
     }
 
     #[test]
