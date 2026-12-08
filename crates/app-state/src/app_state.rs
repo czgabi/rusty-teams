@@ -1556,8 +1556,8 @@ impl AppState {
                 self.resolve_changed_avatars(user_ids, cx)
             }
             BackendEvent::Core(CoreEvent::FoldersChanged) => self.reload_sidebar_after_sync(cx),
-            // Nothing reads it; it used to trigger only a directory reload.
-            BackendEvent::Core(CoreEvent::Error { .. }) => {}
+            // The engine's own error text ("cannot ...: <error>"), no message content.
+            BackendEvent::Core(CoreEvent::Error { message }) => log::warn!("sync: {message}"),
             BackendEvent::Typing(event) => self.apply_typing(event, cx),
             BackendEvent::Live(live) => {
                 if self.live == live {
