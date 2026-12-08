@@ -1099,28 +1099,32 @@ impl AppState {
         if self.keeps_unread(conversation_id) {
             self.keep_unread = None;
         }
-        if self.mode.demo {
-            if let Some(chat) = self
-                .sidebar
-                .chats
-                .iter()
-                .find(|chat| chat.id == conversation_id)
-            {
-                let mut read = chat.clone();
-                read.unread = false;
-                let _ = self.store.upsert_chats(&[read]);
-                self.reload_sidebar(cx);
+        let engine = match (self.mode.demo, self.mode.read_only, self.engine.clone()) {
+            (true, _, _) => None,
+            (false, false, Some(engine)) => Some(engine),
+            _ => return,
+        };
+        let read_at = chrono::Utc::now();
+        let chat = self
+            .sidebar
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == conversation_id);
+        match chat {
+            Some(chat) => {
+                chat.unread = false;
+                chat.last_read_at = Some(read_at);
             }
-            return;
+            None if self.mode.demo => return,
+            None => {}
         }
-        if self.mode.read_only {
-            return;
+        if !self.mode.demo {
+            self.directory.unread_counts.remove(conversation_id);
+            self.directory.unread_importance.remove(conversation_id);
         }
-        if let Some(engine) = self.engine.clone() {
-            let _ = self
-                .store
-                .mark_chat_read(conversation_id, chrono::Utc::now());
-            self.reload_sidebar(cx);
+        let chat_id = conversation_id.to_owned();
+        self.save_read_state(move |store| store.mark_chat_read(&chat_id, read_at), cx);
+        if let Some(engine) = engine {
             let conversation_id = conversation_id.to_owned();
             drop(crate::runtime::spawn(async move {
                 engine.mark_read(&conversation_id).await
@@ -1132,8 +1136,17 @@ impl AppState {
         if self.mode.read_only {
             return;
         }
-        let _ = self.store.mark_channel_read(channel_id);
-        self.reload_sidebar(cx);
+        if let Some(channel) = self
+            .sidebar
+            .teams
+            .iter_mut()
+            .flat_map(|team| team.channels.iter_mut())
+            .find(|channel| channel.id == channel_id)
+        {
+            channel.unread = false;
+        }
+        let owned_id = channel_id.to_owned();
+        self.save_read_state(move |store| store.mark_channel_read(&owned_id), cx);
         if self.mode.demo {
             return;
         }
@@ -1143,6 +1156,28 @@ impl AppState {
                 engine.mark_read(&channel_id).await
             }));
         }
+    }
+
+    /// Shows a read state already patched in memory at once, writes it to the store off the UI
+    /// thread, then reloads the sidebar in the background to reconcile. Loads that started before
+    /// the write finished are dropped, so they cannot bring the old state back.
+    fn save_read_state(
+        &mut self,
+        write: impl FnOnce(&Store) -> store::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_load.local_change();
+        cx.emit(AppEvent::Sidebar);
+        cx.notify();
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = cx.background_spawn(async move { write(&store) }).await;
+            let _ = this.update(cx, |state, cx| {
+                state.sidebar_load.local_change();
+                state.reload_sidebar_after_sync(cx);
+            });
+        })
+        .detach();
     }
 
     pub fn mark_all_channels_read(&mut self, cx: &mut Context<Self>) {

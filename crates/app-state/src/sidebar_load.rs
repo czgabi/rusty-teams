@@ -190,6 +190,33 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn mark_read_shows_at_once_and_writes_in_the_background(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .upsert_chats(&[ChatRecord {
+                unread: true,
+                ..chat("unread")
+            }])
+            .unwrap();
+        let mode = Mode {
+            demo: true,
+            ..Mode::default()
+        };
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), mode)));
+        let unread_in_memory = |cx: &mut TestAppContext| {
+            cx.update(|cx| app.read(cx).sidebar.chats.iter().any(|chat| chat.unread))
+        };
+        cx.update(|cx| app.update(cx, |state, cx| state.reload_sidebar(cx)));
+        assert!(unread_in_memory(cx));
+        cx.update(|cx| app.update(cx, |state, cx| state.mark_chat_read("unread", cx)));
+        assert!(!unread_in_memory(cx));
+        cx.run_until_parked();
+        assert!(!unread_in_memory(cx));
+        assert!(!store.chat("unread").unwrap().unwrap().unread);
+    }
+
+    #[gpui_kit::test]
     fn a_synced_sidebar_loads_in_the_background_and_bursts_load_once_more(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
