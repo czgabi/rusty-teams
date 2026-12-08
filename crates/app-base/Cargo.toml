@@ -58,7 +58,7 @@ tray-icon = { version = "0.21", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # The local patch (scripts/gpui-windows-patches) adds allow_nested_dispatch for the link drag.
-gpui-pre-windows = "=0.3.8"
+gpui-pre-windows = { version = "=0.3.8", default-features = false }
 libc = "0.2"
 rodio = { version = "0.22", default-features = false, features = ["playback", "mp3"] }
 windows = { version = "0.62", features = [

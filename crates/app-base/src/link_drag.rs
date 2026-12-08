@@ -136,6 +136,8 @@ mod windows_drag {
             let window = GetActiveWindow();
             let window = (!window.is_invalid()).then_some(window);
             // Foreground tasks run nested in the loop. The caller holds no App borrow.
+            // The opt-in lasts until the next dispatch, so start no other modal loop
+            // in this task after the drag returns.
             gpui_windows::allow_nested_dispatch();
             // No drop source of our own: the shell's default one ends the drag on button-up
             // and cancels it on Escape.

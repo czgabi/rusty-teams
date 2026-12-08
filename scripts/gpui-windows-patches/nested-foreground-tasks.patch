@@ -2,6 +2,8 @@ Foreground tasks keep running inside a task's modal loop (OLE drag and drop).
 The app calls gpui_windows::allow_nested_dispatch() right before the loop; see its doc comment.
 Wake-up coalescing (`wake_posted`) is unchanged otherwise. Rule: no message pumping inside an
 App borrow, nested tasks update the App themselves.
+Not compatible with the gpui `profiler`/`bench-support` features: a nested task consumes
+THREAD_TIMINGS.running and the outer save_task_timing expect panics. The app enables neither.
 
 diff -ruN a/src/dispatcher.rs b/src/dispatcher.rs
 --- a/src/dispatcher.rs
