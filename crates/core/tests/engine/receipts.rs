@@ -81,6 +81,7 @@ async fn one_on_one_read_up_to_horizon() {
         engine.receipt_state(CHAT, "m0001"),
         teams_core::ReceiptState::Read {
             readers: vec![teams_core::ReceiptReader {
+                user_id: "user-ada".into(),
                 name: "Ada Example".into(),
                 at: base() + Duration::minutes(9),
             }],

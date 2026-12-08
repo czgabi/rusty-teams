@@ -304,6 +304,8 @@ pub struct ConversationView {
     recent: Entity<emoji::Recent>,
     picker: Entity<ReactionPicker>,
     reaction_details: Option<ReactionDetails>,
+    /// The own message whose "Read by" popover is open.
+    read_by_open: Option<String>,
     highlighted_message: Option<String>,
     fetched_jump: Option<String>,
     loading_post: Option<String>,
@@ -828,6 +830,7 @@ impl ConversationView {
             cx.observe_keystrokes(|this, event, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.close_reaction_details(cx);
+                    this.close_read_by(cx);
                     this.close_context_menu(false, cx);
                 }
             }),
@@ -894,6 +897,7 @@ impl ConversationView {
             recent,
             picker,
             reaction_details: None,
+            read_by_open: None,
             highlighted_message: None,
             fetched_jump: None,
             loading_post: None,
@@ -977,6 +981,7 @@ impl ConversationView {
             AppEvent::Selection if self.pinned => {}
             AppEvent::Selection => {
                 self.reaction_details = None;
+                self.read_by_open = None;
                 let (new_chat, selection) = {
                     let state = self.app.read(cx);
                     (state.new_chat, state.selection.clone())
@@ -1668,6 +1673,11 @@ impl ConversationView {
             delete: own.then(|| action(|this, key, _, cx| this.delete(key, cx))),
             mark_unread: (in_chat && !own)
                 .then(|| action(|this, key, _, cx| this.mark_unread_from(key, cx))),
+            read_by: (own && !message.deleted)
+                .then_some(message.read_by.as_ref())
+                .flatten()
+                .filter(|lists| !lists.read.is_empty() || !lists.unread.is_empty())
+                .map(|_| action(|this, key, _, cx| this.open_read_by(key, cx))),
             refresh_card,
             delegate,
             manage_agents,
@@ -2090,7 +2100,10 @@ impl Render for ConversationView {
                     .flex_1()
                     .min_h_0()
                     .child(record_bounds(&self.timeline_bounds, timeline_top_inset))
-                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.close_reaction_details(cx)))
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                        this.close_reaction_details(cx);
+                        this.close_read_by(cx);
+                    }))
                     .child(body)
                     .children(typing_line.map(|line| {
                         div()
@@ -2161,6 +2174,10 @@ impl Render for ConversationView {
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                 if this.reaction_details.is_some() {
                     this.close_reaction_details(cx);
+                    cx.stop_propagation();
+                }
+                if this.read_by_open.is_some() {
+                    this.close_read_by(cx);
                     cx.stop_propagation();
                 }
             }))

@@ -8,6 +8,7 @@ use crate::chat_settings_actions::shown_receipt;
 use crate::data::{existing_one_on_one, is_one_on_one, others};
 use crate::notice::short_error;
 use crate::people::{Names, local_names, local_names_fingerprint, stored_names};
+use crate::read_by::ReadBy;
 use crate::read_state::{ReadTrigger, missed_before_fetch, plan_read};
 use crate::rows::{
     Delivery, MessageRow, Receipt, Row, RowContext, StartInfo, assign_series, changed_indices,
@@ -849,7 +850,7 @@ impl ConversationView {
         } else {
             rows.extend(local.into_iter().map(|row| Row::Message(Box::new(row))));
         }
-        let (mut receipts, receipt_labels) = self.receipts(&records, cx);
+        let (mut receipts, receipt_labels, mut read_by) = self.receipts(&records, cx);
         if self.track_receipt_fades(&mut receipts) {
             self.schedule_fade_end(cx);
         }
@@ -859,6 +860,7 @@ impl ConversationView {
             {
                 message.receipt = receipts.get(&message.key).copied().unwrap_or_default();
                 message.receipt_label = receipt_labels.get(&message.key).cloned();
+                message.read_by = read_by.remove(&message.key);
                 if let Some((_, previews)) = self
                     .sent_previews
                     .iter()
@@ -908,6 +910,7 @@ impl ConversationView {
         }
         let old_rows = std::mem::replace(&mut *self.rows.borrow_mut(), new_rows);
         self.drop_stale_reaction_details();
+        self.drop_stale_read_by();
         let new_len = self.rows.borrow().len();
         let in_feed = self.in_feed();
         let older_anchor = self.older_anchor.take().and_then(|key| {
@@ -1244,26 +1247,63 @@ impl ConversationView {
         &self,
         records: &[MessageRecord],
         cx: &App,
-    ) -> (HashMap<String, Receipt>, HashMap<String, String>) {
+    ) -> (
+        HashMap<String, Receipt>,
+        HashMap<String, String>,
+        HashMap<String, ReadBy>,
+    ) {
         let settings = self.app.read(cx).account_chat_settings();
-        let (mut receipts, mut labels) = self.raw_receipts(records, cx);
+        let (mut receipts, mut labels, mut read_by) = self.raw_receipts(records, cx);
         for receipt in receipts.values_mut() {
             *receipt = shown_receipt(&settings, *receipt);
         }
-        labels.retain(|key, _| {
+        let shown = |key: &String| {
             receipts
                 .get(key)
                 .is_some_and(|receipt| *receipt != Receipt::Hidden)
-        });
-        (receipts, labels)
+        };
+        labels.retain(|key, _| shown(key));
+        read_by.retain(|key, _| shown(key));
+        (receipts, labels, read_by)
     }
     pub(super) fn raw_receipts(
         &self,
         records: &[MessageRecord],
         cx: &App,
-    ) -> (HashMap<String, Receipt>, HashMap<String, String>) {
+    ) -> (
+        HashMap<String, Receipt>,
+        HashMap<String, String>,
+        HashMap<String, ReadBy>,
+    ) {
         let state = self.app.read(cx);
-        if state.mode.demo {
+        let chat = records.first().and_then(|first| {
+            state
+                .sidebar
+                .chats
+                .iter()
+                .find(|chat| chat.id == first.conversation_id)
+        });
+        let my_user_id = self.my_user_id(cx);
+        let mut read_by = HashMap::new();
+        let mut list_readers = |message_id: &str, receipt_state: &teams_core::ReceiptState| {
+            let lists = chat
+                .zip(my_user_id.as_deref())
+                .and_then(|(chat, me)| crate::read_by::read_by(receipt_state, chat, me));
+            if let Some(lists) = lists {
+                read_by.insert(message_id.to_owned(), lists);
+            }
+        };
+        // Demo chats with stored horizons go the engine's way, the others mark all but the newest as read.
+        let demo_horizons = state
+            .mode
+            .demo
+            .then(|| {
+                let conversation_id = &records.first()?.conversation_id;
+                let horizons = state.store.read_horizons(conversation_id).ok()?;
+                (!horizons.is_empty()).then_some(horizons)
+            })
+            .flatten();
+        if state.mode.demo && demo_horizons.is_none() {
             let read_ids = crate::demo::read_message_ids(records);
             let receipts: HashMap<String, Receipt> = records
                 .iter()
@@ -1287,18 +1327,29 @@ impl ConversationView {
                     (key.clone(), label.to_owned())
                 })
                 .collect();
-            return (receipts, labels);
+            return (receipts, labels, read_by);
         }
-        let Some(engine) = state.engine.as_ref() else {
-            return (HashMap::new(), HashMap::new());
-        };
+        let engine = state.engine.as_ref();
+        if engine.is_none() && demo_horizons.is_none() {
+            return (HashMap::new(), HashMap::new(), read_by);
+        }
         let mut receipts = HashMap::new();
         let mut labels = HashMap::new();
         for record in records {
-            let receipt_state = engine.receipt_state_for(record);
+            let receipt_state = match (engine, &demo_horizons) {
+                (Some(engine), _) => engine.receipt_state_for(record),
+                (None, Some(horizons)) => teams_core::receipt_state_from(
+                    my_user_id.as_deref().unwrap_or_default(),
+                    horizons,
+                    chat.map(|chat| chat.members.as_slice()).unwrap_or_default(),
+                    record,
+                ),
+                (None, None) => teams_core::ReceiptState::Unknown,
+            };
             if let Some(label) = crate::rows::receipt_label(&receipt_state) {
                 labels.insert(record.message_id.clone(), label);
             }
+            list_readers(&record.message_id, &receipt_state);
             let receipt = match receipt_state {
                 teams_core::ReceiptState::Read { .. } => Receipt::Read,
                 teams_core::ReceiptState::Sent => Receipt::Sent,
@@ -1306,7 +1357,31 @@ impl ConversationView {
             };
             receipts.insert(record.message_id.clone(), receipt);
         }
-        (receipts, labels)
+        (receipts, labels, read_by)
+    }
+    pub(super) fn open_read_by(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.read_by_open = Some(key.to_owned());
+        cx.notify();
+    }
+    pub(super) fn close_read_by(&mut self, cx: &mut Context<Self>) {
+        if self.read_by_open.take().is_some() {
+            cx.notify();
+        }
+    }
+    /// Closes the popover once its message has no lists any more, e.g. after read receipts were turned off.
+    fn drop_stale_read_by(&mut self) {
+        let Some(key) = self.read_by_open.as_deref() else {
+            return;
+        };
+        let present = self
+            .rows
+            .borrow()
+            .iter()
+            .flat_map(Row::messages)
+            .any(|message| message.key == key && message.read_by.is_some());
+        if !present {
+            self.read_by_open = None;
+        }
     }
     pub(super) fn track_receipt_fades(&mut self, receipts: &mut HashMap<String, Receipt>) -> bool {
         let Some(current) = self.current.as_ref() else {

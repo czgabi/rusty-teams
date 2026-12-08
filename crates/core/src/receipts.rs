@@ -15,6 +15,8 @@ pub const DEFAULT_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptReader {
+    /// The bare user id of the horizon, matches `MemberRecord::user_id`.
+    pub user_id: String,
     pub name: String,
     pub at: DateTime<Utc>,
 }
@@ -31,6 +33,7 @@ pub enum ReceiptState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OtherMember {
+    user_id: String,
     name: String,
     read_until: DateTime<Utc>,
     read_at: DateTime<Utc>,
@@ -113,6 +116,7 @@ fn build(
                 .map(|member| member.display_name.clone())
                 .unwrap_or_default();
             OtherMember {
+                user_id: user_id.to_owned(),
                 name,
                 read_until: horizon.read_until,
                 read_at: horizon.read_at.unwrap_or(horizon.read_until),
@@ -152,6 +156,7 @@ fn state_of(receipts: &ConversationReceipts, record: &MessageRecord) -> ReceiptS
         .iter()
         .filter(|member| member.read_until >= record.created_at)
         .map(|member| ReceiptReader {
+            user_id: member.user_id.clone(),
             name: member.name.clone(),
             at: member.read_at,
         })
@@ -168,6 +173,18 @@ fn state_of(receipts: &ConversationReceipts, record: &MessageRecord) -> ReceiptS
         readers,
         total_others: receipts.total_others,
     }
+}
+
+/// The receipt of one message from stored horizons, for callers without an engine (demo data).
+pub fn receipt_state_from(
+    my_user_id: &str,
+    horizons: &[ReadHorizonRecord],
+    members: &[store::MemberRecord],
+    record: &MessageRecord,
+) -> ReceiptState {
+    build(my_user_id, horizons, members).map_or(ReceiptState::Unknown, |receipts| {
+        state_of(&receipts, record)
+    })
 }
 
 impl<R: Remote> SyncEngine<R> {

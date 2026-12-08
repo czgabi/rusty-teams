@@ -8,7 +8,7 @@ use gpui_kit::{App, Entity};
 use store::{
     ChannelLayoutRecord, ChannelMentions, ChannelNotificationLevel, ChannelNotifications,
     ChannelRecord, ChannelTabRecord, ChatRecord, MemberRecord, MessageImportance, MessageRecord,
-    Store, TeamLayoutRecord, TeamRecord,
+    ReadHorizonRecord, Store, TeamLayoutRecord, TeamRecord,
 };
 use teams_core::{
     ANNOUNCEMENT_BANNER_TYPE, Activity, ActivityHorizons, ActivityItem, ActivitySnapshot,
@@ -689,6 +689,23 @@ pub fn first_unread(conversation_id: &str) -> Option<String> {
     (conversation_id == UNREAD_CHAT).then(|| "u3".to_owned())
 }
 
+/// Mara and Jonas read the newest own message of the release chat, Priya stopped before it, Lea only read the morning.
+fn release_read_horizons() -> Vec<ReadHorizonRecord> {
+    let horizon =
+        |user_id: &str, read_until: DateTime<Utc>, read_at: DateTime<Utc>| ReadHorizonRecord {
+            member_id: format!("8:orgid:{user_id}"),
+            read_until,
+            read_at: Some(read_at),
+        };
+    vec![
+        horizon(DEMO_USER_ID, at(0, 13, 52), at(0, 13, 52)),
+        horizon(MARA_ID, at(0, 13, 52), at(0, 13, 53)),
+        horizon(JONAS_ID, at(0, 13, 51), at(0, 13, 55)),
+        horizon(PRIYA_ID, at(0, 13, 40), at(0, 13, 41)),
+        horizon(LEA_ID, at(0, 9, 5), at(0, 9, 20)),
+    ]
+}
+
 pub fn read_message_ids(records: &[MessageRecord]) -> std::collections::HashSet<String> {
     let newest = records.iter().max_by_key(|record| record.created_at);
     records
@@ -917,6 +934,7 @@ pub fn seed(store: &Store) {
     let _ = store.set_meta("me_user_id", DEMO_USER_ID);
     let _ = store.set_meta("me_display_name", DEMO_USER_NAME);
     let _ = store.upsert_messages(&release_messages());
+    let _ = store.set_read_horizons(RELEASE_CHAT, &release_read_horizons());
     let _ = store.upsert_messages(&unread_messages());
     let _ = store.upsert_messages(&channel_messages());
     let _ = store.upsert_messages(&priority_messages());

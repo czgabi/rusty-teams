@@ -92,6 +92,7 @@ pub fn pending_row(
         delivery,
         receipt: Receipt::Hidden,
         receipt_label: None,
+        read_by: None,
         own: true,
         forwarded: false,
         translation: None,

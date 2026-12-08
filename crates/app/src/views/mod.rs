@@ -86,6 +86,7 @@ pub mod quick_view_pane;
 pub mod rail;
 pub mod reaction_picker;
 pub mod reaction_pills;
+pub mod read_by_popover;
 pub mod recap_tab;
 mod rsvp_menu;
 pub mod scheduled_toolbar;

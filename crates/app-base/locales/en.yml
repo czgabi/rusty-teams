@@ -787,6 +787,9 @@ sidebar:
     mentions_empty: "No mentions yet. When someone @mentions you, it shows up here."
     drafts_empty: No drafts. Messages you start and do not send show up here.
     saved_empty: No saved messages. Use Save message in the ... menu of a message.
+read_by:
+  title: Read by
+  not_read: Not read yet
 shortcuts:
   title: Keyboard shortcuts
   group:

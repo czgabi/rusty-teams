@@ -21,6 +21,7 @@ use crate::post_follow::follow_label;
 use crate::rows::reaction_glyph;
 use crate::share_outlook::SHARE_TO_OUTLOOK_LABEL;
 use crate::theme::{self, ElevatedSurface as _};
+use app_base::ui_locale::tr;
 
 const TRANSLATION_LABEL: &str = "Translation";
 const AGENTS_LABEL: &str = "Agents";
@@ -62,6 +63,8 @@ pub struct MessageMenu {
     pub edit: Option<Action>,
     pub delete: Option<Action>,
     pub mark_unread: Option<Action>,
+    /// Own messages in 1:1 and group chats while read receipts are shown.
+    pub read_by: Option<Action>,
     pub refresh_card: Option<Action>,
     pub delegate: Vec<DelegateEntry>,
     pub manage_agents: Option<Action>,
@@ -218,6 +221,7 @@ pub struct MenuActions {
     edit: Option<Action>,
     delete: Option<Action>,
     mark_unread: Option<Action>,
+    read_by: Option<Action>,
     refresh_card: Option<Action>,
     share_to_outlook: Option<Action>,
     delegate: Vec<DelegateEntry>,
@@ -243,6 +247,7 @@ impl MenuActions {
             edit: menu.edit.clone(),
             delete: menu.delete.clone(),
             mark_unread: menu.mark_unread.clone(),
+            read_by: menu.read_by.clone(),
             refresh_card: menu.refresh_card.clone(),
             share_to_outlook: menu.share_to_outlook.clone(),
             delegate: menu.delegate.clone(),
@@ -354,6 +359,13 @@ impl MenuActions {
         popup = popup.separator();
         if let Some(mark_unread) = self.mark_unread.clone() {
             popup = popup.item(item("Mark as unread", IconName::EyeOff, mark_unread));
+        }
+        if let Some(read_by) = self.read_by.clone() {
+            popup = popup.item(
+                PopupMenuItem::new(tr("read_by.title"))
+                    .icon(IconName::CheckCheck)
+                    .on_click(move |_, window, cx| read_by(window, cx)),
+            );
         }
         if let Some(share_to_outlook) = self.share_to_outlook.clone() {
             popup = popup.item(item(
