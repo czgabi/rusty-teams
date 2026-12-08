@@ -154,23 +154,17 @@ impl ProfileCard {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
-            TextSelection::clear(window, cx);
             cx.emit(ProfileCardEvent::Close);
         }
     }
 
-    /// Makes `element` show `text` as selectable text, copied with Ctrl+C like
-    /// message text. The id carries the person, so the next profile shown in
-    /// the card starts without the previous one's selection.
+    /// The id carries the person, so the next profile shown in the card
+    /// starts without the previous one's selection.
     fn selectable(&self, element: Div, field: &str, text: impl Into<SharedString>) -> Div {
-        let press = self.text_press.clone();
         let id = ElementId::Name(format!("profile-{field}-{}", self.user_id).into());
-        element
-            .cursor_text()
-            .on_mouse_down(MouseButton::Left, move |_, _, _| press.set(true))
-            .child(SelectableText::new(id, text))
+        selectable_text(element, id, text.into(), &self.text_press)
     }
 
     fn display_name(&self, profile: Option<&PersonProfile>, cx: &App) -> String {
@@ -491,10 +485,7 @@ impl ProfileCard {
                     .hover(|row| row.bg(theme::row_hover()))
                     .tooltip(|window, cx| Tooltip::new(tr("app_menu.copy")).build(window, cx))
                     .on_click(cx.listener(move |this, event, window, cx| {
-                        // A drag selects part of the value instead of copying all of it.
-                        if is_plain_click(event)
-                            && TextSelection::selected_text(window, cx).is_empty()
-                        {
+                        if copies_on_click(event, window, cx) {
                             this.copy_contact(copy.clone(), cx)
                         }
                     }))
@@ -710,6 +701,38 @@ fn muted_line() -> Div {
     muted_style().truncate()
 }
 
+/// Makes `element` show `text` as selectable text, copied with Ctrl+C like
+/// message text. The inner box hugs the text, so the I-beam and a press that
+/// starts a selection cover the text and not the blank space beside it.
+fn selectable_text(element: Div, id: ElementId, text: SharedString, press: &Rc<Cell<bool>>) -> Div {
+    let press = press.clone();
+    element.flex().child(
+        div()
+            .min_w_0()
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, _, _| press.set(true))
+            .child(SelectableText::new(id, text)),
+    )
+}
+
+/// The card's own left press. On its text the press goes on to the window
+/// selection layer; anywhere else it must not start a selection.
+fn card_press(text_press: Rc<Cell<bool>>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) {
+    move |_, _, cx| {
+        if text_press.take() {
+            return;
+        }
+        GlobalState::suppress_text_selection(cx);
+        cx.stop_propagation();
+    }
+}
+
+/// A contact row copies its whole value only on a plain click, not at the end
+/// of a drag that selected part of it.
+fn copies_on_click(event: &ClickEvent, window: &mut Window, cx: &mut App) -> bool {
+    is_plain_click(event) && TextSelection::selected_text(window, cx).is_empty()
+}
+
 /// A mouse click whose pointer stayed within `CLICK_SLOP`; keyboard and touch
 /// clicks always count.
 fn is_plain_click(event: &ClickEvent) -> bool {
@@ -816,7 +839,6 @@ impl Render for ProfileCard {
                 .child("Back")
                 .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
         });
-        let text_press = self.text_press.clone();
         let card = v_flex()
             .id("profile-card")
             .track_focus(&self.focus_handle)
@@ -828,15 +850,7 @@ impl Render for ProfileCard {
             .text_color(theme::text())
             .occlude()
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                // On text the press goes on to the window selection layer;
-                // anywhere else it must not start a selection behind the card.
-                if text_press.take() {
-                    return;
-                }
-                GlobalState::suppress_text_selection(cx);
-                cx.stop_propagation();
-            })
+            .on_mouse_down(MouseButton::Left, card_press(self.text_press.clone()))
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .children(back)
             .child(header)
@@ -872,9 +886,126 @@ impl Render for ProfileCard {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{point, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
-    use super::{audio_call_tooltip, video_call_tooltip, within_click_slop};
+    use gpui_kit::base::{SelectableText, TextSelection};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Context, InteractiveElement as _,
+        IntoElement, MouseButton, ParentElement as _, Point, Render,
+        StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, WindowBounds,
+        WindowOptions, div, point, px, size,
+    };
+
+    use super::{
+        audio_call_tooltip, card_press, copies_on_click, selectable_text, video_call_tooltip,
+        within_click_slop,
+    };
+
+    const VALUE: &str = "ann@example.com";
+
+    /// A card with one copyable contact row, over chat text.
+    struct CardOverChat {
+        press: Rc<Cell<bool>>,
+    }
+
+    impl Render for CardOverChat {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = div()
+                .id("row")
+                .w(px(300.))
+                .on_click(|event, window, cx| {
+                    if copies_on_click(event, window, cx) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(VALUE.to_owned()));
+                    }
+                })
+                .child(selectable_text(
+                    div(),
+                    "value".into(),
+                    VALUE.into(),
+                    &self.press,
+                ));
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(60.))
+                        .w(px(400.))
+                        .child(SelectableText::new("chat", "chat message")),
+                )
+                .child(
+                    div()
+                        .id("card")
+                        .absolute()
+                        .top_0()
+                        .w(px(300.))
+                        .h(px(40.))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, card_press(self.press.clone()))
+                        .child(row),
+                )
+        }
+    }
+
+    fn mount(cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(400.), px(100.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|_| CardOverChat {
+                    press: Rc::default(),
+                })
+            })
+            .expect("open test window")
+            .0
+        })
+    }
+
+    /// Drags from `from` to `to` and answers the selected text and the clipboard.
+    fn drag(cx: &mut TestAppContext, from: (f32, f32), to: (f32, f32)) -> (String, Option<String>) {
+        let handle = mount(cx);
+        let selected = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.drag(point(px(from.0), px(from.1)), point(px(to.0), px(to.1)), cx);
+                window.render_frame(cx);
+                TextSelection::selected_text(window, cx)
+            })
+            .unwrap();
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        (selected, clipboard)
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_inside_a_contact_value_selects_without_copying(cx: &mut TestAppContext) {
+        let (selected, clipboard) = drag(cx, (2., 10.), (60., 10.));
+        assert!(
+            !selected.is_empty() && VALUE.starts_with(&selected),
+            "{selected:?}"
+        );
+        assert_eq!(clipboard, None);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_contact_value_copies_all_of_it(cx: &mut TestAppContext) {
+        let (selected, clipboard) = drag(cx, (20., 10.), (21., 11.));
+        assert_eq!(selected, "");
+        assert_eq!(clipboard.as_deref(), Some(VALUE));
+    }
+
+    #[gpui_kit::test]
+    fn a_press_beside_short_text_selects_nothing(cx: &mut TestAppContext) {
+        let (selected, _) = drag(cx, (280., 10.), (200., 68.));
+        assert_eq!(selected, "");
+    }
 
     #[test]
     fn only_a_press_that_barely_moved_is_a_click() {
