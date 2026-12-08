@@ -154,7 +154,7 @@ pub fn whiteboard_stage(app: &Entity<AppState>, model: &CallModel) -> Option<Any
             .items_center()
             .justify_center()
             .gap(px(12.))
-            .rounded(px(STAGE_RADIUS))
+            .rounded(theme::radius(STAGE_RADIUS))
             .bg(hsla(0., 0., 0.04, 1.))
             .text_color(theme::white())
             .child(icon(IconName::Pencil, 56., theme::white()))

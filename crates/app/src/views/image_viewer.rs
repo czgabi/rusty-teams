@@ -187,7 +187,7 @@ fn control_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(BUTTON_RADIUS))
+        .rounded(theme::radius(BUTTON_RADIUS))
         .text_color(white())
         .when(enabled, |button| {
             button
@@ -948,7 +948,7 @@ impl ImageViewer {
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
-                    .rounded(px(THUMBNAIL_RADIUS))
+                    .rounded(theme::radius(THUMBNAIL_RADIUS))
                     .bg(white().opacity(0.08))
                     .when(!current, |frame| frame.opacity(0.7))
                     .map(|frame| match path {

@@ -247,6 +247,71 @@ settings:
     app_icon: App icon
     app_icon_detail_windows: "Shown in the title bar, taskbar and tray. Pinned shortcuts keep the icon of the .exe"
     app_icon_detail: "Shown in the title bar, taskbar and tray"
+    corner_radius:
+      title: Corner roundness
+      detail: "How round panels, cards, buttons and messages are"
+      sharp: Sharp
+      subtle: Subtle
+      default: Default
+      rounder: Rounder
+      round: Round
+    icon_size:
+      title: Icon size
+      detail: Size of the icons in Rusty Teams
+      default: Default
+      large: Large
+      larger: Larger
+    colors:
+      title: Custom colors
+      detail: "Change the colors of the current scheme. Dark and light keep their own colors"
+      detail_high_contrast: High contrast always uses its own colors
+      customize: Customize
+      done: Done
+      reset: Reset color
+      reset_all: Reset all colors
+      custom: Custom
+      default: Default
+      contrast: Contrast
+      contrast_detail: "Make text and borders stand out more or less from the background"
+      contrast_lower: Lower contrast
+      contrast_higher: Higher contrast
+      low_contrast: "Text contrast is %{ratio}:1, below the recommended 4.5:1"
+      group:
+        surfaces: SURFACES AND BORDERS
+        text: TEXT
+        accent: ACCENT
+        messages: MESSAGES
+        status: STATUS
+      field:
+        background: Window background
+        surface: Panels
+        surface_raised: Raised surfaces
+        row_hover: Row hover
+        popup: Menus and dialogs
+        popup_hover: Menu hover
+        reply_surface: Replies and quotes
+        border: Borders
+        border_strong: Strong borders
+        foreground: Text
+        text_strong: Strong text
+        text_soft: Soft text
+        text_muted: Muted text
+        text_faint: Faint text
+        accent: Accent
+        accent_text: Accent text
+        accent_soft: Soft accent
+        accent_strong: Strong accent
+        on_accent: Text on accent
+        bubble_own: Your messages
+        bubble_other: "Others' messages"
+        reaction_on_own: Reactions on your messages
+        mention_background: Mentions
+        mention_background_own: Mentions in your messages
+        own_meta: Time in your messages
+        own_read: Read receipt
+        green: "Green (available, success)"
+        red: "Red (busy, errors)"
+        amber: "Amber (away, warnings)"
     language:
       title: Language
       detail: Language for Rusty Teams and controls

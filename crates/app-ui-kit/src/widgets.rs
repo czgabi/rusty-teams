@@ -20,14 +20,19 @@ impl Unread {
 }
 
 pub fn icon(name: IconName, size: f32, color: Hsla) -> Icon {
-    Icon::new(name).size(px(size)).text_color(color)
+    Icon::new(name)
+        .size(px(theme::icon_size(size)))
+        .text_color(color)
 }
 
 pub fn filled_icon(name: IconName, size: f32, color: Hsla) -> Icon {
     let path = name
         .path()
         .replacen("icons/", app_base::assets::FILLED_PREFIX, 1);
-    Icon::empty().path(path).size(px(size)).text_color(color)
+    Icon::empty()
+        .path(path)
+        .size(px(theme::icon_size(size)))
+        .text_color(color)
 }
 
 pub fn menu_icon(name: IconName) -> Icon {
@@ -37,7 +42,7 @@ pub fn menu_icon(name: IconName) -> Icon {
 pub fn symbol(name: &str, size: f32, color: Hsla) -> Icon {
     Icon::empty()
         .path(format!("symbols/{name}.svg"))
-        .size(px(size))
+        .size(px(theme::icon_size(size)))
         .text_color(color)
 }
 

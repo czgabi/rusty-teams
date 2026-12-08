@@ -422,13 +422,13 @@ impl DevicesView {
                             .items_center()
                             .justify_center()
                             .overflow_hidden()
-                            .rounded(px(PREVIEW_RADIUS))
+                            .rounded(theme::radius(PREVIEW_RADIUS))
                             .bg(theme::surface())
                             .children(image.map(|image| {
                                 img(ImageSource::Render(image))
                                     .size_full()
                                     .object_fit(ObjectFit::Cover)
-                                    .rounded(px(PREVIEW_RADIUS))
+                                    .rounded(theme::radius(PREVIEW_RADIUS))
                             })),
                     )
                     .child(

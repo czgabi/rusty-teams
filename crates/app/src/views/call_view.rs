@@ -308,7 +308,7 @@ fn video_tile(
         .h(px(size.height))
         .flex_none()
         .overflow_hidden()
-        .rounded(px(TILE_RADIUS))
+        .rounded(theme::radius(TILE_RADIUS))
         .bg(theme::row_hover())
         .border_2()
         .border_color(if speaking {
@@ -324,7 +324,7 @@ fn video_tile(
                 } else {
                     ObjectFit::Cover
                 })
-                .rounded(px(TILE_RADIUS)),
+                .rounded(theme::radius(TILE_RADIUS)),
         )
         .child(name_plate(size, name))
         .when(muted, |tile| tile.child(mute_badge()))
@@ -779,7 +779,7 @@ fn share_source_item(
             .flex_none()
             .w(px(width))
             .h(px(height))
-            .rounded(px(THUMBNAIL_RADIUS))
+            .rounded(theme::radius(THUMBNAIL_RADIUS))
             .bg(theme::popup_hover())
             .flex()
             .items_center()
@@ -789,7 +789,7 @@ fn share_source_item(
                 img(ImageSource::Render(image.clone()))
                     .size_full()
                     .object_fit(ObjectFit::Contain)
-                    .rounded(px(THUMBNAIL_RADIUS)),
+                    .rounded(theme::radius(THUMBNAIL_RADIUS)),
             ),
             None => preview.child(
                 gpui_kit::component::Icon::new(fallback.clone())
@@ -1020,7 +1020,7 @@ fn shows_pop_out(call: &ActiveCall) -> bool {
 
 fn leave_group(app: &Entity<AppState>, model: &CallModel) -> AnyElement {
     let leave = leave_button(app, model, "call-leave", false)
-        .rounded(px(LEAVE_RADIUS))
+        .rounded(theme::radius(LEAVE_RADIUS))
         .debug_selector(|| "shell/islands/main/call-header/leave".into());
     if !has_leave_menu(model) {
         return leave.into_any_element();
@@ -1048,7 +1048,7 @@ fn leave_menu(app: &Entity<AppState>, model: &CallModel) -> impl IntoElement {
         .p_0()
         .w(px(SPLIT_CHEVRON_WIDTH + 4.))
         .h(px(LEAVE_HEIGHT))
-        .rounded_r(px(LEAVE_RADIUS))
+        .rounded_r(theme::radius(LEAVE_RADIUS))
         .child(
             div()
                 .id("call-leave-menu-face")
@@ -1056,7 +1056,7 @@ fn leave_menu(app: &Entity<AppState>, model: &CallModel) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_r(px(LEAVE_RADIUS))
+                .rounded_r(theme::radius(LEAVE_RADIUS))
                 .bg(theme::red())
                 .cursor_pointer()
                 .hover(|face| face.opacity(0.85))

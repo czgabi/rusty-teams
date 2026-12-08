@@ -37,7 +37,7 @@ pub(super) fn tool_face(
         .items_center()
         .justify_center()
         .gap(px(3.))
-        .rounded(px(TOOL_RADIUS))
+        .rounded(theme::radius(TOOL_RADIUS))
         .cursor_pointer()
         .hover(|face| face.bg(theme::row_hover()))
         .child(icon(glyph, TOOL_ICON, color))
@@ -56,7 +56,7 @@ pub(super) fn tool_trigger(button_id: &'static str, face: Stateful<Div>) -> Butt
         .p_0()
         .w(px(TOOL_WIDTH))
         .h(px(TOOL_HEIGHT))
-        .rounded(px(TOOL_RADIUS))
+        .rounded(theme::radius(TOOL_RADIUS))
         .child(face)
 }
 
@@ -66,7 +66,7 @@ pub(super) fn split_chevron(button_id: &'static str, face_id: &'static str) -> B
         .p_0()
         .w(px(SPLIT_CHEVRON_WIDTH))
         .h(px(TOOL_HEIGHT))
-        .rounded(px(TOOL_RADIUS))
+        .rounded(theme::radius(TOOL_RADIUS))
         .child(
             div()
                 .id(face_id)
@@ -75,7 +75,7 @@ pub(super) fn split_chevron(button_id: &'static str, face_id: &'static str) -> B
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(TOOL_RADIUS))
+                .rounded(theme::radius(TOOL_RADIUS))
                 .hover(|face| face.bg(theme::row_hover()))
                 .child(icon(IconName::ChevronDown, CHEVRON_ICON, theme::text())),
         )

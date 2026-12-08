@@ -89,7 +89,7 @@ fn zoom_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(BUTTON_RADIUS))
+        .rounded(theme::radius(BUTTON_RADIUS))
         .child(symbol(glyph, BUTTON_ICON, theme::text()))
         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         .when(!enabled, |button| button.opacity(DISABLED_OPACITY))

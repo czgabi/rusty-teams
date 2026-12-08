@@ -4,6 +4,7 @@ mod appearance;
 mod caldav_form;
 mod calendar;
 mod calls;
+mod color_editor;
 mod chats;
 mod devices;
 mod dialog;
@@ -16,6 +17,8 @@ mod notifications;
 mod regional;
 mod rows;
 
+#[cfg(test)]
+pub use color_editor::{EDITOR_TAG as COLOR_EDITOR_TAG, FIRST_PICKER_TAG, TOGGLE_TAG as COLOR_TOGGLE_TAG};
 #[cfg(test)]
 pub use dialog::metrics;
 pub use dialog::{SettingsDialog, SettingsDialogEvent};

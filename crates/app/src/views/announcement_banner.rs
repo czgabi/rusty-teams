@@ -46,7 +46,7 @@ pub fn banner_frame(background: &BannerBackground, directory: &Directory) -> Div
         .items_center()
         .justify_center()
         .px(px(HEADLINE_INSET))
-        .rounded(px(BANNER_RADIUS))
+        .rounded(theme::radius(BANNER_RADIUS))
         .overflow_hidden();
     match background {
         BannerBackground::Color(color) => frame.bg(banner_fill(color)),

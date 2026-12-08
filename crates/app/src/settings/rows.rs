@@ -129,7 +129,7 @@ pub fn row() -> Div {
         .py(px(ROW_PADDING))
         .gap(px(ROW_GAP))
         .items_center()
-        .rounded(px(ROW_RADIUS))
+        .rounded(theme::radius(ROW_RADIUS))
 }
 
 pub fn control_row(
@@ -155,7 +155,7 @@ pub fn stacked_field(
         .px(px(ROW_INSET))
         .py(px(ROW_PADDING))
         .gap(px(6.))
-        .rounded(px(ROW_RADIUS))
+        .rounded(theme::radius(ROW_RADIUS))
         .child(
             div()
                 .text_size(px(14.))
@@ -222,7 +222,7 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> 
         .flex()
         .flex_none()
         .items_center()
-        .rounded(px(BUTTON_RADIUS))
+        .rounded(theme::radius(BUTTON_RADIUS))
         .border_1()
         .border_color(theme::border_strong())
         .cursor_pointer()

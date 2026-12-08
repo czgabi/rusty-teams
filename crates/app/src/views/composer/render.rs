@@ -183,7 +183,7 @@ impl Composer {
                 .gap(px(12.))
                 .items_center()
                 .px(px(12.))
-                .rounded(px(10.))
+                .rounded(theme::radius(10.))
                 .bg(theme::row_hover())
                 .child(match edit.scheduled {
                     Some(_) => {
@@ -243,7 +243,7 @@ impl Composer {
                 .gap(px(12.))
                 .items_center()
                 .px(px(12.))
-                .rounded(px(10.))
+                .rounded(theme::radius(10.))
                 .bg(theme::row_hover())
                 .child(icon(IconName::Undo2, 14., theme::accent_text()))
                 .child(
@@ -298,7 +298,7 @@ impl Render for Composer {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .child(symbol("send", COMPOSER_ICON_SIZE, theme::text()))
             .on_mouse_down(
                 MouseButton::Right,
@@ -355,7 +355,7 @@ impl Render for Composer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .cursor_pointer()
                 .when(format_open, |button| button.bg(theme::popup_hover()))
                 .hover(|button| button.bg(theme::popup_hover()))
@@ -891,7 +891,7 @@ impl Render for Composer {
                             .debug_selector(|| COMPOSER_BOX_TAG.into())
                             .relative()
                             .w_full()
-                            .rounded(px(12.))
+                            .rounded(theme::radius(12.))
                             .bg(theme::surface_raised())
                             .border_1()
                             .border_color(if focused {

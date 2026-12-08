@@ -105,7 +105,7 @@ fn local_image(image: &LocalImage, id: ElementId) -> Stateful<Img> {
     img(bounded(image.image.clone()))
         .id(id)
         .size_full()
-        .rounded(px(IMAGE_RADIUS))
+        .rounded(theme::radius(IMAGE_RADIUS))
         .object_fit(ObjectFit::Cover)
 }
 
@@ -126,7 +126,7 @@ fn image_view(
         .h(px(height))
         .max_w(relative(1.))
         .flex_none()
-        .rounded(px(IMAGE_RADIUS))
+        .rounded(theme::radius(IMAGE_RADIUS))
         .overflow_hidden();
     let Some(entry) = directory.image(&image.url) else {
         if let Some(sent) = sent_preview {
@@ -176,7 +176,7 @@ fn image_view(
             img(preview(entry.path.clone()))
                 .id(image_id)
                 .size_full()
-                .rounded(px(IMAGE_RADIUS))
+                .rounded(theme::radius(IMAGE_RADIUS))
                 .object_fit(ObjectFit::Cover),
         )
         .when(clip, |frame| frame.child(play_badge()))
@@ -255,7 +255,7 @@ fn local_image_view(image: &LocalImage, id: String) -> AnyElement {
         .h(px(height))
         .max_w(relative(1.))
         .flex_none()
-        .rounded(px(IMAGE_RADIUS))
+        .rounded(theme::radius(IMAGE_RADIUS))
         .overflow_hidden()
         .child(local_image(image, image_id))
         .into_any_element()
@@ -277,7 +277,7 @@ fn save_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(SAVE_BUTTON_RADIUS))
+        .rounded(theme::radius(SAVE_BUTTON_RADIUS))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .when(look.clickable, |button| {
             button

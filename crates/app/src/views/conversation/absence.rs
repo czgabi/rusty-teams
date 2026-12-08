@@ -33,7 +33,7 @@ impl ConversationView {
                 .h(px(NOTICE_HEIGHT))
                 .gap(px(8.))
                 .items_center()
-                .rounded(px(NOTICE_RADIUS))
+                .rounded(theme::radius(NOTICE_RADIUS))
                 .bg(theme::accent().opacity(NOTICE_TINT))
                 .debug_selector(|| ABSENCE_NOTICE_TAG.into())
                 .child(

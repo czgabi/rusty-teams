@@ -47,7 +47,7 @@ pub(super) fn code_block_view(
     v_flex()
         .w_full()
         .overflow_hidden()
-        .rounded(px(CODE_RADIUS))
+        .rounded(theme::radius(CODE_RADIUS))
         .bg(theme::code_surface())
         .border_1()
         .border_color(theme::code_header_border())

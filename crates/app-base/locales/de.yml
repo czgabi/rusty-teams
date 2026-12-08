@@ -247,6 +247,71 @@ settings:
     app_icon: App-Symbol
     app_icon_detail_windows: "In Titelleiste, Taskleiste und Infobereich. Angeheftete Verknüpfungen behalten das Symbol der .exe"
     app_icon_detail: "In Titelleiste, Taskleiste und Infobereich"
+    corner_radius:
+      title: Eckenrundung
+      detail: "Wie rund Bereiche, Karten, Schaltflächen und Nachrichten sind"
+      sharp: Eckig
+      subtle: Leicht
+      default: Standard
+      rounder: Runder
+      round: Rund
+    icon_size:
+      title: Symbolgrösse
+      detail: Grösse der Symbole in Rusty Teams
+      default: Standard
+      large: Gross
+      larger: Grösser
+    colors:
+      title: Eigene Farben
+      detail: "Farben des aktuellen Schemas ändern. Dunkel und Hell behalten eigene Farben"
+      detail_high_contrast: Hoher Kontrast verwendet immer eigene Farben
+      customize: Anpassen
+      done: Fertig
+      reset: Farbe zurücksetzen
+      reset_all: Alle Farben zurücksetzen
+      custom: Eigene
+      default: Standard
+      contrast: Kontrast
+      contrast_detail: "Text und Rahmen stärker oder schwächer vom Hintergrund abheben"
+      contrast_lower: Weniger Kontrast
+      contrast_higher: Mehr Kontrast
+      low_contrast: "Textkontrast ist %{ratio}:1, unter den empfohlenen 4,5:1"
+      group:
+        surfaces: FLÄCHEN UND RAHMEN
+        text: TEXT
+        accent: AKZENT
+        messages: NACHRICHTEN
+        status: STATUS
+      field:
+        background: Fensterhintergrund
+        surface: Bereiche
+        surface_raised: Erhöhte Flächen
+        row_hover: Zeile beim Zeigen
+        popup: Menüs und Dialoge
+        popup_hover: Menü beim Zeigen
+        reply_surface: Antworten und Zitate
+        border: Rahmen
+        border_strong: Starke Rahmen
+        foreground: Text
+        text_strong: Betonter Text
+        text_soft: Weicher Text
+        text_muted: Gedämpfter Text
+        text_faint: Blasser Text
+        accent: Akzent
+        accent_text: Akzenttext
+        accent_soft: Weicher Akzent
+        accent_strong: Starker Akzent
+        on_accent: Text auf Akzent
+        bubble_own: Eigene Nachrichten
+        bubble_other: Nachrichten anderer
+        reaction_on_own: Reaktionen auf eigene Nachrichten
+        mention_background: Erwähnungen
+        mention_background_own: Erwähnungen in eigenen Nachrichten
+        own_meta: Uhrzeit in eigenen Nachrichten
+        own_read: Lesebestätigung
+        green: "Grün (verfügbar, Erfolg)"
+        red: "Rot (beschäftigt, Fehler)"
+        amber: "Gelb (abwesend, Warnungen)"
     language:
       title: Sprache
       detail: Sprache für Rusty Teams und Steuerelemente

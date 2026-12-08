@@ -56,7 +56,7 @@ fn panel(dialog: &TaskDialogState, cx: &App) -> Div {
         .m(px(PANEL_MARGIN))
         .p(px(PANEL_PADDING))
         .gap(px(HEADER_GAP))
-        .rounded(px(PANEL_RADIUS))
+        .rounded(theme::radius(PANEL_RADIUS))
         .dialog_surface()
         .text_color(theme::text())
         .occlude()

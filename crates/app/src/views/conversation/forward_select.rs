@@ -123,7 +123,7 @@ impl ConversationView {
                     .p(px(BAR_PADDING))
                     .gap(px(BAR_PADDING))
                     .items_center()
-                    .rounded(px(BAR_RADIUS))
+                    .rounded(theme::radius(BAR_RADIUS))
                     .bg(theme::surface_raised())
                     .child(
                         h_flex()
@@ -163,7 +163,7 @@ fn next_button(enabled: bool, cx: &mut Context<ConversationView>) -> Stateful<Di
         .flex_none()
         .px(px(16.))
         .items_center()
-        .rounded(px(BUTTON_RADIUS))
+        .rounded(theme::radius(BUTTON_RADIUS))
         .bg(theme::accent())
         .text_color(theme::on_accent())
         .text_size(px(13.))

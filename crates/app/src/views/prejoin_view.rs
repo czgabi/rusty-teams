@@ -341,7 +341,7 @@ impl PrejoinView {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .rounded(px(PREVIEW_RADIUS))
+            .rounded(theme::radius(PREVIEW_RADIUS))
             .bg(theme::background())
             .child(face)
     }

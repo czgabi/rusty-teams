@@ -407,7 +407,7 @@ impl HelpView {
                     .flex_1()
                     .min_h_0()
                     .p(px(PREVIEW_PADDING))
-                    .rounded(px(PREVIEW_RADIUS))
+                    .rounded(theme::radius(PREVIEW_RADIUS))
                     .dialog_surface()
                     .overflow_y_scrollbar()
                     .child(self.preview_body(preview, cx)),

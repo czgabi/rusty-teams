@@ -14,7 +14,7 @@ pub(super) fn table_view(table: &CardTable, id: &str, context: &CardContext) -> 
     v_flex()
         .w_full()
         .overflow_hidden()
-        .rounded(px(GRID_RADIUS))
+        .rounded(theme::radius(GRID_RADIUS))
         .when(table.show_grid_lines, |grid| {
             grid.border_1().border_color(grid_color)
         })

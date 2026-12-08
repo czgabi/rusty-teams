@@ -56,7 +56,7 @@ fn card(proposal: &MeetingProposal, now: DateTime<Utc>) -> Div {
         .mt(px(CARD_MARGIN))
         .p(px(CARD_PADDING))
         .gap(px(CARD_GAP))
-        .rounded(px(CARD_RADIUS))
+        .rounded(theme::radius(CARD_RADIUS))
         .bg(theme::row_hover())
         .debug_selector(|| MEETING_PROPOSAL_CARD.into())
         .child(

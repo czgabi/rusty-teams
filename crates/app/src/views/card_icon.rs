@@ -173,7 +173,7 @@ pub(super) fn glyph_view(name: &str, size: f32, color: Hsla) -> AnyElement {
             .child(
                 div()
                     .size(px(size * UNKNOWN_GLYPH_RATIO))
-                    .rounded(px(UNKNOWN_GLYPH_RADIUS))
+                    .rounded(theme::radius(UNKNOWN_GLYPH_RADIUS))
                     .bg(theme::text_muted()),
             )
             .into_any_element(),
