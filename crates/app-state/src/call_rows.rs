@@ -89,7 +89,7 @@ pub struct MeetingInfo {
 
 pub struct CallNames<'a> {
     pub my_user_id: Option<&'a str>,
-    pub names: &'a HashMap<String, String>,
+    pub names: &'a crate::people::Names,
 }
 
 impl CallNames<'_> {
@@ -606,7 +606,7 @@ mod tests {
     fn cards(records: &[MessageRecord], meeting: &MeetingInfo) -> Vec<CallCard> {
         let events: Vec<Option<CallEvent>> = records.iter().map(teams_core::call_event).collect();
         let timeline = CallTimeline::with_records(&events, &records.iter().collect::<Vec<_>>());
-        let names = names();
+        let names = crate::people::Names::from(names());
         let lookup = CallNames {
             my_user_id: Some("me"),
             names: &names,
@@ -819,7 +819,7 @@ mod tests {
 
     #[test]
     fn calls_read_like_teams_and_my_recording_is_in_my_onedrive() {
-        let names = HashMap::new();
+        let names = crate::people::Names::default();
         let lookup = CallNames {
             my_user_id: Some("me"),
             names: &names,

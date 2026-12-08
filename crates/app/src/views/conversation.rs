@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
@@ -226,13 +227,15 @@ struct Current {
     window_request: Option<String>,
 }
 
-/// Read once instead of on every rebuild, send and reaction. Cleared when the chat list, the
-/// directory or account settings change (see `on_app_event`).
+/// Read once instead of on every rebuild, send and reaction. `my_user_id` and the skin tone are
+/// read again after chat-list, directory and refresh events; the names only when the people they
+/// come from changed (see `forget_row_constants`).
 #[derive(Default)]
 struct RowConstants {
     my_user_id: Option<String>,
     skin_tone: Option<u8>,
-    names: Option<HashMap<String, String>>,
+    /// Every locally known name, with the `local_names_fingerprint` it was built at.
+    names: Option<(Arc<HashMap<String, String>>, u64)>,
 }
 
 struct ReactionDetails {
@@ -1038,7 +1041,7 @@ impl ConversationView {
                     return;
                 }
                 // `me` comes from the directory.
-                self.forget_row_constants();
+                self.forget_row_constants(cx);
                 self.refresh_reactor_names(cx);
                 cx.notify();
             }
@@ -1064,7 +1067,7 @@ impl ConversationView {
             | AppEvent::Call => {}
             AppEvent::Refresh => {
                 // A skin tone change arrives as a plain refresh.
-                self.forget_row_constants();
+                self.forget_row_constants(cx);
                 cx.notify();
             }
             AppEvent::LiveMeeting => cx.notify(),
@@ -1095,7 +1098,7 @@ impl ConversationView {
             }
             AppEvent::Sidebar => {
                 // Members and names come from the chat list; a sync may also bring the skin tone.
-                self.forget_row_constants();
+                self.forget_row_constants(cx);
                 self.reload_channel_tabs(cx);
                 self.mark_read(ReadTrigger::Incoming, cx);
                 self.refresh_reactor_names(cx);

@@ -7,7 +7,7 @@ use crate::app_state::{Selection, selection_title};
 use crate::chat_settings_actions::shown_receipt;
 use crate::data::{existing_one_on_one, is_one_on_one, others};
 use crate::notice::short_error;
-use crate::people::{local_names, stored_names};
+use crate::people::{Names, local_names, local_names_fingerprint, stored_names};
 use crate::read_state::{ReadTrigger, missed_before_fetch, plan_read};
 use crate::rows::{
     Delivery, MessageRow, Receipt, Row, RowContext, StartInfo, assign_series, changed_indices,
@@ -543,19 +543,33 @@ impl ConversationView {
             .skin_tone
             .get_or_insert_with(|| teams_core::skin_tone(&self.app.read(cx).store))
     }
-    fn known_names(&self, cx: &App) -> HashMap<String, String> {
-        self.row_constants
-            .borrow_mut()
-            .names
-            .get_or_insert_with(|| local_names(self.app.read(cx)))
-            .clone()
+    pub(super) fn known_names(&self, cx: &App) -> Arc<HashMap<String, String>> {
+        let mut constants = self.row_constants.borrow_mut();
+        let (names, _) = constants.names.get_or_insert_with(|| {
+            let app = self.app.read(cx);
+            let fingerprint =
+                local_names_fingerprint(app.directory.me.as_ref(), &app.sidebar.chats);
+            (Arc::new(local_names(app)), fingerprint)
+        });
+        names.clone()
     }
-    pub(super) fn forget_row_constants(&self) {
-        *self.row_constants.borrow_mut() = RowConstants::default();
+    /// Reads `my_user_id` and the skin tone again on next use. The names are rebuilt only when
+    /// `me` or a chat member changed, not on every unread or preview change of the chat list.
+    pub(super) fn forget_row_constants(&self, cx: &App) {
+        let mut constants = self.row_constants.borrow_mut();
+        constants.my_user_id = None;
+        constants.skin_tone = None;
+        if let Some((_, fingerprint)) = constants.names {
+            let app = self.app.read(cx);
+            if local_names_fingerprint(app.directory.me.as_ref(), &app.sidebar.chats) != fingerprint
+            {
+                constants.names = None;
+            }
+        }
     }
     pub(super) fn row_context(&self, cx: &App) -> RowContext {
         let now = Local::now();
-        let names = self.known_names(cx);
+        let names = Names::new(self.known_names(cx));
         let app = self.app.read(cx);
         let card_overrides = self
             .current
@@ -778,14 +792,13 @@ impl ConversationView {
             .collect();
         // `context.names` already holds every locally known name, so only the store is left.
         for (user_id, name) in stored_names(&self.app.read(cx).store, &unnamed_ids) {
-            context.names.entry(user_id).or_insert(name);
+            context.names.insert_missing(user_id, name);
         }
         for record in records {
-            if let (Some(user_id), Some(name)) = (&record.sender_id, &record.sender_name) {
-                context
-                    .names
-                    .entry(user_id.clone())
-                    .or_insert_with(|| name.clone());
+            if let (Some(user_id), Some(name)) = (&record.sender_id, &record.sender_name)
+                && !context.names.contains_key(user_id)
+            {
+                context.names.insert_missing(user_id.clone(), name.clone());
             }
         }
         context

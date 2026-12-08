@@ -5,7 +5,7 @@ use super::super::reaction_picker::PickHandler;
 use super::super::reaction_pills::{ReactionControls, ReactionPopover};
 use crate::emoticons;
 use crate::notice::short_error;
-use crate::people::resolve_names;
+use crate::people::stored_names;
 use crate::reaction_model::UNKNOWN_REACTOR;
 use crate::rows::{
     Row, api_reaction, apply_pending_reactions, has_own_reaction, own_reaction_glyph,
@@ -36,8 +36,16 @@ impl ConversationView {
         if unknown.is_empty() {
             return;
         }
-        let names = resolve_names(self.app.read(cx), &unknown);
-        if !names.is_empty() {
+        // Same lookup as `complete_context`: the kept names first, then the store.
+        let known = self.known_names(cx);
+        let missing: Vec<String> = unknown
+            .iter()
+            .filter(|user_id| !known.contains_key(*user_id))
+            .cloned()
+            .collect();
+        if missing.len() < unknown.len()
+            || !stored_names(&self.app.read(cx).store, &missing).is_empty()
+        {
             self.rebuild(false, cx);
         }
     }
