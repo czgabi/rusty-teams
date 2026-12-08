@@ -1534,12 +1534,12 @@ impl AppState {
                 self.apply_own_status(status, cx);
                 self.reload_directory();
             }
-            BackendEvent::Core(_) => {
-                if !self.mode.demo {
-                    self.reload_directory();
-                }
-                cx.emit(AppEvent::Directory);
+            BackendEvent::Core(CoreEvent::AvatarsChanged { user_ids }) => {
+                self.resolve_changed_avatars(user_ids, cx)
             }
+            BackendEvent::Core(CoreEvent::FoldersChanged) => self.reload_sidebar_after_sync(cx),
+            // Nothing reads it; it used to trigger only a directory reload.
+            BackendEvent::Core(CoreEvent::Error { .. }) => {}
             BackendEvent::Typing(event) => self.apply_typing(event, cx),
             BackendEvent::Live(live) => {
                 if self.live == live {

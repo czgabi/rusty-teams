@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use gpui_kit::*;
 use store::{ChatRecord, MessageImportance, Sidebar, Store};
@@ -6,11 +7,16 @@ use store::{ChatRecord, MessageImportance, Sidebar, Store};
 use crate::app_state::{AppState, Selection};
 use crate::data;
 
+/// Avatar batches arrive in bursts at startup; their photos are read together after this.
+const AVATAR_SETTLE: Duration = Duration::from_millis(50);
+
 #[derive(Default)]
 pub struct SidebarLoad {
     running: bool,
     requested_again: bool,
     local_changes: u64,
+    changed_avatars: HashSet<String>,
+    avatars_running: bool,
 }
 
 impl SidebarLoad {
@@ -84,6 +90,67 @@ impl AppState {
         .detach();
     }
 
+    /// Photos stored by an avatar fetch batch: read from the store off the UI thread, a burst of
+    /// batches together, and shown for the people still waiting for one. Avatars without a
+    /// photo stay pending until their request finishes (`request_avatars`).
+    pub(crate) fn resolve_changed_avatars(
+        &mut self,
+        user_ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_load.changed_avatars.extend(user_ids);
+        if self.sidebar_load.avatars_running {
+            return;
+        }
+        self.sidebar_load.avatars_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AVATAR_SETTLE).await;
+                let Ok((store, wanted)) = this.update(cx, |state, _| {
+                    let changed = std::mem::take(&mut state.sidebar_load.changed_avatars);
+                    let wanted: Vec<String> = changed
+                        .into_iter()
+                        .filter(|user_id| is_pending(state, user_id))
+                        .collect();
+                    (state.store.clone(), wanted)
+                }) else {
+                    return;
+                };
+                let cached = cx
+                    .background_spawn(async move {
+                        wanted
+                            .into_iter()
+                            .filter_map(|user_id| {
+                                data::cached_avatar(&store, &user_id)
+                                    .map(|avatar| (user_id, avatar))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                let again = this.update(cx, |state, cx| {
+                    let mut changed = false;
+                    for (user_id, avatar) in cached {
+                        if is_pending(state, &user_id) {
+                            state.directory.set_avatar(&user_id, avatar);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        cx.emit(crate::app_state::AppEvent::Directory);
+                        cx.notify();
+                    }
+                    let again = !state.sidebar_load.changed_avatars.is_empty();
+                    state.sidebar_load.avatars_running = again;
+                    again
+                });
+                if !matches!(again, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn adopt_synced_sidebar(&mut self, loaded: LoadedSidebar, cx: &mut Context<Self>) {
         let selected = match &self.selection {
             Some(Selection::Chat(chat_id)) => Some(chat_id.clone()),
@@ -108,6 +175,13 @@ impl AppState {
             self.leave_removed_selection(next, cx);
         }
     }
+}
+
+fn is_pending(state: &AppState, user_id: &str) -> bool {
+    matches!(
+        state.directory.avatar(user_id),
+        Some(data::AvatarState::Pending)
+    )
 }
 
 #[cfg(test)]
@@ -214,6 +288,51 @@ mod tests {
         cx.run_until_parked();
         assert!(!unread_in_memory(cx));
         assert!(!store.chat("unread").unwrap().unwrap().unread);
+    }
+
+    #[gpui_kit::test]
+    fn changed_avatars_resolve_only_the_waiting_people(cx: &mut TestAppContext) {
+        use crate::data::AvatarState;
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        for user_id in ["ada", "bob"] {
+            store
+                .upsert_avatar(&store::AvatarRecord {
+                    user_id: user_id.into(),
+                    bytes: None,
+                    content_type: String::new(),
+                    fetched_at: chrono::Utc::now(),
+                })
+                .unwrap();
+        }
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state
+                    .directory
+                    .mark_avatars_pending(&["ada".into(), "bob".into()]);
+                state.apply(
+                    BackendEvent::Core(CoreEvent::AvatarsChanged {
+                        user_ids: vec!["ada".into()],
+                    }),
+                    cx,
+                );
+            })
+        });
+        cx.executor().advance_clock(super::AVATAR_SETTLE);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let directory = &app.read(cx).directory;
+            assert!(matches!(
+                directory.avatar("ada"),
+                Some(AvatarState::Missing)
+            ));
+            assert!(matches!(
+                directory.avatar("bob"),
+                Some(AvatarState::Pending)
+            ));
+        });
     }
 
     #[gpui_kit::test]

@@ -86,30 +86,39 @@ pub enum BackendEvent {
 }
 
 impl BackendEvent {
-    pub fn kind(&self) -> String {
+    pub fn kind(&self) -> &'static str {
         match self {
-            BackendEvent::Connection(_) => "Connection".into(),
-            BackendEvent::BrowserSignIn(_) => "BrowserSignIn".into(),
-            BackendEvent::Engine(_) => "Engine".into(),
-            BackendEvent::Calls(_) => "Calls".into(),
-            BackendEvent::Calendar(_) => "Calendar".into(),
-            BackendEvent::CalendarNudge(_) => "CalendarNudge".into(),
-            BackendEvent::Ring(_) => "Ring".into(),
-            BackendEvent::ThreadChanged(_) => "ThreadChanged".into(),
-            BackendEvent::IncomingImages(_) => "IncomingImages".into(),
-            BackendEvent::Core(event) => {
-                let debug = format!("{event:?}");
-                let name = debug.split(['{', '(', ' ']).next().unwrap_or_default();
-                format!("Core::{name}")
-            }
-            BackendEvent::Live(_) => "Live".into(),
-            BackendEvent::Typing(_) => "Typing".into(),
-            BackendEvent::Favorites(_) => "Favorites".into(),
-            BackendEvent::Synced(_) => "Synced".into(),
-            BackendEvent::LiveRetry(_) => "LiveRetry".into(),
-            BackendEvent::Orgs(_) => "Orgs".into(),
-            BackendEvent::GuestOrgRefused(_) => "GuestOrgRefused".into(),
-            BackendEvent::OrgMessage(_) => "OrgMessage".into(),
+            BackendEvent::Connection(_) => "Connection",
+            BackendEvent::BrowserSignIn(_) => "BrowserSignIn",
+            BackendEvent::Engine(_) => "Engine",
+            BackendEvent::Calls(_) => "Calls",
+            BackendEvent::Calendar(_) => "Calendar",
+            BackendEvent::CalendarNudge(_) => "CalendarNudge",
+            BackendEvent::Ring(_) => "Ring",
+            BackendEvent::ThreadChanged(_) => "ThreadChanged",
+            BackendEvent::IncomingImages(_) => "IncomingImages",
+            BackendEvent::Core(event) => match event {
+                CoreEvent::SidebarChanged => "Core::SidebarChanged",
+                CoreEvent::ActivityChanged => "Core::ActivityChanged",
+                CoreEvent::MessagesChanged { .. } => "Core::MessagesChanged",
+                CoreEvent::MessagesStoredLate { .. } => "Core::MessagesStoredLate",
+                CoreEvent::ReceiptsChanged { .. } => "Core::ReceiptsChanged",
+                CoreEvent::PinsChanged { .. } => "Core::PinsChanged",
+                CoreEvent::AvatarsChanged { .. } => "Core::AvatarsChanged",
+                CoreEvent::ImagesChanged { .. } => "Core::ImagesChanged",
+                CoreEvent::FoldersChanged => "Core::FoldersChanged",
+                CoreEvent::PresenceChanged => "Core::PresenceChanged",
+                CoreEvent::PresenceStatusChanged(_) => "Core::PresenceStatusChanged",
+                CoreEvent::Error { .. } => "Core::Error",
+            },
+            BackendEvent::Live(_) => "Live",
+            BackendEvent::Typing(_) => "Typing",
+            BackendEvent::Favorites(_) => "Favorites",
+            BackendEvent::Synced(_) => "Synced",
+            BackendEvent::LiveRetry(_) => "LiveRetry",
+            BackendEvent::Orgs(_) => "Orgs",
+            BackendEvent::GuestOrgRefused(_) => "GuestOrgRefused",
+            BackendEvent::OrgMessage(_) => "OrgMessage",
         }
     }
 }
