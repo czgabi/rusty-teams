@@ -61,8 +61,8 @@ pub struct ProfileCard {
     /// Set by a left press on selectable text, read by the card's own press
     /// handler further up the same event, which then lets the selection start.
     text_press: Rc<Cell<bool>>,
-    /// Card text selects only within the card while it is open. The shell
-    /// closes this overlay scope when the card closes.
+    /// Card text selects only within the card while it is open. The scope
+    /// closes when the card is released, however it closes.
     selection_scope: TextSelectionScopeId,
     focus_handle: FocusHandle,
     _observation: Subscription,
@@ -104,6 +104,21 @@ pub fn opens_profile(element: Stateful<Div>, user_id: Option<&str>) -> Stateful<
     }
 }
 
+/// Opens a selection overlay scope for a card's text and closes it when the card is
+/// released, which hands selection back to the chat and drops what the card selected.
+fn open_card_selection<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> TextSelectionScopeId {
+    let scope = TextSelectionScopeId::new();
+    window.open_selection_overlay(scope, cx);
+    cx.on_release_in(window, move |_, window, cx| {
+        window.close_selection_overlay(scope, cx)
+    })
+    .detach();
+    scope
+}
+
 impl ProfileCard {
     pub fn new(
         app: Entity<AppState>,
@@ -115,8 +130,7 @@ impl ProfileCard {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let observation = cx.observe(&app, |_, _, cx| cx.notify());
-        let selection_scope = TextSelectionScopeId::new();
-        window.open_selection_overlay(selection_scope, cx);
+        let selection_scope = open_card_selection(window, cx);
         ProfileCard {
             app,
             user_id,
@@ -922,31 +936,50 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::base::{ElementExt as _, SelectableText, TextSelection, TextSelectionScopeId};
-    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Context, InteractiveElement as _,
-        IntoElement, MouseButton, ParentElement as _, Point, Render,
+        AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Context, Entity,
+        InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Point, Render,
         StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, WindowBounds,
         WindowOptions, div, point, px, size,
     };
 
     use super::{
-        audio_call_tooltip, card_press, copies_on_click, selectable_text, video_call_tooltip,
-        within_click_slop,
+        audio_call_tooltip, card_press, copies_on_click, open_card_selection, selectable_text,
+        video_call_tooltip, within_click_slop,
     };
 
     const VALUE: &str = "ann@example.com";
 
     const CHAT: &str = "chat message";
 
-    /// A card with one copyable contact row, over chat text.
+    /// Chat text with a card over it while the card is open.
     struct CardOverChat {
+        card: Option<Entity<Card>>,
+    }
+
+    impl Render for CardOverChat {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(60.))
+                        .w(px(400.))
+                        .child(SelectableText::new("chat", CHAT)),
+                )
+                .children(self.card.clone())
+        }
+    }
+
+    /// A card with one copyable contact row and its own selection overlay.
+    struct Card {
         press: Rc<Cell<bool>>,
         scope: TextSelectionScopeId,
     }
 
-    impl Render for CardOverChat {
+    impl Render for Card {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let row = div()
                 .id("row")
@@ -964,34 +997,22 @@ mod tests {
                     &self.press,
                 ));
             div()
-                .size_full()
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(60.))
-                        .w(px(400.))
-                        .child(SelectableText::new("chat", CHAT)),
-                )
-                .child(
-                    div()
-                        .id("card")
-                        .absolute()
-                        .top_0()
-                        .w(px(300.))
-                        .h(px(40.))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, card_press(self.press.clone()))
-                        .child(row)
-                        .text_selection_scope(self.scope),
-                )
+                .id("card")
+                .absolute()
+                .top_0()
+                .w(px(300.))
+                .h(px(40.))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, card_press(self.press.clone()))
+                .child(row)
+                .text_selection_scope(self.scope)
         }
     }
 
-    /// Opens the window with the card's selection overlay open, as the shell does.
-    fn mount(cx: &mut TestAppContext) -> (AnyWindowHandle, TextSelectionScopeId) {
+    /// Opens the window, then the card with its selection overlay, as the shell does.
+    fn mount(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<CardOverChat>) {
         cx.update(gpui_kit::init);
-        let scope = TextSelectionScopeId::new();
-        let handle = cx.update(|cx| {
+        let (handle, view) = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -999,20 +1020,19 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |_, cx| {
-                cx.new(|_| CardOverChat {
-                    press: Rc::default(),
-                    scope,
-                })
-            })
-            .expect("open test window")
-            .0
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| CardOverChat { card: None }))
+                .expect("open test window")
         });
         cx.update_window(handle, |_, window, cx| {
-            window.open_selection_overlay(scope, cx)
+            view.update(cx, |this, cx| {
+                this.card = Some(cx.new(|cx| Card {
+                    press: Rc::default(),
+                    scope: open_card_selection(window, cx),
+                }));
+            })
         })
         .unwrap();
-        (handle, scope)
+        (handle, view)
     }
 
     /// Drags from `from` to `to` in the window and answers the selected text.
@@ -1065,16 +1085,21 @@ mod tests {
     #[gpui_kit::test]
     fn a_drag_from_card_text_selects_nothing_outside_the_card(cx: &mut TestAppContext) {
         let (selected, _) = drag(cx, (2., 10.), (60., 68.));
-        assert!(VALUE.starts_with(&selected), "{selected:?}");
+        assert!(
+            !selected.is_empty() && VALUE.starts_with(&selected),
+            "{selected:?}"
+        );
     }
 
     #[gpui_kit::test]
     fn chat_text_selects_again_once_the_card_closes(cx: &mut TestAppContext) {
-        let (handle, scope) = mount(cx);
-        cx.update_window(handle, |_, window, cx| {
-            window.close_selection_overlay(scope, cx)
-        })
-        .unwrap();
+        let (handle, view) = mount(cx);
+        assert!(!drag_in(cx, handle, (2., 10.), (60., 10.)).is_empty());
+        // Dropping the card releases it, which closes its overlay scope.
+        view.update(cx, |this, cx| {
+            this.card = None;
+            cx.notify();
+        });
         let selected = drag_in(cx, handle, (2., 68.), (60., 68.));
         assert!(
             !selected.is_empty() && CHAT.starts_with(&selected),
