@@ -853,6 +853,61 @@ mod frames {
         check_layout(cx, &zoomed, ZOOM_STEP, &[]);
     }
 
+    #[gpui_kit::test]
+    fn layout_holds_at_the_largest_icon_size_and_roundness(cx: &mut TestAppContext) {
+        let largest = |steps: &[f32]| steps.iter().copied().fold(0., f32::max);
+        crate::theme::set_thread_icon_scale(Some(largest(&crate::appearance::ICON_SIZE_STEPS)));
+        crate::theme::set_thread_radius_scale(Some(largest(
+            &crate::appearance::CORNER_RADIUS_STEPS,
+        )));
+        check_layout(cx, &SIZES, 1., KNOWN_VIOLATIONS);
+        check_settings_dialog(cx, &[SettingsSection::Appearance]);
+        crate::theme::set_thread_icon_scale(None);
+        crate::theme::set_thread_radius_scale(None);
+    }
+
+    #[gpui_kit::test]
+    fn the_open_color_editor_stays_inside_the_settings_page(cx: &mut TestAppContext) {
+        use crate::settings::{COLOR_EDITOR_TAG, COLOR_TOGGLE_TAG, FIRST_PICKER_TAG};
+        let (handle, state) = mount_with(cx, true);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let (width, height) = (1920., 1080.);
+        visual.simulate_resize(size(px(width), px(height)));
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.open_settings(SettingsSection::Appearance, cx)
+            })
+        });
+        collect(&mut visual, Some(COLOR_TOGGLE_TAG));
+        let toggle = visual
+            .debug_bounds(COLOR_TOGGLE_TAG)
+            .expect("colors toggle");
+        visual.simulate_click(toggle.center(), Default::default());
+        let tags = collect(&mut visual, Some(FIRST_PICKER_TAG));
+        let window = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(width), px(height)),
+        };
+        let found: Vec<_> = violations(&tags, window, SETTINGS_TAGS)
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("settings"))
+            .chain(inset_violations(&tags, INSET_RULES))
+            .collect();
+        assert!(found.is_empty(), "{found:?}");
+        let content = visual
+            .debug_bounds(SETTINGS_CONTENT)
+            .expect("settings content");
+        for tag in [COLOR_EDITOR_TAG, FIRST_PICKER_TAG] {
+            let bounds = visual.debug_bounds(tag).expect(tag);
+            assert!(
+                inside_horizontally(content, bounds),
+                "{tag} {} leaves the content {}",
+                describe(bounds),
+                describe(content)
+            );
+        }
+    }
+
     fn check_layout(
         cx: &mut TestAppContext,
         sizes: &[(f32, f32)],

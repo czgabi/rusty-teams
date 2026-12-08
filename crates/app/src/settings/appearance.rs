@@ -1,11 +1,12 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
+use super::color_editor::ColorEditor;
 use super::rows::{Choice, ROW_INSET, caption, control_row, radio, select_with_width, titled};
 use crate::active_appearance;
 use crate::active_locale;
 use crate::app_state::AppState;
-use crate::appearance::{AppIcon, ThemeChoice};
+use crate::appearance::{self, AppIcon, ThemeChoice};
 use crate::i18n::tr;
 use crate::theme::{self, Palette};
 use crate::views::title_bar::app_icon_image;
@@ -38,8 +39,45 @@ fn app_icon_detail() -> String {
     }
 }
 
-pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
+fn scale_choices(
+    app: &Entity<AppState>,
+    steps: &[f32],
+    current: f32,
+    label: fn(f32) -> &'static str,
+    choose: fn(f32, &store::Store, &mut App),
+) -> Vec<Choice> {
+    steps
+        .iter()
+        .map(|&step| {
+            let app = app.clone();
+            Choice::new(
+                tr(label(step)),
+                (step - current).abs() < f32::EPSILON,
+                move |cx| {
+                    let store = app.read(cx).store.clone();
+                    choose(step, &store, cx);
+                },
+            )
+        })
+        .collect()
+}
+
+pub fn render(app: &Entity<AppState>, colors: Option<&Entity<ColorEditor>>, cx: &App) -> Div {
     let current = active_appearance::current(cx);
+    let corner_choices = scale_choices(
+        app,
+        &appearance::CORNER_RADIUS_STEPS,
+        current.corner_radius,
+        appearance::corner_radius_label_key,
+        active_appearance::set_corner_radius,
+    );
+    let icon_choices = scale_choices(
+        app,
+        &appearance::ICON_SIZE_STEPS,
+        current.icon_size,
+        appearance::icon_size_label_key,
+        active_appearance::set_icon_size,
+    );
     let locale_pref = active_locale::current_preference(cx);
     let mut preferences = vec![LocalePreference::Auto];
     preferences.extend(
@@ -131,6 +169,29 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
             tr("settings.appearance.color_scheme_detail"),
             scheme_tiles,
         ))
+        .children(colors.cloned())
+        .child(control_row(
+            tr("settings.appearance.corner_radius.title"),
+            tr("settings.appearance.corner_radius.detail"),
+            select_with_width(
+                "settings-corner-radius",
+                tr(appearance::corner_radius_label_key(current.corner_radius)),
+                THEME_SELECT_WIDTH,
+                false,
+                corner_choices,
+            ),
+        ))
+        .child(control_row(
+            tr("settings.appearance.icon_size.title"),
+            tr("settings.appearance.icon_size.detail"),
+            select_with_width(
+                "settings-icon-size",
+                tr(appearance::icon_size_label_key(current.icon_size)),
+                THEME_SELECT_WIDTH,
+                false,
+                icon_choices,
+            ),
+        ))
         .child(caption(tr("settings.caption.app_icon")))
         .child(choice_group(
             tr("settings.appearance.app_icon"),
@@ -166,7 +227,7 @@ fn tile(id: SharedString, label: &'static str, selected: bool, preview: Div) -> 
         .flex_none()
         .p(px(TILE_PADDING))
         .gap(px(TILE_PADDING))
-        .rounded(px(TILE_RADIUS))
+        .rounded(theme::radius(TILE_RADIUS))
         .bg(theme::surface_raised())
         .cursor_pointer()
         .hover(|tile| tile.bg(theme::popup_hover()))
@@ -193,7 +254,7 @@ fn preview_frame(background: Hsla) -> Div {
     div()
         .w_full()
         .h(px(PREVIEW_HEIGHT))
-        .rounded(px(PREVIEW_RADIUS))
+        .rounded(theme::radius(PREVIEW_RADIUS))
         .overflow_hidden()
         .bg(background)
 }
