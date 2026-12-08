@@ -2,6 +2,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -124,6 +125,7 @@ pub struct RowActions {
     pub delivery: DeliveryActions,
     pub reply: RowAction,
     pub open_context: Option<Rc<dyn Fn(Point<Pixels>, &mut App)>>,
+    pub right_press: RightPress,
     pub context_menu: Option<AnyElement>,
     pub hovered: Option<HoverChange>,
     pub menu: Option<MessageMenu>,
@@ -144,6 +146,80 @@ pub struct RowActions {
     pub undo_delete: SharedRowAction,
     pub compact: bool,
     pub appear: Option<AppearKind>,
+}
+
+/// The message a right press landed on. Right-click acts on the release over that same
+/// message, so moving off before releasing cancels it.
+#[derive(Clone, Default)]
+pub struct RightPress(Rc<RefCell<Option<String>>>);
+
+impl RightPress {
+    pub fn clear(&self) {
+        self.0.borrow_mut().take();
+    }
+
+    fn arm(&self, key: &str) {
+        *self.0.borrow_mut() = Some(key.to_owned());
+    }
+
+    fn clear_if(&self, key: &str) {
+        let mut armed = self.0.borrow_mut();
+        if armed.as_deref() == Some(key) {
+            armed.take();
+        }
+    }
+
+    fn take(&self) -> Option<String> {
+        self.0.borrow_mut().take()
+    }
+}
+
+/// Right-click on a message row: the context menu when the setting is on, otherwise reply.
+pub fn on_right_click<E: InteractiveElement>(
+    element: E,
+    key: &str,
+    press: RightPress,
+    open_context: Option<Rc<dyn Fn(Point<Pixels>, &mut App)>>,
+    reply: RowAction,
+) -> E {
+    let (stop, act): (bool, Box<dyn Fn(Point<Pixels>, &mut App)>) = match (open_context, reply) {
+        (Some(open_context), _) => (
+            true,
+            Box::new(move |position, cx| open_context(position, cx)),
+        ),
+        (None, Some(reply)) => (false, Box::new(move |_, cx| reply(cx))),
+        (None, None) => return element,
+    };
+    let (outside, inside, pressed, released, released_out) = (
+        press.clone(),
+        press.clone(),
+        press.clone(),
+        press.clone(),
+        press,
+    );
+    let (armed_key, own_key, out_key) = (key.to_owned(), key.to_owned(), key.to_owned());
+    element
+        // Any press drops an arm a lost release left behind. Capture runs before images
+        // and reaction pills stop the right press, so those never arm the row.
+        .on_mouse_down_out(move |_, _, _| outside.clear())
+        .capture_any_mouse_down(move |_, _, _| inside.clear())
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            if stop {
+                cx.stop_propagation();
+            }
+            pressed.arm(&armed_key);
+        })
+        .on_mouse_up(MouseButton::Right, move |event, _, cx| {
+            if released.take().as_deref() == Some(own_key.as_str()) {
+                if stop {
+                    cx.stop_propagation();
+                }
+                act(event.position, cx);
+            }
+        })
+        .on_mouse_up_out(MouseButton::Right, move |_, _, _| {
+            released_out.clear_if(&out_key)
+        })
 }
 
 pub fn row_spacing(has_previous: bool, compact: bool) -> f32 {
@@ -859,6 +935,7 @@ pub fn render_message_row(
         delivery,
         reply,
         open_context,
+        right_press,
         context_menu,
         hovered,
         menu,
@@ -930,18 +1007,7 @@ pub fn render_message_row(
                 .when(checked && !highlighted, |element| {
                     element.bg(theme::accent().opacity(SELECTED_TINT))
                 })
-                .map(|element| match (open_context, reply) {
-                    (Some(open_context), _) => {
-                        element.on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                            cx.stop_propagation();
-                            open_context(event.position, cx)
-                        })
-                    }
-                    (None, Some(reply)) => {
-                        element.on_mouse_down(MouseButton::Right, move |_, _, cx| reply(cx))
-                    }
-                    (None, None) => element,
-                })
+                .map(|element| on_right_click(element, &row.key, right_press, open_context, reply))
                 .children(context_menu)
                 .child(body),
         )
