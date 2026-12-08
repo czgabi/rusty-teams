@@ -1,5 +1,8 @@
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+
+use super::custom::{self, Customization};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Shade {
@@ -33,7 +36,7 @@ impl Shade {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub shade: Shade,
     pub background: u32,
@@ -418,6 +421,12 @@ pub const SCHEMES: [&ColorScheme; 2] = [&RUSTY_TEAMS, &TEAMS];
 
 static ACTIVE_SCHEME: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_SHADE: AtomicU8 = AtomicU8::new(0);
+static CUSTOMIZATION: RwLock<Option<Customization>> = RwLock::new(None);
+/// The process palette with the user's overrides, rebuilt whenever the scheme,
+/// shade or overrides change. `None` while the built-in palette is unchanged.
+static CUSTOM_PALETTE: RwLock<Option<Palette>> = RwLock::new(None);
+/// Lets the default look skip the lock on every colour lookup.
+static HAS_CUSTOM_PALETTE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static THREAD_SCHEME: Cell<Option<usize>> = const { Cell::new(None) };
@@ -452,16 +461,55 @@ pub fn active_shade() -> Shade {
         .unwrap_or_else(|| Shade::from_index(ACTIVE_SHADE.load(Ordering::Relaxed)))
 }
 
-pub fn active_palette() -> &'static Palette {
-    active_scheme().palette(active_shade())
+/// The palette to paint with. A thread override (tests) always takes the
+/// built-in palette, so overrides never leak into parallel test threads.
+pub fn active_palette() -> Palette {
+    let thread_override =
+        THREAD_SCHEME.with(Cell::get).is_some() || THREAD_SHADE.with(Cell::get).is_some();
+    if !thread_override
+        && HAS_CUSTOM_PALETTE.load(Ordering::Acquire)
+        && let Some(palette) = *CUSTOM_PALETTE
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    {
+        return palette;
+    }
+    *active_scheme().palette(active_shade())
 }
 
 pub fn set_active_scheme(id: &str) {
     ACTIVE_SCHEME.store(position(id), Ordering::Relaxed);
+    rebuild_custom_palette();
 }
 
 pub fn set_active_shade(shade: Shade) {
     ACTIVE_SHADE.store(shade.index(), Ordering::Relaxed);
+    rebuild_custom_palette();
+}
+
+/// Own colours and contrast for dark and light, applied on top of every scheme.
+pub fn set_customization(customization: Customization) {
+    *CUSTOMIZATION
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(customization);
+    rebuild_custom_palette();
+}
+
+fn rebuild_custom_palette() {
+    let scheme = SCHEMES[ACTIVE_SCHEME.load(Ordering::Relaxed).min(SCHEMES.len() - 1)];
+    let shade = Shade::from_index(ACTIVE_SHADE.load(Ordering::Relaxed));
+    let customization = CUSTOMIZATION
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let palette = customization
+        .as_ref()
+        .and_then(|customization| customization.shade(shade))
+        .filter(|overrides| !overrides.is_empty())
+        .map(|overrides| custom::resolve(scheme.palette(shade), overrides));
+    HAS_CUSTOM_PALETTE.store(palette.is_some(), Ordering::Release);
+    *CUSTOM_PALETTE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = palette;
 }
 
 pub fn set_thread_scheme(id: Option<&str>) {
@@ -485,24 +533,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-
-    fn channel(hex: u32, shift: u32) -> f64 {
-        let value = f64::from((hex >> shift) & 0xff) / 255.;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    fn luminance(hex: u32) -> f64 {
-        0.2126 * channel(hex, 16) + 0.7152 * channel(hex, 8) + 0.0722 * channel(hex, 0)
-    }
-
-    fn contrast(first: u32, second: u32) -> f64 {
-        let (first, second) = (luminance(first), luminance(second));
-        (first.max(second) + 0.05) / (first.min(second) + 0.05)
-    }
+    use crate::theme::custom::contrast_ratio as contrast;
 
     #[test]
     fn scheme_ids_and_names_are_unique() {
@@ -634,9 +665,9 @@ mod tests {
         set_thread_scheme(Some("teams"));
         assert_eq!(active_scheme().id, "teams");
         set_thread_shade(Some(Shade::Light));
-        assert_eq!(active_palette(), &TEAMS.light);
+        assert_eq!(active_palette(), TEAMS.light);
         set_thread_shade(Some(Shade::HighContrast));
-        assert_eq!(active_palette(), &HIGH_CONTRAST);
+        assert_eq!(active_palette(), HIGH_CONTRAST);
         set_thread_scheme(Some("unknown"));
         assert_eq!(active_scheme().id, "rusty-teams");
         set_thread_scheme(None);

@@ -1,8 +1,12 @@
 use store::Store;
 
-use crate::theme::{self, ColorScheme, Shade};
+use crate::theme::{self, ColorScheme, Customization, Shade};
 
 const META_KEY: &str = "appearance.settings";
+/// Own colours, stored next to the other appearance settings as JSON.
+const COLORS_META_KEY: &str = "appearance.colors";
+const CORNER_RADIUS_KEY: &str = "corner_radius";
+const ICON_SIZE_KEY: &str = "icon_size";
 const COLOR_SCHEME_KEY: &str = "color_scheme";
 const APP_ICON_KEY: &str = "app_icon";
 const THEME_KEY: &str = "theme";
@@ -11,6 +15,9 @@ pub const ZOOM_STEPS: [f32; 14] = [
     0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3., 4.,
 ];
 pub const DEFAULT_ZOOM: f32 = 1.;
+/// Corner roundness from sharp to twice the designed radius.
+pub const CORNER_RADIUS_STEPS: [f32; 5] = [0., 0.5, 1., 1.5, 2.];
+pub const ICON_SIZE_STEPS: [f32; 3] = [1., 1.15, 1.3];
 const RUSTY_TEAMS_ICON_PNG: &[u8] = include_bytes!("../../app/assets/icon/teams-fast-256.png");
 const MICROSOFT_TEAMS_ICON_PNG: &[u8] =
     include_bytes!("../../app/assets/icon/microsoft-teams-256.png");
@@ -116,6 +123,8 @@ pub struct AppearanceSettings {
     pub app_icon: AppIcon,
     pub theme: ThemeChoice,
     pub zoom: f32,
+    pub corner_radius: f32,
+    pub icon_size: f32,
 }
 
 impl Default for AppearanceSettings {
@@ -125,7 +134,43 @@ impl Default for AppearanceSettings {
             app_icon: AppIcon::default(),
             theme: ThemeChoice::default(),
             zoom: DEFAULT_ZOOM,
+            corner_radius: 1.,
+            icon_size: 1.,
         }
+    }
+}
+
+fn nearest_step(steps: &[f32], value: f32) -> f32 {
+    steps
+        .iter()
+        .copied()
+        .min_by(|first, second| (first - value).abs().total_cmp(&(second - value).abs()))
+        .unwrap_or(1.)
+}
+
+fn step_index(steps: &[f32], value: f32) -> Option<usize> {
+    steps
+        .iter()
+        .position(|step| (step - value).abs() < f32::EPSILON)
+}
+
+/// Locale key of a corner roundness step.
+pub fn corner_radius_label_key(scale: f32) -> &'static str {
+    match step_index(&CORNER_RADIUS_STEPS, scale) {
+        Some(0) => "settings.appearance.corner_radius.sharp",
+        Some(1) => "settings.appearance.corner_radius.subtle",
+        Some(3) => "settings.appearance.corner_radius.rounder",
+        Some(4) => "settings.appearance.corner_radius.round",
+        _ => "settings.appearance.corner_radius.default",
+    }
+}
+
+/// Locale key of an icon size step.
+pub fn icon_size_label_key(scale: f32) -> &'static str {
+    match step_index(&ICON_SIZE_STEPS, scale) {
+        Some(1) => "settings.appearance.icon_size.large",
+        Some(2) => "settings.appearance.icon_size.larger",
+        _ => "settings.appearance.icon_size.default",
     }
 }
 
@@ -194,13 +239,29 @@ pub fn save(store: &Store, settings: &AppearanceSettings) {
     let _ = store.set_meta(META_KEY, &serialize(settings));
 }
 
+/// A missing or unreadable entry gives the built-in colours.
+pub fn load_colors(store: &Store) -> Customization {
+    store
+        .meta(COLORS_META_KEY)
+        .ok()
+        .flatten()
+        .map(|text| Customization::from_json(&text))
+        .unwrap_or_default()
+}
+
+pub fn save_colors(store: &Store, colors: &Customization) {
+    let _ = store.set_meta(COLORS_META_KEY, &colors.to_json());
+}
+
 fn serialize(settings: &AppearanceSettings) -> String {
     format!(
-        "{COLOR_SCHEME_KEY}={}\n{APP_ICON_KEY}={}\n{THEME_KEY}={}\n{ZOOM_KEY}={}",
+        "{COLOR_SCHEME_KEY}={}\n{APP_ICON_KEY}={}\n{THEME_KEY}={}\n{ZOOM_KEY}={}\n{CORNER_RADIUS_KEY}={}\n{ICON_SIZE_KEY}={}",
         settings.color_scheme.id,
         settings.app_icon.key(),
         settings.theme.key(),
-        settings.zoom
+        settings.zoom,
+        settings.corner_radius,
+        settings.icon_size
     )
 }
 
@@ -226,6 +287,16 @@ fn parse(text: &str) -> AppearanceSettings {
             Some((ZOOM_KEY, value)) => {
                 if let Ok(zoom) = value.parse::<f32>() {
                     settings.zoom = nearest_zoom_step(zoom);
+                }
+            }
+            Some((CORNER_RADIUS_KEY, value)) => {
+                if let Ok(scale) = value.parse::<f32>() {
+                    settings.corner_radius = nearest_step(&CORNER_RADIUS_STEPS, scale);
+                }
+            }
+            Some((ICON_SIZE_KEY, value)) => {
+                if let Ok(scale) = value.parse::<f32>() {
+                    settings.icon_size = nearest_step(&ICON_SIZE_STEPS, scale);
                 }
             }
             _ => {}
@@ -254,6 +325,8 @@ mod tests {
             app_icon: AppIcon::MicrosoftTeams,
             theme: ThemeChoice::FollowOperatingSystem,
             zoom: 1.25,
+            corner_radius: 1.5,
+            icon_size: 1.3,
         };
         assert_eq!(parse(&serialize(&settings)), settings);
     }
@@ -276,6 +349,8 @@ mod tests {
             app_icon: AppIcon::MicrosoftTeams,
             theme: ThemeChoice::Light,
             zoom: 0.9,
+            corner_radius: 0.,
+            icon_size: 1.15,
         };
         save(&store, &changed);
         assert_eq!(load(&store), changed);
@@ -323,6 +398,39 @@ mod tests {
         assert_eq!(zoom_percent(0.67), 67);
         assert_eq!(zoom_percent(1.1), 110);
         assert_eq!(zoom_percent(1.), 100);
+    }
+
+    #[test]
+    fn roundness_and_icon_size_snap_to_their_steps() {
+        let settings = parse("corner_radius=1.4\nicon_size=9\ncorner_radius=x");
+        assert_eq!(settings.corner_radius, 1.5);
+        assert_eq!(settings.icon_size, 1.3);
+        let older = parse("color_scheme=teams");
+        assert_eq!((older.corner_radius, older.icon_size), (1., 1.));
+        assert_eq!(
+            corner_radius_label_key(0.),
+            "settings.appearance.corner_radius.sharp"
+        );
+        assert_eq!(
+            icon_size_label_key(1.),
+            "settings.appearance.icon_size.default"
+        );
+    }
+
+    #[test]
+    fn colors_persist_and_a_corrupt_entry_gives_the_defaults() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(load_colors(&store), Customization::default());
+        let mut colors = Customization::default();
+        colors
+            .light
+            .colors
+            .insert(theme::ColorField::Accent, 0x336699);
+        colors.dark.set_contrast(-1);
+        save_colors(&store, &colors);
+        assert_eq!(load_colors(&store), colors);
+        store.set_meta(COLORS_META_KEY, "{broken").unwrap();
+        assert_eq!(load_colors(&store), Customization::default());
     }
 
     #[test]

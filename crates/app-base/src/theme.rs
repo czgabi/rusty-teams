@@ -4,12 +4,23 @@ use gpui_kit::component::elevation::{self, Elevation, ElevationTokens};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
+mod custom;
+mod scale;
 mod schemes;
 
+pub use custom::{
+    CONTRAST_MAX, CONTRAST_MIN, ColorField, ColorGroup, Customization, MIN_TEXT_CONTRAST,
+    ShadeOverrides, contrast_ratio, format_hex, parse_hex, resolve as resolve_palette,
+    text_contrast,
+};
+pub use scale::{
+    icon_scale, icon_size, radius, radius_scale, scaled_radius, set_icon_scale, set_radius_scale,
+    set_thread_icon_scale, set_thread_radius_scale,
+};
 pub use schemes::{
     ColorScheme, HIGH_CONTRAST, Palette, SCHEMES, Shade, active_palette as palette,
     active_scheme as scheme, active_shade as shade, default_scheme, palettes, scheme_by_id,
-    set_active_scheme, set_active_shade, set_thread_scheme, set_thread_shade,
+    set_active_scheme, set_active_shade, set_customization, set_thread_scheme, set_thread_shade,
 };
 
 const FONT_FAMILY: &str = "Google Sans Flex";
@@ -39,6 +50,13 @@ const PLATFORM_FONT_FILES: [&[u8]; 1] =
 const PLATFORM_FONT_FILES: [&[u8]; 0] = [];
 
 const WHITE: u32 = 0xffffff;
+/// gpui-component's own radii (buttons, inputs, menus) before the roundness scale.
+const COMPONENT_RADIUS: f32 = 6.;
+const COMPONENT_RADIUS_LG: f32 = 10.;
+/// gpui-component squares its "full" radius (switch thumbs, badges) when the
+/// theme radius is exactly zero; the sharpest step keeps a sub-pixel radius so
+/// circles stay round.
+const MIN_COMPONENT_RADIUS: f32 = 0.5;
 const CLOSE_BUTTON_ICON: u32 = 0xffffff;
 
 pub fn color(hex: u32) -> Hsla {
@@ -76,7 +94,8 @@ pub fn apply(cx: &mut App) {
         if let Some(mono) = mono {
             theme.mono_font_family = mono;
         }
-        theme.radius_lg = px(10.);
+        theme.radius = px(scaled_radius(COMPONENT_RADIUS).max(MIN_COMPONENT_RADIUS));
+        theme.radius_lg = px(scaled_radius(COMPONENT_RADIUS_LG).max(MIN_COMPONENT_RADIUS));
         let colors = &mut theme.colors;
         colors.background = color(palette().background);
         colors.foreground = color(palette().foreground);
