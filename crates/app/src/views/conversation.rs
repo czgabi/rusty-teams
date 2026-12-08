@@ -413,6 +413,11 @@ fn load_records(store: &store::Store, plan: &RebuildPlan) -> LoadedRecords {
                     GROWTH_HEADROOM,
                     keep_from,
                     plan.scrolled_up,
+                    if plan.is_chat {
+                        CHAT_OPEN_LIMIT
+                    } else {
+                        CHANNEL_OPEN_LIMIT
+                    },
                 ) {
                     WindowLoad::Newest => {}
                     WindowLoad::KeepFrom(start) => {

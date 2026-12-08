@@ -19,18 +19,24 @@ pub enum WindowLoad {
 /// the oldest loaded row. The window keeps its rows when what arrived fits one headroom, or when
 /// the user is scrolled up reading older rows that must not move. Otherwise, after a big
 /// catch-up, it goes back to the newest `limit` so it does not stay hundreds of rows long.
+/// At the bottom it also stops growing once `limit` is past twice `open_limit` (the rows a
+/// fresh open loads), so small batches over a long session do not add up.
 pub fn window_load(
     wider: &[DateTime<Utc>],
     limit: usize,
     headroom: usize,
     keep_from: DateTime<Utc>,
     scrolled_up: bool,
+    open_limit: usize,
 ) -> WindowLoad {
     let newest_start = wider.len().saturating_sub(limit);
     if wider
         .get(newest_start)
         .is_none_or(|first| *first <= keep_from)
     {
+        return WindowLoad::Newest;
+    }
+    if !scrolled_up && limit > 2 * open_limit {
         return WindowLoad::Newest;
     }
     // The wider query reached the oldest loaded row, or holds every row there is.
@@ -73,18 +79,21 @@ mod tests {
         minutes.map(at).collect()
     }
 
+    /// Twice this is at least every limit in the older tests, so the growth cap stays out of them.
+    const OPEN: usize = 10;
+
     #[test]
     fn a_few_arrivals_keep_every_loaded_row() {
         // Loaded 10..20 (limit 10), three arrived: the wider query of 15 reaches back to 10.
         let wider = times(8..23);
         assert_eq!(
-            window_load(&wider, 10, 5, at(10), false),
+            window_load(&wider, 10, 5, at(10), false, OPEN),
             WindowLoad::KeepFrom(2)
         );
         // The store holds fewer rows than the wider query asked for.
         let all = times(10..23);
         assert_eq!(
-            window_load(&all, 10, 5, at(10), false),
+            window_load(&all, 10, 5, at(10), false, OPEN),
             WindowLoad::KeepFrom(0)
         );
     }
@@ -94,10 +103,13 @@ mod tests {
         // Paging older raised the limit: the newest 20 already start before the oldest loaded.
         let wider = times(0..25);
         assert_eq!(
-            window_load(&wider, 20, 5, at(10), false),
+            window_load(&wider, 20, 5, at(10), false, OPEN),
             WindowLoad::Newest
         );
-        assert_eq!(window_load(&[], 10, 5, at(10), false), WindowLoad::Newest);
+        assert_eq!(
+            window_load(&[], 10, 5, at(10), false, OPEN),
+            WindowLoad::Newest
+        );
     }
 
     #[test]
@@ -105,12 +117,33 @@ mod tests {
         // Loaded from 10, forty arrived: the wider query of 15 does not reach back to 10.
         let wider = times(45..60);
         assert_eq!(
-            window_load(&wider, 10, 5, at(10), false),
+            window_load(&wider, 10, 5, at(10), false, OPEN),
             WindowLoad::Newest
         );
         assert_eq!(
-            window_load(&wider, 10, 5, at(10), true),
+            window_load(&wider, 10, 5, at(10), true, OPEN),
             WindowLoad::KeepAll
+        );
+    }
+
+    #[test]
+    fn a_long_session_at_the_bottom_stops_growing_past_twice_the_open_limit() {
+        // Small batches grew the limit to 25 (open limit 10); loaded from 25, a few arrived.
+        let wider = times(8..53);
+        assert_eq!(
+            window_load(&wider, 25, 20, at(25), false, 10),
+            WindowLoad::Newest
+        );
+        // Scrolled up, the rows stay whatever the limit.
+        assert_eq!(
+            window_load(&wider, 25, 20, at(25), true, 10),
+            WindowLoad::KeepFrom(17)
+        );
+        // Up to twice the open limit, small batches are still kept.
+        let wider = times(13..53);
+        assert_eq!(
+            window_load(&wider, 20, 20, at(30), false, 10),
+            WindowLoad::KeepFrom(17)
         );
     }
 
