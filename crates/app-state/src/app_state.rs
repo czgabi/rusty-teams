@@ -77,6 +77,8 @@ pub enum AppEvent {
     Images(Vec<String>),
     Jump,
     Status,
+    /// Presence of these people changed. The `Directory` event that follows is only about that.
+    Presence(Vec<String>),
     Directory,
     Cards(String),
     TaskDialog,
@@ -1014,6 +1016,11 @@ impl AppState {
                 state.directory.save_presence(&state.store, &changed);
                 let loading_cleared = state.directory.settle_presence(&wanted);
                 if loading_cleared || !changed.is_empty() {
+                    let mut user_ids = changed;
+                    if loading_cleared {
+                        user_ids.extend(wanted);
+                    }
+                    cx.emit(AppEvent::Presence(user_ids));
                     cx.emit(AppEvent::Directory);
                     cx.notify();
                 }
@@ -1484,6 +1491,7 @@ impl AppState {
                 let changed = self.sync_presence();
                 self.announce_followed_changes(cx);
                 self.directory.save_presence(&self.store, &changed);
+                cx.emit(AppEvent::Presence(changed));
                 cx.emit(AppEvent::Directory);
                 cx.notify();
             }

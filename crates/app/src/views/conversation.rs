@@ -279,6 +279,10 @@ pub struct ConversationView {
     sent_previews: VecDeque<(String, Vec<LocalImage>)>,
     pending_reactions: PendingReactions,
     row_constants: RefCell<RowConstants>,
+    /// Conversation and typists at the last Typing event that redrew this view.
+    shown_typing: (String, Vec<Face>),
+    /// The next Directory event only carries presence of people not shown here.
+    presence_elsewhere: bool,
     downloads: Downloads,
     hovered_message: Option<String>,
     hover_leave_serial: u64,
@@ -834,6 +838,8 @@ impl ConversationView {
             sent_previews: VecDeque::new(),
             pending_reactions: HashMap::new(),
             row_constants: RefCell::default(),
+            shown_typing: (String::new(), Vec::new()),
+            presence_elsewhere: false,
             downloads: Downloads::default(),
             hovered_message: None,
             hover_leave_serial: 0,
@@ -989,7 +995,14 @@ impl ConversationView {
                 }
                 self.start_fetch(cx)
             }
+            AppEvent::Presence(user_ids) => {
+                self.presence_elsewhere = !self.presence_concerns_view(user_ids, cx);
+            }
             AppEvent::Directory => {
+                // The Presence event just before said nobody shown here changed.
+                if std::mem::take(&mut self.presence_elsewhere) {
+                    return;
+                }
                 // `me` comes from the directory.
                 self.forget_row_constants();
                 self.refresh_reactor_names(cx);
@@ -1024,7 +1037,13 @@ impl ConversationView {
             AppEvent::Saved => cx.notify(),
             AppEvent::Translation | AppEvent::ChatSettings => self.rebuild(false, cx),
             AppEvent::Pins(conversation_id) => self.on_pins_changed(conversation_id, cx),
-            AppEvent::Typing => cx.notify(),
+            AppEvent::Typing => {
+                let shown = self.typing_shown(cx);
+                if shown != self.shown_typing {
+                    self.shown_typing = shown;
+                    cx.notify();
+                }
+            }
             AppEvent::Scheduled => {
                 if self.scheduled_concerns_current(cx) {
                     self.rebuild(false, cx);
@@ -1081,6 +1100,66 @@ impl ConversationView {
                 self.restore_new_post(subject.clone(), window, cx)
             }
         }
+    }
+
+    /// The typists `render_typing_line` reads, keyed by the open conversation.
+    fn typing_shown(&self, cx: &App) -> (String, Vec<Face>) {
+        match self.current.as_ref().filter(|_| !self.draft_active) {
+            Some(current) => {
+                let conversation_id = current.selection.conversation_id();
+                (
+                    conversation_id.to_owned(),
+                    self.app.read(cx).typing.faces(conversation_id),
+                )
+            }
+            None => (String::new(), Vec::new()),
+        }
+    }
+
+    /// Whether a presence change of `user_ids` can change what this view shows: the open chat's
+    /// members, the authors of loaded messages and me. Panels that list other people always count.
+    fn presence_concerns_view(&self, user_ids: &[String], cx: &App) -> bool {
+        if user_ids.is_empty() {
+            return false;
+        }
+        if self.draft_active
+            || self.reaction_details.is_some()
+            || self.channel_details_open
+            || self.shared_active()
+            || self.recap_active()
+        {
+            return true;
+        }
+        let Some(current) = self.current.as_ref() else {
+            return false;
+        };
+        let changed = |user_id: &str| user_ids.iter().any(|changed| changed == user_id);
+        let app = self.app.read(cx);
+        let member = match &current.selection {
+            Selection::Chat(chat_id) => app
+                .sidebar
+                .chats
+                .iter()
+                .find(|chat| &chat.id == chat_id)
+                .is_some_and(|chat| {
+                    chat.members
+                        .iter()
+                        .any(|member| member.user_id.as_deref().is_some_and(changed))
+                }),
+            Selection::Channel(_) => false,
+        };
+        member
+            || app
+                .directory
+                .me
+                .as_ref()
+                .is_some_and(|me| changed(&me.user_id))
+            || self
+                .rows
+                .borrow()
+                .iter()
+                .flat_map(Row::messages)
+                .any(|message| message.sender_id.as_deref().is_some_and(changed))
     }
 
     fn render_typing_line(&self, cx: &App) -> Option<AnyElement> {
