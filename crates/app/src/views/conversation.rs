@@ -2085,6 +2085,7 @@ impl Render for ConversationView {
         let copilot_island = self.render_copilot(cx);
         let find_panel = self.find_panel.clone().filter(|_| !drafting);
         let find_overlays = self.header_width(window) < FIND_PANEL_WIDTH + FIND_MIN_TIMELINE_WIDTH;
+        let timeline = self.right_press.clear_on_any_press(div());
         let content = v_flex()
             .relative()
             .flex_1()
@@ -2092,7 +2093,7 @@ impl Render for ConversationView {
             .min_h_0()
             .children(new_post.map(|post| runway(post, comfy)))
             .child(
-                div()
+                timeline
                     .debug_selector(|| TIMELINE_TAG.into())
                     .relative()
                     .flex_1()

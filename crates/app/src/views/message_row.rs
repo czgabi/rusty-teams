@@ -175,6 +175,15 @@ impl RightPress {
     fn take(&self) -> Option<String> {
         self.0.borrow_mut().take()
     }
+
+    /// Any press drops an arm a lost release left behind: capture for presses inside the
+    /// timeline (it runs before the pressed row arms itself), out for presses elsewhere.
+    pub fn clear_on_any_press<E: InteractiveElement>(&self, element: E) -> E {
+        let (inside, outside) = (self.clone(), self.clone());
+        element
+            .capture_any_mouse_down(move |_, _, _| inside.clear())
+            .on_mouse_down_out(move |_, _, _| outside.clear())
+    }
 }
 
 /// Right-click on a message row: the context menu when the setting is on, otherwise reply.
@@ -193,19 +202,11 @@ pub fn on_right_click<E: InteractiveElement>(
         (None, Some(reply)) => (false, Box::new(move |_, cx| reply(cx))),
         (None, None) => return element,
     };
-    let (outside, inside, pressed, released, released_out) = (
-        press.clone(),
-        press.clone(),
-        press.clone(),
-        press.clone(),
-        press,
-    );
+    let (pressed, released, released_out) = (press.clone(), press.clone(), press);
     let (armed_key, own_key, out_key) = (key.to_owned(), key.to_owned(), key.to_owned());
+    // Images and reaction pills stop the right press before it bubbles up here, so they
+    // never arm the row. Stale arms are dropped by the timeline (RightPress::clear_on_any_press).
     element
-        // Any press drops an arm a lost release left behind. Capture runs before images
-        // and reaction pills stop the right press, so those never arm the row.
-        .on_mouse_down_out(move |_, _, _| outside.clear())
-        .capture_any_mouse_down(move |_, _, _| inside.clear())
         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
             if stop {
                 cx.stop_propagation();
