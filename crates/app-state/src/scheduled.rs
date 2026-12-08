@@ -85,15 +85,20 @@ impl AppState {
     pub fn apply_scheduled(&mut self, drafts: Vec<ScheduledDraft>, cx: &mut Context<Self>) {
         let now = Utc::now();
         let delivered = due_conversations(&self.scheduled, now);
-        self.scheduled = pending_drafts(keep_unconfirmed(drafts, &self.scheduled), now);
+        let scheduled = pending_drafts(keep_unconfirmed(drafts, &self.scheduled), now);
+        let changed = scheduled != self.scheduled;
+        self.scheduled = scheduled;
         self.fetch_delivered(delivered);
         self.poll_scheduled(cx);
-        cx.emit(AppEvent::Scheduled);
-        cx.notify();
+        // The poll and every chat open refresh the list; most of the time nothing changed.
+        if changed {
+            cx.emit(AppEvent::Scheduled);
+            cx.notify();
+        }
     }
 
     pub fn scheduled_upserted(&mut self, draft: ScheduledDraft, cx: &mut Context<Self>) {
-        let mut drafts = std::mem::take(&mut self.scheduled);
+        let mut drafts = self.scheduled.clone();
         let unconfirmed = draft.id.is_empty();
         let same = |known: &ScheduledDraft| {
             if draft.id.is_empty() || known.id.is_empty() {
@@ -113,7 +118,7 @@ impl AppState {
     }
 
     pub fn scheduled_removed(&mut self, draft_id: &str, cx: &mut Context<Self>) {
-        let mut drafts = std::mem::take(&mut self.scheduled);
+        let mut drafts = self.scheduled.clone();
         drafts.retain(|draft| draft.id != draft_id);
         self.apply_scheduled(drafts, cx);
     }

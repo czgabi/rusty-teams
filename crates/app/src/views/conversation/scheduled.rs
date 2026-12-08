@@ -10,11 +10,12 @@ use super::{ConversationView, HoverSlot, ViewMode};
 use crate::backend::Engine;
 use crate::notice::{short_error, truncated};
 use crate::outbox::{deliver, new_outbox_id, outbox_record};
-use crate::rows::MessageRow;
+use crate::rows::{MessageRow, Row};
 use crate::runtime;
 use crate::scheduled::{conversation_of, thread_root_of};
 use crate::scheduled_rows::{
-    draft_id_of, draft_key, scheduled_feed_rows, scheduled_outgoing, scheduled_rows,
+    SCHEDULED_KEY_PREFIX, draft_id_of, draft_key, scheduled_feed_rows, scheduled_outgoing,
+    scheduled_rows,
 };
 use crate::views::composer::{EditPreview, Outgoing};
 
@@ -65,6 +66,26 @@ impl ConversationView {
             ViewMode::Thread(root_id) => format!("{conversation_id};messageid={root_id}"),
             _ => conversation_id.to_owned(),
         })
+    }
+
+    /// Whether a change of the scheduled list can change the rows of the open conversation.
+    pub(super) fn scheduled_concerns_current(&self, cx: &App) -> bool {
+        let Some(conversation_id) = self.conversation_id() else {
+            return false;
+        };
+        let shown = self
+            .rows
+            .borrow()
+            .iter()
+            .flat_map(Row::messages)
+            .any(|message| message.key.starts_with(SCHEDULED_KEY_PREFIX));
+        shown
+            || self
+                .app
+                .read(cx)
+                .scheduled
+                .iter()
+                .any(|draft| conversation_of(&draft.inner_thread_id) == conversation_id)
     }
 
     pub(super) fn scheduled_rows(&self, my_user_id: Option<&str>, cx: &App) -> Vec<MessageRow> {

@@ -981,7 +981,11 @@ impl ConversationView {
             AppEvent::Translation | AppEvent::ChatSettings => self.rebuild(false, cx),
             AppEvent::Pins(conversation_id) => self.on_pins_changed(conversation_id, cx),
             AppEvent::Typing => cx.notify(),
-            AppEvent::Scheduled => self.rebuild(false, cx),
+            AppEvent::Scheduled => {
+                if self.scheduled_concerns_current(cx) {
+                    self.rebuild(false, cx);
+                }
+            }
             AppEvent::Outbox(conversation_id) => {
                 let is_current = self
                     .current

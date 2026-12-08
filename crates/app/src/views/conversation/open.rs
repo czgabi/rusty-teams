@@ -92,8 +92,12 @@ impl ConversationView {
         self.notice = None;
         self.scheduled_failure = None;
         self.app.update(cx, |state, cx| state.refresh_scheduled(cx));
+        // The sync state is set before the one reset build, so it already shows the loading rows.
+        let fetch = self.begin_fetch(cx);
         self.rebuild(true, cx);
-        self.start_fetch(cx);
+        if let Some(generation) = fetch {
+            self.launch_fetch(generation, cx);
+        }
         self.mark_read(ReadTrigger::Open, cx);
         self.refresh_pin_previews(cx);
         self.pinned_posts_expanded = false;
@@ -921,19 +925,47 @@ impl ConversationView {
         cx.notify();
     }
     pub(super) fn start_fetch(&mut self, cx: &mut Context<Self>) {
-        let state = self.app.read(cx);
-        let (engine, demo_sync) = (state.engine.clone(), state.mode.demo_sync);
-        if engine.is_none() && demo_sync.is_none() {
-            return;
-        }
-        let Some(current) = self.current.as_mut() else {
+        let Some(generation) = self.begin_fetch(cx) else {
             return;
         };
+        self.launch_fetch(generation, cx);
+        // Only an empty transcript looks different while syncing: it shows the loading rows.
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.sync.empty_cache)
+        {
+            self.rebuild(false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+    /// Marks the open conversation as syncing; [`Self::launch_fetch`] starts the request.
+    pub(super) fn begin_fetch(&mut self, cx: &App) -> Option<u64> {
+        let state = self.app.read(cx);
+        if state.engine.is_none() && state.mode.demo_sync.is_none() {
+            return None;
+        }
+        let current = self.current.as_mut()?;
         if current.fetched {
-            return;
+            return None;
         }
         current.fetched = true;
-        let is_chat = matches!(current.selection, Selection::Chat(_));
+        if current.sync.failed {
+            self.notice = None;
+        }
+        current.sync = SyncProgress {
+            messages: true,
+            receipts: matches!(current.selection, Selection::Chat(_)),
+            started_at: Utc::now(),
+            ..SyncProgress::default()
+        };
+        self.sync_generation += 1;
+        Some(self.sync_generation)
+    }
+    pub(super) fn launch_fetch(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let state = self.app.read(cx);
+        let (engine, demo_sync) = (state.engine.clone(), state.mode.demo_sync);
         let newest_cached = self
             .rows
             .borrow()
@@ -942,20 +974,11 @@ impl ConversationView {
             .filter(|message| !message.key.starts_with(PENDING_KEY_PREFIX))
             .map(|message| message.created_at)
             .max();
-        let current = self.current.as_mut().expect("checked above");
-        if current.sync.failed {
-            self.notice = None;
-        }
-        current.sync = SyncProgress {
-            messages: true,
-            receipts: is_chat,
-            empty_cache: newest_cached.is_none(),
-            newest_cached,
-            started_at: Utc::now(),
-            ..SyncProgress::default()
+        let Some(current) = self.current.as_mut() else {
+            return;
         };
-        self.sync_generation += 1;
-        let generation = self.sync_generation;
+        current.sync.empty_cache = newest_cached.is_none();
+        current.sync.newest_cached = newest_cached;
         let conversation_id = current.selection.conversation_id().to_owned();
         match (engine, demo_sync) {
             (Some(engine), _) => {
@@ -972,8 +995,6 @@ impl ConversationView {
             (None, None) => {}
         }
         self.schedule_progress(generation, cx);
-        self.rebuild(false, cx);
-        self.mark_read(ReadTrigger::Incoming, cx);
         self.refresh_receipts(generation, cx);
     }
     pub(super) fn simulate_sync(
@@ -1062,7 +1083,8 @@ impl ConversationView {
             Ok(Err(error)) => self.fail_sync(generation, short_error(&error), cx),
             Err(error) => self.fail_sync(generation, short_error(&error), cx),
         }
-        self.rebuild(false, cx);
+        // Off the UI thread; a MessagesChanged rebuild for the same fetch replaces this one.
+        self.rebuild_in_background(cx);
         self.settle_progress(generation, cx);
     }
     pub(super) fn fail_sync(&mut self, generation: u64, error: String, cx: &mut Context<Self>) {
@@ -1292,7 +1314,7 @@ impl ConversationView {
                     return;
                 };
                 sync.receipts = false;
-                this.rebuild(false, cx);
+                this.rebuild_in_background(cx);
                 this.settle_progress(generation, cx);
             })
             .ok();
