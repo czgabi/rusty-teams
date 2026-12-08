@@ -159,6 +159,13 @@ impl MessageImportance {
     }
 }
 
+/// What [`crate::Store::upsert_changed_messages`] did: rows written and search entries rebuilt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpsertCounts {
+    pub written: usize,
+    pub reindexed: usize,
+}
+
 /// An unread chat as the chat list shows it: see [`crate::Store::unread_summaries`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnreadSummary {

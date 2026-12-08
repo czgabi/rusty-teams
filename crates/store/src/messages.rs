@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::error::Result;
 use crate::models::{
-    MessageImportance, MessageRecord, RecentScope, UNKNOWN_USER_NAME, UnreadSummary,
+    MessageImportance, MessageRecord, RecentScope, UNKNOWN_USER_NAME, UnreadSummary, UpsertCounts,
 };
 use crate::search::index_message;
 use crate::store::Store;
@@ -16,9 +16,21 @@ const MESSAGE_COLUMNS: &str = "conversation_id, message_id, reply_to_id, sender_
 
 impl Store {
     pub fn upsert_messages(&self, messages: &[MessageRecord]) -> Result<()> {
+        self.upsert_changed_messages(messages).map(|_| ())
+    }
+
+    /// Writes only the rows the upsert would change and reindexes search only where the searchable
+    /// text changed. The stored rows are read in the write transaction, so the comparison cannot
+    /// miss a write made in between.
+    pub fn upsert_changed_messages(&self, messages: &[MessageRecord]) -> Result<UpsertCounts> {
+        let mut counts = UpsertCounts::default();
+        if messages.is_empty() {
+            return Ok(counts);
+        }
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
         {
+            let mut stored = stored_messages(&transaction, messages)?;
             let mut upsert = transaction.prepare_cached(&format!(
                 "INSERT INTO messages ({MESSAGE_COLUMNS})
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
@@ -36,6 +48,17 @@ impl Store {
                         THEN messages.links_json ELSE excluded.links_json END"
             ))?;
             for message in messages {
+                let key = (message.conversation_id.clone(), message.message_id.clone());
+                let previous = stored.get(&key);
+                let after = as_persisted(message, previous);
+                if previous == Some(&after) {
+                    continue;
+                }
+                let reindex = previous.is_none_or(|previous| {
+                    previous.body_html != after.body_html
+                        || previous.sender_name != after.sender_name
+                        || previous.deleted != after.deleted
+                });
                 upsert.execute(params![
                     message.conversation_id,
                     message.message_id,
@@ -55,10 +78,16 @@ impl Store {
                     message.call_event_json,
                     message.importance.stored(),
                 ])?;
-                index_message(&transaction, message)?;
+                counts.written += 1;
+                if reindex {
+                    index_message(&transaction, &after)?;
+                    counts.reindexed += 1;
+                }
+                stored.insert(key, after);
             }
         }
-        Ok(transaction.commit()?)
+        transaction.commit()?;
+        Ok(counts)
     }
 
     pub fn clear_message_subject(&self, conversation_id: &str, message_id: &str) -> Result<()> {
@@ -468,6 +497,56 @@ impl Store {
         )?;
         Ok(count as usize)
     }
+}
+
+/// The stored rows of `messages`, keyed by (conversation, message), in one query per conversation.
+fn stored_messages(
+    connection: &Connection,
+    messages: &[MessageRecord],
+) -> Result<HashMap<(String, String), MessageRecord>> {
+    let mut by_conversation: HashMap<&str, Vec<&str>> = HashMap::new();
+    for message in messages {
+        by_conversation
+            .entry(message.conversation_id.as_str())
+            .or_default()
+            .push(message.message_id.as_str());
+    }
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages
+         WHERE conversation_id = ?1 AND message_id IN (SELECT value FROM json_each(?2))"
+    ))?;
+    let mut found = HashMap::new();
+    for (conversation_id, ids) in by_conversation {
+        let ids = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_owned());
+        for row in statement.query_map(params![conversation_id, ids], message_from_row)? {
+            let message = row?;
+            found.insert(
+                (message.conversation_id.clone(), message.message_id.clone()),
+                message,
+            );
+        }
+    }
+    Ok(found)
+}
+
+/// The row `upsert_changed_messages` leaves for `message` over `previous`: times in whole
+/// milliseconds and the columns the upsert keeps (`subject`, `importance`, empty `links_json`).
+fn as_persisted(message: &MessageRecord, previous: Option<&MessageRecord>) -> MessageRecord {
+    let mut after = message.clone();
+    after.created_at = from_millis(to_millis(message.created_at));
+    after.edited_at = optional_from_millis(optional_to_millis(message.edited_at));
+    if let Some(previous) = previous {
+        if after.subject.is_none() {
+            after.subject.clone_from(&previous.subject);
+        }
+        if after.importance.stored().is_none() {
+            after.importance = previous.importance;
+        }
+        if matches!(after.links_json.as_str(), "" | "[]") {
+            after.links_json.clone_from(&previous.links_json);
+        }
+    }
+    after
 }
 
 fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageRecord> {

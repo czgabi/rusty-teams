@@ -588,7 +588,7 @@ impl<R: Remote> SyncEngine<R> {
             }
         }
         let upsert_started = std::time::Instant::now();
-        self.store.upsert_messages(&records)?;
+        let written = self.store.upsert_changed_messages(&records)?;
         let upsert = upsert_started.elapsed();
         self.update_chat_preview(&records)?;
         let received = records.len();
@@ -603,8 +603,10 @@ impl<R: Remote> SyncEngine<R> {
         let elapsed = started.elapsed();
         if elapsed >= slow_threshold() {
             log::info!(
-                "slow engine ingest: rows={received} changed={} upsert {} ms took {} ms",
+                "slow engine ingest: rows={received} changed={} written={} reindexed={} upsert {} ms took {} ms",
                 delta.added.len() + delta.updated.len(),
+                written.written,
+                written.reindexed,
                 upsert.as_millis(),
                 elapsed.as_millis()
             );

@@ -5,6 +5,7 @@ use store::{
     ChannelNotifications, ChannelReadState, ChannelRecord, ChannelTabRecord, ChatPreview,
     ChatRecord, FolderRecord, MemberRecord, MessageImportance, MessageRecord, ReadHorizonRecord,
     RecentScope, Store, SyncState, TeamLayoutRecord, TeamRecord, TeamRights, UNKNOWN_USER_NAME,
+    UpsertCounts,
 };
 
 #[test]
@@ -1018,6 +1019,117 @@ fn fts5_is_available_and_matches_prefixes_with_highlights() {
     let scoped = store.search_messages("budget", Some("c1"), 10).unwrap();
     assert_eq!(ids_of(&scoped), ["m1"]);
     assert_eq!(store.search_messages("budget", None, 1).unwrap().len(), 1);
+}
+
+fn counts(written: usize, reindexed: usize) -> UpsertCounts {
+    UpsertCounts { written, reindexed }
+}
+
+fn stored_message(store: &Store, conversation_id: &str, message_id: &str) -> MessageRecord {
+    store
+        .messages_by_id(conversation_id, &[message_id.to_owned()])
+        .unwrap()
+        .remove(message_id)
+        .unwrap()
+}
+
+fn seeded_page(store: &Store) -> Vec<MessageRecord> {
+    let mut linked = html_message("c1", "m2", 2, "Bob Sample", "<p>lunch at noon</p>");
+    linked.links_json = r#"[{"url":"https://example.com"}]"#.to_owned();
+    linked.subject = Some("Plans".to_owned());
+    linked.importance = MessageImportance::High;
+    let page = vec![
+        html_message("c1", "m1", 1, "Ada Example", "<p>budget draft</p>"),
+        linked,
+        html_message("c1", "m3", 3, "Ada Example", "<p>see you</p>"),
+    ];
+    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(3, 3));
+    page
+}
+
+#[test]
+fn an_unchanged_page_writes_nothing() {
+    let store = Store::open_in_memory().unwrap();
+    let mut page = seeded_page(&store);
+    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(0, 0));
+
+    // A listing without links, subject or importance, and with sub-millisecond times, leaves
+    // the same row behind, so it is not a change either.
+    page[1].links_json = "[]".to_owned();
+    page[1].subject = None;
+    page[1].importance = MessageImportance::Normal;
+    page[0].created_at += chrono::Duration::nanoseconds(400);
+    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(0, 0));
+    assert_eq!(
+        stored_message(&store, "c1", "m2").links_json,
+        r#"[{"url":"https://example.com"}]"#
+    );
+}
+
+#[test]
+fn an_edited_message_is_updated_and_reindexed() {
+    let store = Store::open_in_memory().unwrap();
+    let mut page = seeded_page(&store);
+    page[0].body_html = "<p>forecast final</p>".to_owned();
+    page[0].edited_at = Some(at(9));
+    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(1, 1));
+    let stored = stored_message(&store, "c1", "m1");
+    assert_eq!(stored.body_html, "<p>forecast final</p>");
+    assert_eq!(stored.edited_at, Some(at(9)));
+    assert_eq!(
+        ids_of(&store.search_messages("forecast", None, 10).unwrap()),
+        ["m1"]
+    );
+    assert!(
+        store
+            .search_messages("budget", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_reaction_only_change_is_updated_but_not_reindexed() {
+    let store = Store::open_in_memory().unwrap();
+    let mut page = seeded_page(&store);
+    page[2].reactions_json = r#"[{"key":"like","users":["user-bob"]}]"#.to_owned();
+    page[2].attachments_json = r#"[{"id":"file"}]"#.to_owned();
+    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(1, 0));
+    let stored = stored_message(&store, "c1", "m3");
+    assert_eq!(stored.reactions_json, page[2].reactions_json);
+    assert_eq!(stored.attachments_json, page[2].attachments_json);
+    assert_eq!(
+        ids_of(&store.search_messages("see", None, 10).unwrap()),
+        ["m3"]
+    );
+}
+
+#[test]
+fn a_deleted_message_is_updated_and_leaves_search() {
+    let store = Store::open_in_memory().unwrap();
+    let mut page = seeded_page(&store);
+    page[1].deleted = true;
+    page[1].body_html = String::new();
+    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(1, 1));
+    assert!(stored_message(&store, "c1", "m2").deleted);
+    assert!(store.search_messages("lunch", None, 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_repeated_message_in_one_page_compares_against_the_earlier_copy() {
+    let store = Store::open_in_memory().unwrap();
+    let first = html_message("c1", "m1", 1, "Ada Example", "<p>first</p>");
+    let second = html_message("c1", "m1", 1, "Ada Example", "<p>second</p>");
+    assert_eq!(
+        store
+            .upsert_changed_messages(&[first, second.clone(), second])
+            .unwrap(),
+        counts(2, 2)
+    );
+    assert_eq!(
+        stored_message(&store, "c1", "m1").body_html,
+        "<p>second</p>"
+    );
 }
 
 fn ids_of(hits: &[store::SearchHit]) -> Vec<&str> {
