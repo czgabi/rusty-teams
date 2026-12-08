@@ -209,6 +209,8 @@ struct Current {
     mode: ViewMode,
     loaded_limit: usize,
     loaded_count: usize,
+    /// Oldest message of the last flat or thread-list load.
+    oldest_loaded: Option<DateTime<Utc>>,
     has_older: bool,
     more_cached: bool,
     loading_older: bool,
@@ -334,6 +336,10 @@ struct RebuildPlan {
     syncing_messages: bool,
     can_load_older: bool,
     start: Option<StartInfo>,
+    /// Oldest loaded message of a non-reset rebuild: rows from here on stay loaded.
+    keep_from: Option<DateTime<Utc>>,
+    /// Whether the store held older rows than the window starting at `keep_from`.
+    more_cached: bool,
 }
 
 struct LoadedRecords {
@@ -351,6 +357,7 @@ struct BuiltRows {
 
 fn load_records(store: &store::Store, plan: &RebuildPlan) -> LoadedRecords {
     let sync_state = store.sync_state(&plan.conversation_id).ok().flatten();
+    let mut kept_window = false;
     let records = match (&plan.thread_root, plan.window) {
         (Some(root_id), _) => store
             .thread_messages(&plan.conversation_id, root_id)
@@ -358,20 +365,39 @@ fn load_records(store: &store::Store, plan: &RebuildPlan) -> LoadedRecords {
         (None, Some((oldest, newest, _, _))) => store
             .messages_between(&plan.conversation_id, oldest, newest)
             .unwrap_or_default(),
-        (None, None) if plan.is_chat => without_islands(
-            store
+        (None, None) => {
+            let mut records = store
                 .messages(&plan.conversation_id, None, plan.limit)
-                .unwrap_or_default(),
-            sync_state.as_ref().and_then(|state| state.oldest_loaded),
-        ),
-        (None, None) => store
-            .messages(&plan.conversation_id, None, plan.limit)
-            .unwrap_or_default(),
+                .unwrap_or_default();
+            // New messages pushed loaded rows out of the newest `limit`: keep everything from the
+            // oldest loaded row, so the window grows only by what arrived.
+            if let Some(keep_from) = plan.keep_from
+                && records.len() >= plan.limit
+                && records
+                    .first()
+                    .is_some_and(|record| record.created_at > keep_from)
+            {
+                kept_window = true;
+                records = store
+                    .messages_between(&plan.conversation_id, keep_from, DateTime::<Utc>::MAX_UTC)
+                    .unwrap_or_default();
+            }
+            if plan.is_chat {
+                without_islands(
+                    records,
+                    sync_state.as_ref().and_then(|state| state.oldest_loaded),
+                )
+            } else {
+                records
+            }
+        }
     };
     LoadedRecords {
-        more_cached: plan.thread_root.is_none()
-            && plan.window.is_none()
-            && records.len() >= plan.limit,
+        more_cached: if kept_window {
+            plan.more_cached
+        } else {
+            plan.thread_root.is_none() && plan.window.is_none() && records.len() >= plan.limit
+        },
         records,
         sync_has_more: sync_state.as_ref().is_none_or(|state| state.has_more),
     }

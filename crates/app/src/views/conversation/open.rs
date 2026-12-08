@@ -70,6 +70,7 @@ impl ConversationView {
             title,
             mode,
             loaded_count: 0,
+            oldest_loaded: None,
             has_older: false,
             more_cached: false,
             loading_older: false,
@@ -709,13 +710,10 @@ impl ConversationView {
     }
     pub(super) fn rebuild_plan(&self, reset: bool, cx: &App) -> Option<RebuildPlan> {
         let current = self.current.as_ref()?;
-        let limit = if reset {
-            current.loaded_limit
-        } else {
-            current
-                .loaded_limit
-                .max(current.loaded_count + GROWTH_HEADROOM)
-        };
+        // The window grows only when older rows are asked for (`loaded_limit`) or new ones arrive
+        // (`keep_from`), never by itself on each rebuild.
+        let limit = current.loaded_limit;
+        let keep_from = current.oldest_loaded.filter(|_| !reset);
         let thread_root = match &current.mode {
             ViewMode::Thread(root_id) => Some(root_id.clone()),
             ViewMode::Flat | ViewMode::ThreadList => None,
@@ -738,6 +736,8 @@ impl ConversationView {
             syncing_messages: current.sync.messages,
             can_load_older: self.app.read(cx).engine.is_some(),
             start: self.start_info(cx),
+            keep_from,
+            more_cached: current.more_cached,
         })
     }
     pub(super) fn complete_context(&self, records: &[MessageRecord], cx: &App) -> RowContext {
@@ -782,6 +782,11 @@ impl ConversationView {
         current.loaded_limit = plan.limit;
         if plan.thread_root.is_none() {
             current.loaded_count = records.len();
+        }
+        if plan.thread_root.is_none() && plan.window.is_none() {
+            // Rows kept past the limit because new ones arrived count as loaded from now on.
+            current.loaded_limit = current.loaded_limit.max(records.len());
+            current.oldest_loaded = records.first().map(|record| record.created_at);
         }
         current.has_older = built.has_older;
         current.more_cached = loaded.more_cached;
