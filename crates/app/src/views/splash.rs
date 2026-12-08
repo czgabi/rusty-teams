@@ -110,8 +110,11 @@ pub fn phase(facts: &StartupFacts) -> Phase {
 
 /// Cached chats and nothing to sign in to: the app can show at once, without the splash.
 /// An empty cache, sign-in, the managed browser and a chat still opening keep the splash.
-pub fn is_warm_start(facts: &StartupFacts) -> bool {
+/// `target_cached` is false while a chat to open at start has no cached messages yet: on the
+/// first frame the conversation has not opened it, so `opening` cannot tell.
+pub fn is_warm_start(facts: &StartupFacts, target_cached: bool) -> bool {
     facts.has_chats
+        && target_cached
         && facts.opening.is_none()
         && browser_phase(facts).is_none()
         && !matches!(
@@ -411,23 +414,33 @@ mod tests {
             has_chats: true,
             ..facts(0, &connecting)
         };
-        assert!(is_warm_start(&warm));
-        assert!(!is_warm_start(&facts(0, &connecting)));
+        assert!(is_warm_start(&warm, true));
+        assert!(!is_warm_start(&warm, false));
+        assert!(!is_warm_start(&facts(0, &connecting), true));
         let login = ConnectionState::LoginRequired;
-        assert!(!is_warm_start(&StartupFacts {
-            has_chats: true,
-            ..facts(0, &login)
-        }));
+        assert!(!is_warm_start(
+            &StartupFacts {
+                has_chats: true,
+                ..facts(0, &login)
+            },
+            true
+        ));
         let awaiting = BrowserSignInState::AwaitingSignIn;
-        assert!(!is_warm_start(&StartupFacts {
-            has_chats: true,
-            ..facts_with(0, &connecting, &awaiting)
-        }));
-        assert!(!is_warm_start(&StartupFacts {
-            has_chats: true,
-            opening: Some("Release planning".to_owned()),
-            ..facts(0, &connecting)
-        }));
+        assert!(!is_warm_start(
+            &StartupFacts {
+                has_chats: true,
+                ..facts_with(0, &connecting, &awaiting)
+            },
+            true
+        ));
+        assert!(!is_warm_start(
+            &StartupFacts {
+                has_chats: true,
+                opening: Some("Release planning".to_owned()),
+                ..facts(0, &connecting)
+            },
+            true
+        ));
     }
 
     #[test]

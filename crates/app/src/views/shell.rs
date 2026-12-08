@@ -1034,7 +1034,7 @@ impl AppShell {
 }
 
 impl AppShell {
-    fn render_splash(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_splash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let phase = if self.splash.is_up() {
             let opening = self.conversation.read(cx).opening_title();
             let state = self.state.read(cx);
@@ -1047,12 +1047,12 @@ impl AppShell {
                 demo: state.mode.demo,
                 opening,
             };
-            let warm = *self
-                .splash
-                .warm
-                .get_or_insert_with(|| splash::is_warm_start(&facts));
-            if warm {
-                return self.reveal_warm_start(cx);
+            if self.splash.warm.is_none() {
+                let target_cached = start_target_cached(self.open_target.as_ref(), state);
+                self.splash.warm = Some(splash::is_warm_start(&facts, target_cached));
+            }
+            if self.splash.warm == Some(true) {
+                return self.reveal_warm_start(window, cx);
             }
             let phase = splash::phase(&facts);
             // Poll only when the progress bar is not already driving repaints
@@ -1106,13 +1106,21 @@ impl AppShell {
     /// A warm start never shows the splash. Its content appears once the photos of the visible
     /// chats are decoded, or after [`splash::WARM_REVEAL_WAIT`]; until then the area stays the
     /// window background, so neither a logo nor initials flash first.
-    fn reveal_warm_start(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.splash.elapsed() >= splash::WARM_REVEAL_WAIT || self.visible_photos_ready(cx) {
+    fn reveal_warm_start(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let photos_ready = self.visible_photos_ready(cx);
+        if self.splash.elapsed() >= splash::WARM_REVEAL_WAIT || photos_ready == Some(true) {
             note_splash_ready();
             self.splash.skip();
             return None;
         }
-        if !self.splash.recheck_scheduled {
+        if photos_ready.is_none() {
+            // The chat list renders after the shell; its rows are known in the next frame.
+            window.request_animation_frame();
+        } else if !self.splash.recheck_scheduled {
             self.splash.recheck_scheduled = true;
             let wait = splash::WARM_REVEAL_WAIT.saturating_sub(self.splash.elapsed());
             cx.spawn(async move |this, cx| {
@@ -1128,19 +1136,19 @@ impl AppShell {
         Some(self.splash.cover())
     }
 
-    /// Every avatar of the chat rows on screen is settled: a decoded photo, no photo, or one
-    /// still on its way from the network (not worth the wait). A decoded texture repaints all
-    /// windows, which brings the shell back here.
-    fn visible_photos_ready(&self, cx: &App) -> bool {
-        let Some(faces) = self.sidebar.read(cx).shown_faces() else {
-            return false;
-        };
+    /// Whether every avatar of the chat rows on screen is settled: a decoded photo, no photo, one
+    /// still on its way from the network (not worth the wait), or one not in the store. `None`
+    /// before the chat list rendered. The list asks for its photos (`request_avatars`) right
+    /// after the frame that showed the rows, so by the time the shell reads the rows here, a
+    /// photo still unknown is not cached; without an engine nothing would fetch it in time. A
+    /// decoded texture repaints all windows, which brings the shell back here.
+    fn visible_photos_ready(&self, cx: &App) -> Option<bool> {
+        let faces = self.sidebar.read(cx).shown_faces()?;
         let directory = &self.state.read(cx).directory;
-        faces.iter().all(|user_id| match directory.avatar(user_id) {
+        Some(faces.iter().all(|user_id| match directory.avatar(user_id) {
             Some(AvatarState::Ready(photo)) => photo.is_decoded(),
-            Some(_) => true,
-            None => false,
-        })
+            Some(_) | None => true,
+        }))
     }
 
     /// The list column's width for this frame: refit to the window on every render, so a
@@ -1347,7 +1355,7 @@ impl Render for AppShell {
         let calendar_tab = self.sidebar.read(cx).tab() == SidebarTab::Calendar;
         let chats_tab = self.sidebar.read(cx).tab() == SidebarTab::Chats;
         let calls_tab = self.sidebar.read(cx).tab() == SidebarTab::Calls;
-        let splash = self.render_splash(cx);
+        let splash = self.render_splash(window, cx);
         let calendar_open = calendar_tab;
         let calls_open = calls_tab;
         let show_sidebar = !calendar_open && !calls_open;
@@ -1650,6 +1658,22 @@ impl Render for AppShell {
             .children(self.profile_card.clone())
             .child(crate::frame_log::probe("last"))
     }
+}
+
+/// A chat to open at start (`--open`, the restart of an org switch) keeps the splash until its
+/// messages show, unless they are cached. False while the target is not in the cached list yet
+/// (it opens after a sync) or the selected conversation has no cached message.
+fn start_target_cached(open_target: Option<&OpenTarget>, state: &AppState) -> bool {
+    if open_target.is_some() {
+        return false;
+    }
+    let Some(selection) = &state.selection else {
+        return true;
+    };
+    state
+        .store
+        .messages(selection.conversation_id(), None, 1)
+        .is_ok_and(|messages| !messages.is_empty())
 }
 
 fn note_splash_ready() {
