@@ -41,7 +41,10 @@ impl AppState {
         };
         let last_read_at =
             message_created_at.unwrap_or(last_message_at) - Duration::milliseconds(1);
-        let _ = self.store.mark_chat_unread(chat_id, last_read_at);
+        let store = &self.store;
+        let _ = self
+            .sidebar_load
+            .write_read_state_now(chat_id, || store.mark_chat_unread(chat_id, last_read_at));
         if self.selection == Some(Selection::Chat(chat_id.to_owned())) {
             self.keep_unread = Some(chat_id.to_owned());
         }

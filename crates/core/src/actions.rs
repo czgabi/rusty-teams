@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::PoisonError;
+
 use chatsvc::{ConversationRef, read_horizon};
 use chrono::{DateTime, Duration, Utc};
 use graph::{
@@ -18,6 +21,15 @@ use crate::notes_chat::is_notes_chat;
 use crate::remote::Remote;
 use crate::scheduled::NOTES_CHAT_ID;
 use crate::teams_quote::{mention_entries, teams_quote};
+
+/// Chat read and unread requests each wait for a network round trip before they write the store,
+/// so an older one could finish last and overwrite a newer one (mark as unread right after the
+/// chat was opened and marked read). Only the newest one started per chat writes its state.
+#[derive(Default)]
+pub(crate) struct ReadStateOrder {
+    next: u64,
+    newest: HashMap<String, u64>,
+}
 
 impl<R: Remote> SyncEngine<R> {
     pub async fn send_message(
@@ -489,6 +501,7 @@ impl<R: Remote> SyncEngine<R> {
         if let Conversation::Channel { .. } = self.resolve(conversation_id).await? {
             return self.mark_channel_read(conversation_id).await;
         }
+        let order = self.begin_read_state(conversation_id);
         let now = Utc::now();
         let last_message_at = self
             .store
@@ -506,7 +519,9 @@ impl<R: Remote> SyncEngine<R> {
                 .set_read_bookmark(conversation_id, &read_horizon::cleared_bookmark(now))
                 .await?;
         }
-        self.store.mark_chat_read(conversation_id, now)?;
+        self.store_read_state(conversation_id, order, || {
+            self.store.mark_chat_read(conversation_id, now)
+        })?;
         let _ = self.events.send(crate::events::CoreEvent::SidebarChanged);
         Ok(())
     }
@@ -557,6 +572,7 @@ impl<R: Remote> SyncEngine<R> {
         chat_id: &str,
         message_created_at: DateTime<Utc>,
     ) -> Result<()> {
+        let order = self.begin_read_state(chat_id);
         let last_read_at = message_created_at - Duration::milliseconds(1);
         let bookmark = read_horizon::bookmark_at(
             message_created_at,
@@ -564,9 +580,41 @@ impl<R: Remote> SyncEngine<R> {
             Utc::now(),
         );
         self.remote.set_read_bookmark(chat_id, &bookmark).await?;
-        self.store.mark_chat_unread(chat_id, last_read_at)?;
+        self.store_read_state(chat_id, order, || {
+            self.store.mark_chat_unread(chat_id, last_read_at)
+        })?;
         let _ = self.events.send(crate::events::CoreEvent::SidebarChanged);
         Ok(())
+    }
+
+    fn begin_read_state(&self, chat_id: &str) -> u64 {
+        let mut order = self
+            .read_state_order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        order.next += 1;
+        let token = order.next;
+        order.newest.insert(chat_id.to_owned(), token);
+        token
+    }
+
+    /// Writes a chat's read state after the request for it, unless a read or unread started
+    /// later for the same chat: that one wins, as it would on the server it was sent after.
+    fn store_read_state(
+        &self,
+        chat_id: &str,
+        token: u64,
+        write: impl FnOnce() -> store::Result<()>,
+    ) -> Result<()> {
+        let mut order = self
+            .read_state_order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if order.newest.get(chat_id) != Some(&token) {
+            return Ok(());
+        }
+        order.newest.remove(chat_id);
+        Ok(write()?)
     }
 
     fn has_unread_bookmark(&self, chat_id: &str) -> bool {

@@ -1126,7 +1126,11 @@ impl AppState {
             self.directory.unread_importance.remove(conversation_id);
         }
         let chat_id = conversation_id.to_owned();
-        self.save_read_state(move |store| store.mark_chat_read(&chat_id, read_at), cx);
+        self.save_read_state(
+            conversation_id,
+            move |store| store.mark_chat_read(&chat_id, read_at),
+            cx,
+        );
         if let Some(engine) = engine {
             let conversation_id = conversation_id.to_owned();
             drop(crate::runtime::spawn(async move {
@@ -1149,7 +1153,11 @@ impl AppState {
             channel.unread = false;
         }
         let owned_id = channel_id.to_owned();
-        self.save_read_state(move |store| store.mark_channel_read(&owned_id), cx);
+        self.save_read_state(
+            channel_id,
+            move |store| store.mark_channel_read(&owned_id),
+            cx,
+        );
         if self.mode.demo {
             return;
         }
@@ -1162,23 +1170,30 @@ impl AppState {
     }
 
     /// Shows a read state already patched in memory at once, writes it to the store off the UI
-    /// thread, then reloads the sidebar in the background to reconcile. Loads that started before
-    /// the write finished are dropped, so they cannot bring the old state back.
+    /// thread, then reloads the sidebar in the background to reconcile. Sidebar loads that overlap
+    /// the write are not adopted, so they cannot bring the old state back, and a later change for
+    /// the same conversation supersedes the write if it has not run yet (see
+    /// [`crate::sidebar_load::ReadWrites`]).
     fn save_read_state(
         &mut self,
+        conversation_id: &str,
         write: impl FnOnce(&Store) -> store::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.sidebar_load.local_change();
+        let pending = self.sidebar_load.begin_read_write(conversation_id);
         cx.emit(AppEvent::Sidebar);
         cx.notify();
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
-            let _ = cx.background_spawn(async move { write(&store) }).await;
-            let _ = this.update(cx, |state, cx| {
-                state.sidebar_load.local_change();
-                state.reload_sidebar_after_sync(cx);
-            });
+            cx.background_spawn(async move {
+                pending.run(|| {
+                    if let Err(error) = write(&store) {
+                        log::warn!("read state not saved: {error}");
+                    }
+                });
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| state.reload_sidebar_after_sync(cx));
         })
         .detach();
     }

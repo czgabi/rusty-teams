@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -17,11 +19,105 @@ pub struct SidebarLoad {
     local_changes: u64,
     changed_avatars: HashSet<String>,
     avatars_running: bool,
+    read_writes: Arc<ReadWrites>,
 }
 
 impl SidebarLoad {
     pub fn local_change(&mut self) {
         self.local_changes += 1;
+    }
+
+    pub(crate) fn begin_read_write(&self, conversation_id: &str) -> PendingReadWrite {
+        self.read_writes.begin(conversation_id)
+    }
+
+    /// See [`ReadWrites::write_now`].
+    pub(crate) fn write_read_state_now<T>(
+        &self,
+        conversation_id: &str,
+        write: impl FnOnce() -> T,
+    ) -> T {
+        self.read_writes.write_now(conversation_id, write)
+    }
+}
+
+/// The read state the app writes to the store for a chat or channel. A read is shown in memory
+/// at once and written in the background; until that write is done, a sidebar load (on another
+/// store connection) may still read the old unread state, so such loads are not adopted. The
+/// reload after each write brings the list up to date.
+///
+/// Writes for one conversation keep the order the user made them in: a background read write
+/// that a later change superseded (a newer read, or a mark-unread written on the spot) is skipped.
+#[derive(Default)]
+pub struct ReadWrites {
+    /// The newest background write per conversation that has not run yet.
+    newest: Mutex<HashMap<String, u64>>,
+    next_token: AtomicU64,
+    /// Background writes started and not finished.
+    pending: AtomicUsize,
+    /// Bumped when a background write starts and when it ends, so a load that overlapped one is
+    /// recognised even after it finished.
+    changes: AtomicU64,
+}
+
+impl ReadWrites {
+    fn begin(self: &Arc<Self>, conversation_id: &str) -> PendingReadWrite {
+        let token = self.next_token.fetch_add(1, Ordering::SeqCst);
+        self.newest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(conversation_id.to_owned(), token);
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        PendingReadWrite {
+            writes: Arc::clone(self),
+            conversation_id: conversation_id.to_owned(),
+            token,
+        }
+    }
+
+    /// A read-state write made on the spot, such as mark as unread: a background read write for
+    /// the same conversation that has not run yet is dropped, so it cannot overwrite this one.
+    fn write_now<T>(&self, conversation_id: &str, write: impl FnOnce() -> T) -> T {
+        let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+        newest.remove(conversation_id);
+        write()
+    }
+
+    /// A snapshot to compare after a load: `None` while a background write is running.
+    fn settled(&self) -> Option<u64> {
+        let changes = self.changes.load(Ordering::SeqCst);
+        (self.pending.load(Ordering::SeqCst) == 0).then_some(changes)
+    }
+}
+
+/// One background read write. Dropping it (done, failed or cancelled) always ends it, so a
+/// failed write cannot hold back sidebar loads.
+pub(crate) struct PendingReadWrite {
+    writes: Arc<ReadWrites>,
+    conversation_id: String,
+    token: u64,
+}
+
+impl PendingReadWrite {
+    /// Runs `write` unless a later change for the conversation superseded it.
+    pub(crate) fn run(&self, write: impl FnOnce()) {
+        let mut newest = self
+            .writes
+            .newest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if newest.get(&self.conversation_id) == Some(&self.token) {
+            newest.remove(&self.conversation_id);
+            write();
+        }
+    }
+}
+
+impl Drop for PendingReadWrite {
+    fn drop(&mut self) {
+        self.writes.changes.fetch_add(1, Ordering::SeqCst);
+        self.writes.pending.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -66,19 +162,29 @@ impl AppState {
         self.sidebar_load.running = true;
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok((store, local_changes)) = this.update(cx, |state, _| {
+                let Ok((store, local_changes, read_writes)) = this.update(cx, |state, _| {
                     state.sidebar_load.requested_again = false;
-                    (state.store.clone(), state.sidebar_load.local_changes)
+                    (
+                        state.store.clone(),
+                        state.sidebar_load.local_changes,
+                        state.sidebar_load.read_writes.settled(),
+                    )
                 }) else {
                     return;
                 };
                 let loaded = cx.background_spawn(async move { load(&store) }).await;
                 let again = this.update(cx, |state, cx| {
                     let stale = state.sidebar_load.local_changes != local_changes;
-                    if let Some(loaded) = loaded.filter(|_| !stale) {
+                    let now = state.sidebar_load.read_writes.settled();
+                    // A read write is running, or one ran while this load read: it may hold the
+                    // old unread state. The reload after that write takes over.
+                    let writing = now.is_none();
+                    let overlapped = writing || now != read_writes;
+                    if let Some(loaded) = loaded.filter(|_| !stale && !overlapped) {
                         state.adopt_synced_sidebar(loaded, cx);
                     }
-                    let again = state.sidebar_load.requested_again || stale;
+                    let again =
+                        !writing && (state.sidebar_load.requested_again || stale || overlapped);
                     state.sidebar_load.running = again;
                     again
                 });
@@ -333,6 +439,65 @@ mod tests {
                 Some(AvatarState::Pending)
             ));
         });
+    }
+
+    #[gpui_kit::test]
+    fn mark_unread_right_after_mark_read_is_not_overwritten(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .upsert_chats(&[ChatRecord {
+                unread: true,
+                last_message_at: Some(chrono::Utc::now()),
+                ..chat("unread")
+            }])
+            .unwrap();
+        let mode = Mode {
+            demo: true,
+            ..Mode::default()
+        };
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), mode)));
+        cx.update(|cx| app.update(cx, |state, cx| state.reload_sidebar(cx)));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.mark_chat_read("unread", cx);
+                state.mark_chat_unread("unread", cx);
+            })
+        });
+        sidebar_changed(&app, cx);
+        cx.run_until_parked();
+        assert!(store.chat("unread").unwrap().unwrap().unread);
+        assert!(cx.update(|cx| app.read(cx).sidebar.chats[0].unread));
+    }
+
+    #[gpui_kit::test]
+    fn a_sidebar_load_during_a_read_write_is_not_adopted(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .upsert_chats(&[ChatRecord {
+                unread: true,
+                ..chat("unread")
+            }])
+            .unwrap();
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        let pending = cx.update(|cx| app.read(cx).sidebar_load.begin_read_write("unread"));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.sidebar.chats[0].unread = false;
+                state.reload_sidebar_after_sync(cx);
+            })
+        });
+        cx.run_until_parked();
+        let unread_in_memory =
+            |cx: &mut TestAppContext| cx.update(|cx| app.read(cx).sidebar.chats[0].unread);
+        assert!(!unread_in_memory(cx), "the old unread state came back");
+        pending.run(|| store.mark_chat_read("unread", chrono::Utc::now()).unwrap());
+        drop(pending);
+        cx.update(|cx| app.update(cx, |state, cx| state.reload_sidebar_after_sync(cx)));
+        cx.run_until_parked();
+        assert!(!unread_in_memory(cx));
+        assert!(!store.chat("unread").unwrap().unwrap().unread);
     }
 
     #[gpui_kit::test]
