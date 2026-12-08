@@ -146,7 +146,7 @@ impl Render for TranscriptPanel {
             .gap(px(8.))
             .flex_none()
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .border_1()
             .border_color(theme::border())
             .child(icon(IconName::Search, 14., theme::text_muted()))

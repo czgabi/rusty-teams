@@ -255,7 +255,7 @@ pub fn consent_overlay(app: &Entity<AppState>, model: &CallModel) -> Option<AnyE
                     .max_w(relative(1.))
                     .p(px(20.))
                     .gap(px(12.))
-                    .rounded(px(10.))
+                    .rounded(theme::radius(10.))
                     .dialog_surface()
                     .text_color(theme::text())
                     .occlude()
@@ -437,7 +437,7 @@ fn thumbnail(
         .h(px(THUMBNAIL_HEIGHT))
         .flex_none()
         .overflow_hidden()
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .border_2()
         .border_color(if selected {
             theme::accent()

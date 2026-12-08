@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use super::message_actions::{MenuActions, MessageMenu, picker_button, reaction_button};
 use super::toolbar_placement::TOOLBAR_HEIGHT;
-use crate::theme::ElevatedSurface as _;
+use crate::theme::{self, ElevatedSurface as _};
 
 pub const CONTEXT_MENU_TAG: &str = "message-context-menu";
 const PANEL_GAP: f32 = 6.;
@@ -155,7 +155,7 @@ pub fn message_context_menu(
         .px(px(BAR_PADDING))
         .gap(px(1.))
         .items_center()
-        .rounded(px(10.))
+        .rounded(theme::radius(10.))
         .flyout_surface()
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             bar_pressed.set(true);

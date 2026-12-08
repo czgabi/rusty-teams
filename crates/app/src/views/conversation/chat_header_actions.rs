@@ -41,7 +41,7 @@ impl ConversationView {
                 .icon(IconName::Search)
                 .ghost()
                 .size(px(BUTTON_SIZE))
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .tooltip(FIND_IN_CHAT)
                 .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx)))
                 .into_any_element(),
@@ -74,7 +74,7 @@ impl ConversationView {
                 .icon(IconName::Ellipsis)
                 .ghost()
                 .size(px(BUTTON_SIZE))
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .tooltip("More channel options")
                 .debug_selector(|| CHANNEL_HEADER_MORE_TAG.into())
                 .dropdown_menu(move |popup, window, cx| {
@@ -116,7 +116,7 @@ impl ConversationView {
                 .icon(IconName::Ellipsis)
                 .ghost()
                 .size(px(BUTTON_SIZE))
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .tooltip("More chat options")
                 .debug_selector(|| CHAT_HEADER_MORE_TAG.into())
                 .dropdown_menu(move |popup, window, cx| {
@@ -204,7 +204,7 @@ pub fn external_badge() -> Div {
         .flex_none()
         .ml(px(6.))
         .px(px(6.))
-        .rounded(px(4.))
+        .rounded(theme::radius(4.))
         .bg(theme::row_hover())
         .text_size(px(11.))
         .line_height(px(18.))

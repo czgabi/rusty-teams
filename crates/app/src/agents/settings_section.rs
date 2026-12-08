@@ -736,7 +736,7 @@ fn list_row(
         .py(px(8.))
         .gap(px(12.))
         .items_center()
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .cursor_pointer()
         .hover(|row| row.bg(theme::popup_hover()))
         .children(leading)
@@ -776,7 +776,7 @@ fn small_button(id: (&'static str, usize), name: IconName, enabled: bool) -> Sta
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(7.))
+        .rounded(theme::radius(7.))
         .when(enabled, |button| {
             button
                 .cursor_pointer()
@@ -835,7 +835,7 @@ impl AgentsSettings {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .rounded(px(7.))
+                        .rounded(theme::radius(7.))
                         .bg(theme::surface_raised())
                         .child(icon(IconName::Bot, 14., theme::accent_text()))
                         .into_any_element(),

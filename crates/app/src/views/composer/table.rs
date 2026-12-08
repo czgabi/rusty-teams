@@ -584,7 +584,7 @@ impl Composer {
                 .id(ElementId::Name(format!("table-menu-{edit:?}").into()))
                 .px(px(MENU_ROW_PADDING_X))
                 .py(px(MENU_ROW_PADDING_Y))
-                .rounded(px(6.))
+                .rounded(theme::radius(6.))
                 .text_size(px(13.))
                 .text_color(theme::text())
                 .cursor_pointer()
@@ -606,7 +606,7 @@ impl Composer {
                 .id("table-line-menu")
                 .min_w(px(MENU_WIDTH))
                 .p(px(MENU_PADDING))
-                .rounded(px(10.))
+                .rounded(theme::radius(10.))
                 .flyout_surface()
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -638,7 +638,7 @@ impl Composer {
                         div()
                             .id(ElementId::Name(format!("table-size-{row}-{column}").into()))
                             .size(px(PICKER_SQUARE))
-                            .rounded(px(2.))
+                            .rounded(theme::radius(2.))
                             .bg(if covered {
                                 theme::accent().opacity(0.6)
                             } else {
@@ -662,7 +662,7 @@ impl Composer {
                 .id("table-picker")
                 .p(px(10.))
                 .gap(px(8.))
-                .rounded(px(10.))
+                .rounded(theme::radius(10.))
                 .flyout_surface()
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {

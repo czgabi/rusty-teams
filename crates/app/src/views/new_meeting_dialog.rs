@@ -196,7 +196,7 @@ impl Render for MeetingForm {
                 &tr("calls.meeting.people"),
                 div()
                     .debug_selector(|| "new-meeting/people".into())
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .border_1()
                     .border_color(theme::border())
                     .child(self.people.clone()),

@@ -67,7 +67,7 @@ fn event_chip(
         .px(px(6.))
         .gap(px(6.))
         .items_center()
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .bg(color.opacity(if all_day { 0.28 } else { 0.14 }))
         .hover(move |chip| chip.bg(color.opacity(if all_day { 0.4 } else { 0.24 })))
         .text_size(px(11.5))

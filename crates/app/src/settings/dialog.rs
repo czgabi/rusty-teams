@@ -202,7 +202,7 @@ impl SettingsDialog {
             .px(px(10.))
             .gap(px(8.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .bg(theme::popup())
             .child(icon(IconName::Search, 14., theme::text_muted()))
             .child(
@@ -293,7 +293,7 @@ impl SettingsDialog {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsDialogEvent::Close)))

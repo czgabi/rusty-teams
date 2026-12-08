@@ -21,6 +21,7 @@ pub use schemes::{
     ColorScheme, HIGH_CONTRAST, Palette, SCHEMES, Shade, active_palette as palette,
     active_scheme as scheme, active_shade as shade, default_scheme, palettes, scheme_by_id,
     set_active_scheme, set_active_shade, set_customization, set_thread_scheme, set_thread_shade,
+    with_active_palette,
 };
 
 const FONT_FAMILY: &str = "Google Sans Flex";
@@ -63,6 +64,11 @@ pub fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
+/// One value of the active palette, read without copying the palette.
+fn pick<R>(read: impl FnOnce(&Palette) -> R) -> R {
+    with_active_palette(read)
+}
+
 fn color_with_alpha(hex: u32) -> Hsla {
     rgba(hex).into()
 }
@@ -82,7 +88,7 @@ pub fn apply(cx: &mut App) {
         .iter()
         .find(|family| installed.iter().any(|name| name == *family))
         .map(|family| SharedString::from(*family));
-    let mode = if palette().shade.is_dark() {
+    let mode = if pick(|palette| palette.shade).is_dark() {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
@@ -97,65 +103,65 @@ pub fn apply(cx: &mut App) {
         theme.radius = px(scaled_radius(COMPONENT_RADIUS).max(MIN_COMPONENT_RADIUS));
         theme.radius_lg = px(scaled_radius(COMPONENT_RADIUS_LG).max(MIN_COMPONENT_RADIUS));
         let colors = &mut theme.colors;
-        colors.background = color(palette().background);
-        colors.foreground = color(palette().foreground);
-        colors.border = color(palette().border);
-        colors.muted = color(palette().border);
-        colors.muted_foreground = color(palette().text_muted);
-        colors.sidebar = color(palette().surface);
-        colors.sidebar_foreground = color(palette().foreground);
-        colors.sidebar_border = color(palette().border);
-        colors.sidebar_accent = color(palette().popup_hover);
-        colors.sidebar_accent_foreground = color(palette().foreground);
-        colors.sidebar_primary = color(palette().accent);
-        colors.popover = color(palette().popup);
-        colors.popover_foreground = color(palette().foreground);
-        colors.accent = color(palette().surface_raised);
-        colors.accent_foreground = color(palette().foreground);
-        colors.secondary = color(palette().surface_raised);
-        colors.secondary_hover = color(palette().border_strong);
-        colors.secondary_active = color(palette().border_strong);
-        colors.secondary_foreground = color(palette().foreground);
-        colors.primary = color(palette().accent);
-        colors.primary_hover = color(palette().accent_text);
-        colors.primary_active = color(palette().accent_strong);
-        colors.primary_foreground = color(palette().on_accent);
-        colors.link = color(palette().accent_text);
-        colors.link_hover = color(palette().accent_soft);
-        colors.link_active = color(palette().accent_strong);
-        colors.ring = color(palette().accent);
-        colors.caret = color(palette().accent);
-        colors.input = color(palette().border_strong);
-        colors.selection = color_with_alpha(palette().selection);
-        colors.title_bar = color(palette().background);
-        colors.title_bar_border = color(palette().border);
-        colors.status_bar = color(palette().background);
-        colors.status_bar_border = color(palette().border);
-        colors.success = color(palette().green);
-        colors.warning = color(palette().amber);
-        colors.danger = color(palette().close_button_hover);
-        colors.danger_active = color(palette().close_button_pressed);
+        colors.background = color(pick(|palette| palette.background));
+        colors.foreground = color(pick(|palette| palette.foreground));
+        colors.border = color(pick(|palette| palette.border));
+        colors.muted = color(pick(|palette| palette.border));
+        colors.muted_foreground = color(pick(|palette| palette.text_muted));
+        colors.sidebar = color(pick(|palette| palette.surface));
+        colors.sidebar_foreground = color(pick(|palette| palette.foreground));
+        colors.sidebar_border = color(pick(|palette| palette.border));
+        colors.sidebar_accent = color(pick(|palette| palette.popup_hover));
+        colors.sidebar_accent_foreground = color(pick(|palette| palette.foreground));
+        colors.sidebar_primary = color(pick(|palette| palette.accent));
+        colors.popover = color(pick(|palette| palette.popup));
+        colors.popover_foreground = color(pick(|palette| palette.foreground));
+        colors.accent = color(pick(|palette| palette.surface_raised));
+        colors.accent_foreground = color(pick(|palette| palette.foreground));
+        colors.secondary = color(pick(|palette| palette.surface_raised));
+        colors.secondary_hover = color(pick(|palette| palette.border_strong));
+        colors.secondary_active = color(pick(|palette| palette.border_strong));
+        colors.secondary_foreground = color(pick(|palette| palette.foreground));
+        colors.primary = color(pick(|palette| palette.accent));
+        colors.primary_hover = color(pick(|palette| palette.accent_text));
+        colors.primary_active = color(pick(|palette| palette.accent_strong));
+        colors.primary_foreground = color(pick(|palette| palette.on_accent));
+        colors.link = color(pick(|palette| palette.accent_text));
+        colors.link_hover = color(pick(|palette| palette.accent_soft));
+        colors.link_active = color(pick(|palette| palette.accent_strong));
+        colors.ring = color(pick(|palette| palette.accent));
+        colors.caret = color(pick(|palette| palette.accent));
+        colors.input = color(pick(|palette| palette.border_strong));
+        colors.selection = color_with_alpha(pick(|palette| palette.selection));
+        colors.title_bar = color(pick(|palette| palette.background));
+        colors.title_bar_border = color(pick(|palette| palette.border));
+        colors.status_bar = color(pick(|palette| palette.background));
+        colors.status_bar_border = color(pick(|palette| palette.border));
+        colors.success = color(pick(|palette| palette.green));
+        colors.warning = color(pick(|palette| palette.amber));
+        colors.danger = color(pick(|palette| palette.close_button_hover));
+        colors.danger_active = color(pick(|palette| palette.close_button_pressed));
         colors.danger_foreground = color(CLOSE_BUTTON_ICON);
-        colors.drop_target = color_with_alpha(palette().drop_background);
-        colors.window_border = color(palette().border);
-        colors.scrollbar_thumb = color(palette().border_strong);
-        colors.scrollbar_thumb_hover = color(palette().text_faint);
-        colors.list = color(palette().background);
-        colors.list_hover = color(palette().row_hover);
-        colors.list_active = color(palette().surface_raised);
+        colors.drop_target = color_with_alpha(pick(|palette| palette.drop_background));
+        colors.window_border = color(pick(|palette| palette.border));
+        colors.scrollbar_thumb = color(pick(|palette| palette.border_strong));
+        colors.scrollbar_thumb_hover = color(pick(|palette| palette.text_faint));
+        colors.list = color(pick(|palette| palette.background));
+        colors.list_hover = color(pick(|palette| palette.row_hover));
+        colors.list_active = color(pick(|palette| palette.surface_raised));
     });
     cx.set_global(elevation_tokens());
 }
 
 fn elevation_tokens() -> ElevationTokens {
     let flyout = Elevation {
-        fill: color(palette().popup),
-        hover: color(palette().popup_hover),
+        fill: color(pick(|palette| palette.popup)),
+        hover: color(pick(|palette| palette.popup_hover)),
         shadow: elevation::shadow16(),
     };
     let nested_flyout = Elevation {
-        fill: color(palette().popup_nested),
-        hover: color(palette().popup_nested_hover),
+        fill: color(pick(|palette| palette.popup_nested)),
+        hover: color(pick(|palette| palette.popup_nested_hover)),
         shadow: elevation::shadow16(),
     };
     ElevationTokens {
@@ -184,7 +190,7 @@ pub fn toast_shadow() -> Vec<BoxShadow> {
 }
 
 pub fn popup_nested() -> Hsla {
-    color(palette().popup_nested)
+    color(pick(|palette| palette.popup_nested))
 }
 
 pub trait ElevatedSurface: Styled + Sized {
@@ -212,99 +218,99 @@ pub fn font_family() -> SharedString {
 }
 
 pub fn background() -> Hsla {
-    color(palette().background)
+    color(pick(|palette| palette.background))
 }
 
 pub fn background_hex() -> u32 {
-    palette().background
+    pick(|palette| palette.background)
 }
 
 pub fn toast_mention_fill() -> Hsla {
-    color(palette().toast_mention)
+    color(pick(|palette| palette.toast_mention))
 }
 
 pub fn surface() -> Hsla {
-    color(palette().surface)
+    color(pick(|palette| palette.surface))
 }
 
 pub fn surface_raised() -> Hsla {
-    color(palette().surface_raised)
+    color(pick(|palette| palette.surface_raised))
 }
 
 pub fn row_hover() -> Hsla {
-    color(palette().row_hover)
+    color(pick(|palette| palette.row_hover))
 }
 
 pub fn popup() -> Hsla {
-    color(palette().popup)
+    color(pick(|palette| palette.popup))
 }
 
 pub fn popup_hover() -> Hsla {
-    color(palette().popup_hover)
+    color(pick(|palette| palette.popup_hover))
 }
 
 pub fn reply_surface() -> Hsla {
-    color(palette().reply_surface)
+    color(pick(|palette| palette.reply_surface))
 }
 
 pub fn border() -> Hsla {
-    color(palette().border)
+    color(pick(|palette| palette.border))
 }
 
 pub fn selection() -> Hsla {
-    color_with_alpha(palette().selection)
+    color_with_alpha(pick(|palette| palette.selection))
 }
 
 pub fn border_strong() -> Hsla {
-    color(palette().border_strong)
+    color(pick(|palette| palette.border_strong))
 }
 
 pub fn text() -> Hsla {
-    color(palette().foreground)
+    color(pick(|palette| palette.foreground))
 }
 
 pub fn text_strong() -> Hsla {
-    color(palette().text_strong)
+    color(pick(|palette| palette.text_strong))
 }
 
 pub fn text_soft() -> Hsla {
-    color(palette().text_soft)
+    color(pick(|palette| palette.text_soft))
 }
 
 pub fn text_muted() -> Hsla {
-    color(palette().text_muted)
+    color(pick(|palette| palette.text_muted))
 }
 
 pub fn text_faint() -> Hsla {
-    color(palette().text_faint)
+    color(pick(|palette| palette.text_faint))
 }
 
 pub fn accent() -> Hsla {
-    color(palette().accent)
+    color(pick(|palette| palette.accent))
 }
 
 pub fn accent_text() -> Hsla {
-    color(palette().accent_text)
+    color(pick(|palette| palette.accent_text))
 }
 
 pub fn accent_soft() -> Hsla {
-    color(palette().accent_soft)
+    color(pick(|palette| palette.accent_soft))
 }
 
 pub fn on_accent() -> Hsla {
-    color(palette().on_accent)
+    color(pick(|palette| palette.on_accent))
 }
 
 pub fn bubble_own() -> Hsla {
-    color(palette().bubble_own)
+    color(pick(|palette| palette.bubble_own))
 }
 
 pub fn bubble_other() -> Hsla {
-    color(palette().bubble_other)
+    color(pick(|palette| palette.bubble_other))
 }
 
 pub fn reaction_on_own() -> Hsla {
-    color(palette().reaction_on_own)
+    color(pick(|palette| palette.reaction_on_own))
 }
 
 pub fn white() -> Hsla {
@@ -313,106 +319,106 @@ pub fn white() -> Hsla {
 
 pub fn mention_background(own: bool) -> Hsla {
     color(if own {
-        palette().mention_background_own
+        pick(|palette| palette.mention_background_own)
     } else {
-        palette().mention_background
+        pick(|palette| palette.mention_background)
     })
 }
 
 pub fn own_meta() -> Hsla {
-    color(palette().own_meta)
+    color(pick(|palette| palette.own_meta))
 }
 
 pub fn own_read() -> Hsla {
-    color(palette().own_read)
+    color(pick(|palette| palette.own_read))
 }
 
 pub fn mention_text() -> Hsla {
-    color(palette().accent_soft)
+    color(pick(|palette| palette.accent_soft))
 }
 
 pub fn drop_background() -> Hsla {
-    color_with_alpha(palette().drop_background)
+    color_with_alpha(pick(|palette| palette.drop_background))
 }
 
 pub fn code_surface() -> Hsla {
-    color_with_alpha(palette().code_surface)
+    color_with_alpha(pick(|palette| palette.code_surface))
 }
 
 pub fn code_header_border() -> Hsla {
-    color_with_alpha(palette().code_header_border)
+    color_with_alpha(pick(|palette| palette.code_header_border))
 }
 
 pub fn inline_code_fill(own: bool) -> Hsla {
     color_with_alpha(if own {
-        palette().inline_code_fill_own
+        pick(|palette| palette.inline_code_fill_own)
     } else {
-        palette().inline_code_fill
+        pick(|palette| palette.inline_code_fill)
     })
 }
 
 pub fn quote_fill() -> Hsla {
-    color_with_alpha(palette().quote_fill)
+    color_with_alpha(pick(|palette| palette.quote_fill))
 }
 
 pub fn inline_code_border() -> Hsla {
-    color_with_alpha(palette().inline_code_border)
+    color_with_alpha(pick(|palette| palette.inline_code_border))
 }
 
 pub fn code_frame() -> Hsla {
-    color_with_alpha(palette().code_frame)
+    color_with_alpha(pick(|palette| palette.code_frame))
 }
 
 pub fn table_header() -> Hsla {
-    color_with_alpha(palette().table_header)
+    color_with_alpha(pick(|palette| palette.table_header))
 }
 
 pub fn rule(own: bool) -> Hsla {
     if own {
-        color(palette().rule_own)
+        color(pick(|palette| palette.rule_own))
     } else {
         border_strong()
     }
 }
 
 pub fn badge_muted() -> Hsla {
-    color(palette().badge_muted)
+    color(pick(|palette| palette.badge_muted))
 }
 
 pub fn green() -> Hsla {
-    color(palette().green)
+    color(pick(|palette| palette.green))
 }
 
 pub fn red() -> Hsla {
-    color(palette().red)
+    color(pick(|palette| palette.red))
 }
 
 pub fn red_soft() -> Hsla {
-    color(palette().red_soft)
+    color(pick(|palette| palette.red_soft))
 }
 
 pub fn red_tint() -> Hsla {
-    color(palette().red_tint)
+    color(pick(|palette| palette.red_tint))
 }
 
 pub fn amber() -> Hsla {
-    color(palette().amber)
+    color(pick(|palette| palette.amber))
 }
 
 pub fn out_of_office() -> Hsla {
-    color(palette().out_of_office)
+    color(pick(|palette| palette.out_of_office))
 }
 
 pub fn meeting_avatar() -> Hsla {
-    color(palette().meeting_avatar)
+    color(pick(|palette| palette.meeting_avatar))
 }
 
 pub fn bot_avatar() -> Hsla {
-    color(palette().bot_avatar)
+    color(pick(|palette| palette.bot_avatar))
 }
 
 pub fn avatar_color(index: usize) -> Hsla {
-    let palette = palette().avatar_palette;
+    let palette = pick(|palette| palette.avatar_palette);
     color(palette[index % palette.len()])
 }
 
@@ -426,7 +432,7 @@ pub fn calendar_color(index: usize) -> Hsla {
 }
 
 pub fn avatar_palette_len() -> usize {
-    palette().avatar_palette.len()
+    pick(|palette| palette.avatar_palette).len()
 }
 
 #[cfg(test)]

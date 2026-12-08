@@ -211,7 +211,7 @@ fn recording_thumbnail(
                         .bottom(px(BADGE_INSET_BOTTOM))
                         .px(px(6.))
                         .py(px(1.))
-                        .rounded(px(2.))
+                        .rounded(theme::radius(2.))
                         .bg(black().opacity(0.5))
                         .text_size(px(TEXT_SIZE))
                         .line_height(px(16.))

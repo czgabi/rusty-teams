@@ -1739,7 +1739,7 @@ impl ConversationView {
                 div()
                     .absolute()
                     .inset(px(12.))
-                    .rounded(px(12.))
+                    .rounded(theme::radius(12.))
                     .border_2()
                     .border_color(theme::accent())
                     .flex()
@@ -1751,7 +1751,7 @@ impl ConversationView {
                             .gap(px(6.))
                             .px(px(24.))
                             .py(px(16.))
-                            .rounded(px(12.))
+                            .rounded(theme::radius(12.))
                             .bg(black().opacity(0.55))
                             .child(symbol("upload", 28., theme::accent_text()))
                             .child(

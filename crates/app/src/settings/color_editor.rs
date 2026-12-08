@@ -2,6 +2,7 @@
 //! that matters visually, a contrast stepper and resets. Overrides belong to
 //! the current shade (dark or light); high contrast keeps its fixed colours.
 
+use app_base::format::decimal_label;
 use app_base::ui_locale::tr_with;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect};
@@ -29,6 +30,9 @@ pub struct ColorEditor {
     app: Entity<AppState>,
     open: bool,
     pickers: Vec<(ColorField, Entity<ColorPickerState>)>,
+    /// The palette the pickers last took, so they are only rewritten when it
+    /// changes instead of on every frame.
+    synced: Option<Palette>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,6 +65,7 @@ impl ColorEditor {
             app,
             open: false,
             pickers: Vec::new(),
+            synced: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -83,7 +88,7 @@ impl ColorEditor {
                 window,
                 move |editor, _, event: &ColorPickerEvent, _, cx| {
                     if let ColorPickerEvent::Change(Some(color)) = event {
-                        editor.set_color(field, Some(hex_of(*color)), cx);
+                        editor.set_color(field, Some(hex_of(*color)), true, cx);
                     }
                 },
             ));
@@ -91,21 +96,42 @@ impl ColorEditor {
         }
     }
 
-    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ShadeOverrides)) {
-        let mut colors = active_appearance::colors(cx);
+    /// Applies a change. `live` edits (a picker drag) paint at once and save
+    /// after a pause; buttons save at once. An unchanged result does nothing.
+    fn edit(
+        &mut self,
+        live: bool,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ShadeOverrides),
+    ) {
+        let current = active_appearance::colors(cx);
+        let mut colors = current.clone();
         let Some(overrides) = colors.shade_mut(theme::shade()) else {
             return;
         };
         change(overrides);
+        if colors == current {
+            return;
+        }
         let store = self.app.read(cx).store.clone();
-        active_appearance::set_colors(colors, &store, cx);
+        if live {
+            active_appearance::preview_colors(colors, &store, cx);
+        } else {
+            active_appearance::set_colors(colors, &store, cx);
+        }
         cx.notify();
     }
 
     /// `None` or the scheme's own colour drops the override.
-    fn set_color(&mut self, field: ColorField, value: Option<u32>, cx: &mut Context<Self>) {
+    fn set_color(
+        &mut self,
+        field: ColorField,
+        value: Option<u32>,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) {
         let base = field.get(&base_palette());
-        self.edit(cx, |overrides| match value {
+        self.edit(live, cx, |overrides| match value {
             Some(value) if value != base => {
                 overrides.colors.insert(field, value);
             }
@@ -117,7 +143,11 @@ impl ColorEditor {
 
     /// Pickers follow the palette when it changes elsewhere: a reset, another
     /// scheme or the shade switching.
-    fn sync_pickers(&self, palette: &Palette, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_pickers(&mut self, palette: &Palette, window: &mut Window, cx: &mut Context<Self>) {
+        if self.synced.as_ref() == Some(palette) {
+            return;
+        }
+        self.synced = Some(*palette);
         for (field, picker) in &self.pickers {
             let value = field.get(palette);
             if picker.read(cx).value().map(hex_of) != Some(value) {
@@ -136,13 +166,22 @@ impl ColorEditor {
             format!("{contrast:+}")
         };
         let step = |id: &'static str, label: &'static str, tooltip: &'static str, delta: i8| {
-            text_button(id, label)
-                .tooltip(move |window, cx| Tooltip::new(tr(tooltip)).build(window, cx))
-                .on_click(cx.listener(move |editor, _, _, cx| {
-                    editor.edit(cx, |overrides| {
+            let limit = if delta < 0 {
+                theme::CONTRAST_MIN
+            } else {
+                theme::CONTRAST_MAX
+            };
+            let button = text_button(id, label)
+                .tooltip(move |window, cx| Tooltip::new(tr(tooltip)).build(window, cx));
+            if contrast == limit {
+                button.cursor_default().opacity(0.4).hover(|button| button)
+            } else {
+                button.on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.edit(false, cx, |overrides| {
                         overrides.set_contrast(overrides.contrast.saturating_add(delta))
                     });
                 }))
+            }
         };
         control_row(
             tr("settings.appearance.colors.contrast"),
@@ -193,29 +232,30 @@ impl ColorEditor {
         } else {
             theme::format_hex(field.get(chosen))
         };
-        let reset = div()
-            .id(SharedString::from(format!(
-                "settings-colors-reset-{}",
-                field.key()
-            )))
-            .size(px(RESET_SIZE))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme::radius(6.))
-            .when(overridden, |reset| {
-                reset
-                    .cursor_pointer()
-                    .hover(|reset| reset.bg(theme::popup_hover()))
-                    .tooltip(|window, cx| {
-                        Tooltip::new(tr("settings.appearance.colors.reset")).build(window, cx)
-                    })
-                    .on_click(
-                        cx.listener(move |editor, _, _, cx| editor.set_color(field, None, cx)),
-                    )
-                    .child(icon(IconName::Undo2, RESET_ICON_SIZE, theme::text_muted()))
-            });
+        let reset =
+            div()
+                .id(SharedString::from(format!(
+                    "settings-colors-reset-{}",
+                    field.key()
+                )))
+                .size(px(RESET_SIZE))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::radius(6.))
+                .when(overridden, |reset| {
+                    reset
+                        .cursor_pointer()
+                        .hover(|reset| reset.bg(theme::popup_hover()))
+                        .tooltip(|window, cx| {
+                            Tooltip::new(tr("settings.appearance.colors.reset")).build(window, cx)
+                        })
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.set_color(field, None, false, cx)
+                        }))
+                        .child(icon(IconName::Undo2, RESET_ICON_SIZE, theme::text_muted()))
+                });
         row()
             .child(
                 div()
@@ -291,7 +331,10 @@ impl Render for ColorEditor {
                     .text_color(theme::amber())
                     .child(tr_with(
                         "settings.appearance.colors.low_contrast",
-                        &[("ratio", &format!("{ratio:.1}"))],
+                        &[
+                            ("ratio", &decimal_label(shown_ratio(ratio), 1)),
+                            ("limit", &decimal_label(theme::MIN_TEXT_CONTRAST, 1)),
+                        ],
                     )),
             )
         });
@@ -318,7 +361,9 @@ impl Render for ColorEditor {
                         tr("settings.appearance.colors.reset_all"),
                     )
                     .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.edit(cx, |overrides| *overrides = ShadeOverrides::default())
+                        editor.edit(false, cx, |overrides| {
+                            *overrides = ShadeOverrides::default()
+                        })
                     })),
                 ),
             )
@@ -326,9 +371,14 @@ impl Render for ColorEditor {
     }
 }
 
+/// One decimal, rounded down, so a failing 4.46 never reads as the 4.5 it misses.
+fn shown_ratio(ratio: f64) -> f64 {
+    (ratio * 10.).floor() / 10.
+}
+
 #[cfg(test)]
 mod tests {
-    use super::hex_of;
+    use super::{hex_of, shown_ratio};
     use crate::theme;
 
     #[test]
@@ -336,5 +386,12 @@ mod tests {
         for hex in [0x000000, 0xffffff, 0xce6a3b, 0x5b5fc7, 0x0f0f10] {
             assert_eq!(hex_of(theme::color(hex)), hex);
         }
+    }
+
+    #[test]
+    fn a_failing_ratio_never_rounds_up_to_the_limit() {
+        assert_eq!(shown_ratio(4.46), 4.4);
+        assert_eq!(shown_ratio(4.49999), 4.4);
+        assert_eq!(shown_ratio(1.0), 1.0);
     }
 }

@@ -187,7 +187,7 @@ impl Composer {
 
     pub(super) fn render_overflow_surface(&self, menu: Div, cx: &mut Context<Self>) -> AnyElement {
         menu.id("format-overflow-menu")
-            .rounded(px(10.))
+            .rounded(theme::radius(10.))
             .flyout_surface()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -346,7 +346,7 @@ impl Composer {
         Some(
             content
                 .id(ElementId::Name(format!("format-popup-{popup:?}").into()))
-                .rounded(px(10.))
+                .rounded(theme::radius(10.))
                 .flyout_surface()
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -394,7 +394,7 @@ impl Composer {
                 .id(ElementId::Name(format!("swatch-{popup:?}-clear").into()))
                 .w_full()
                 .py(px(MENU_ROW_PADDING_Y))
-                .rounded(px(6.))
+                .rounded(theme::radius(6.))
                 .flex()
                 .justify_center()
                 .text_size(px(12.))
@@ -422,7 +422,7 @@ impl Composer {
                     .id(ElementId::Name(format!("font-size-{label}").into()))
                     .px(px(MENU_ROW_PADDING_X))
                     .py(px(MENU_ROW_PADDING_Y))
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .text_size(px(13.))
                     .text_color(theme::text())
                     .when(current, |row| row.font_weight(FontWeight::BOLD))
@@ -450,7 +450,7 @@ impl Composer {
                         .id(ElementId::Name(format!("paragraph-style-{level:?}").into()))
                         .px(px(MENU_ROW_PADDING_X))
                         .py(px(MENU_ROW_PADDING_Y))
-                        .rounded(px(6.))
+                        .rounded(theme::radius(6.))
                         .text_size(px(size))
                         .text_color(theme::text())
                         .when(level.is_some(), |row| row.font_weight(FontWeight::BOLD))

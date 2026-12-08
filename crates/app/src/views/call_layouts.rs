@@ -306,7 +306,7 @@ fn overflow_tile(
                         .py(px(6.))
                         .gap(px(10.))
                         .items_center()
-                        .rounded(px(8.))
+                        .rounded(theme::radius(8.))
                         .cursor_pointer()
                         .hover(|row| row.bg(theme::row_hover()))
                         .child(person_avatar(

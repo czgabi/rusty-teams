@@ -87,7 +87,7 @@ impl ConversationView {
                 .child(identity_mark(local, LOGO_BUTTON, theme::text_muted()))
                 .ghost()
                 .size(px(BUTTON_SIZE))
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .when(open, |button| button.selected(true))
                 .tooltip(label)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_copilot(window, cx)))
@@ -373,7 +373,7 @@ impl ConversationView {
                                         .icon(IconName::X)
                                         .ghost()
                                         .size(px(BUTTON_SIZE))
-                                        .rounded(px(8.))
+                                        .rounded(theme::radius(8.))
                                         .tooltip(format!("Close {}", writer_display_name(cx)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.copilot.open = false;

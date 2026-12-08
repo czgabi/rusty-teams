@@ -68,7 +68,7 @@ pub fn text_field(state: &Entity<InputState>, mono: bool, invalid: bool, cx: &Ap
         .flex()
         .items_center()
         .overflow_hidden()
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .bg(theme::surface_raised())
         .border_1()
         .border_color(if invalid {
@@ -89,7 +89,7 @@ pub fn boxed(content: impl IntoElement, invalid: bool, cx: &App) -> Div {
         .w_full()
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .bg(theme::surface_raised())
         .border_1()
         .border_color(if invalid {
@@ -108,7 +108,7 @@ pub fn raised_button(id: &'static str, label: &'static str) -> Stateful<Div> {
         .h(px(FIELD_HEIGHT))
         .px(px(12.))
         .items_center()
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .cursor_pointer()
         .bg(theme::surface_raised())
         .hover(|button| button.bg(theme::popup_hover()))

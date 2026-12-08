@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use gpui_kit::*;
 use store::Store;
 
@@ -5,11 +8,16 @@ use crate::appearance::{self, AppIcon, AppearanceSettings, SystemTheme, ThemeCho
 use crate::theme::{self, ColorScheme, Customization};
 use crate::zoom;
 
+/// How long a colour must stay put before it is written to the settings DB.
+const COLORS_SAVE_DELAY: Duration = Duration::from_millis(300);
+
 #[derive(Default)]
 pub struct ActiveAppearance {
     settings: AppearanceSettings,
     system: SystemTheme,
     colors: Customization,
+    /// Counts colour changes, so a delayed save only runs for the latest one.
+    colors_saves: u64,
 }
 
 impl Global for ActiveAppearance {}
@@ -38,6 +46,7 @@ pub fn install(store: &Store, cx: &mut App) {
         settings,
         system,
         colors,
+        colors_saves: 0,
     });
 }
 
@@ -56,14 +65,47 @@ pub fn colors(cx: &App) -> Customization {
 
 /// Saves and paints new own colours in every window, call windows included.
 pub fn set_colors(colors: Customization, store: &Store, cx: &mut App) {
-    if cx.try_global::<ActiveAppearance>().is_none() {
+    if !paint_colors(colors, cx) {
         return;
     }
-    appearance::save_colors(store, &colors);
+    let active = cx.global_mut::<ActiveAppearance>();
+    active.colors_saves = active.colors_saves.wrapping_add(1);
+    appearance::save_colors(store, &active.colors);
+}
+
+/// Paints new own colours at once but saves them only after a pause, so a
+/// slider drag repaints every step without writing the settings DB each time.
+pub fn preview_colors(colors: Customization, store: &Arc<Store>, cx: &mut App) {
+    if !paint_colors(colors, cx) {
+        return;
+    }
+    let active = cx.global_mut::<ActiveAppearance>();
+    active.colors_saves = active.colors_saves.wrapping_add(1);
+    let pending = active.colors_saves;
+    let store = store.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(COLORS_SAVE_DELAY).await;
+        cx.update(|cx| {
+            let active = cx.global::<ActiveAppearance>();
+            if active.colors_saves == pending {
+                appearance::save_colors(&store, &active.colors);
+            }
+        });
+    })
+    .detach();
+}
+
+/// `false` when nothing changed, so repeated identical events cost nothing.
+fn paint_colors(colors: Customization, cx: &mut App) -> bool {
+    match cx.try_global::<ActiveAppearance>() {
+        Some(active) if active.colors != colors => {}
+        _ => return false,
+    }
     theme::set_customization(colors.clone());
     cx.global_mut::<ActiveAppearance>().colors = colors;
     theme::apply(cx);
     cx.refresh_windows();
+    true
 }
 
 pub fn set_corner_radius(scale: f32, store: &Store, cx: &mut App) {
@@ -203,10 +245,28 @@ mod tests {
     /// resets the scheme to the default between one test's write and its assertion.
     static THEME_STATE: Mutex<()> = Mutex::new(());
 
-    fn theme_state() -> MutexGuard<'static, ()> {
-        THEME_STATE
+    /// Holds the lock and keeps roundness and icon size on this thread, so
+    /// parallel layout tests never see a test step; dropping it (a panic
+    /// included) clears the overrides and the own colours again.
+    struct ThemeState {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for ThemeState {
+        fn drop(&mut self) {
+            theme::set_thread_radius_scale(None);
+            theme::set_thread_icon_scale(None);
+            theme::set_customization(theme::Customization::default());
+        }
+    }
+
+    fn theme_state() -> ThemeState {
+        let guard = THEME_STATE
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        theme::set_thread_radius_scale(Some(1.));
+        theme::set_thread_icon_scale(Some(1.));
+        ThemeState { _lock: guard }
     }
 
     #[gpui_kit::test]
@@ -296,8 +356,6 @@ mod tests {
             assert_eq!(theme::icon_scale(), 1.3);
             let saved = appearance::load(&store);
             assert_eq!((saved.corner_radius, saved.icon_size), (2., 1.3));
-            set_corner_radius(1., &store, cx);
-            set_icon_size(1., &store, cx);
         });
     }
 

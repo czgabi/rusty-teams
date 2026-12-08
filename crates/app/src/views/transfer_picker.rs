@@ -157,7 +157,7 @@ impl TransferPicker {
                     .px(px(8.))
                     .gap(px(10.))
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .cursor_pointer()
                     .when(
                         chosen || (self.target.is_none() && index == self.highlighted),
@@ -223,7 +223,7 @@ impl Render for TransferPicker {
             .px(px(10.))
             .gap(px(8.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border())

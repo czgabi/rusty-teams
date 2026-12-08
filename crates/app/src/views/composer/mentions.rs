@@ -233,7 +233,7 @@ impl Composer {
                     .flex_none()
                     .gap(px(8.))
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .cursor_pointer()
                     .when(index == popup.highlighted, |row| {
                         row.bg(theme::popup_hover())
@@ -273,7 +273,7 @@ impl Composer {
             .debug_selector(|| MENTION_POPUP_TAG.into())
             .w(px(POPUP_WIDTH))
             .py(px(POPUP_PADDING))
-            .rounded(px(10.))
+            .rounded(theme::radius(10.))
             .flyout_surface()
             .occlude()
             .children(rows);

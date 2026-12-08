@@ -122,7 +122,7 @@ impl CustomizeForm {
         };
         let trigger = Button::new(("customize-reaction-slot", index))
             .size(px(SLOT_SIZE))
-            .rounded(px(10.))
+            .rounded(theme::radius(10.))
             .tooltip(label)
             .map(|button| match &glyph {
                 Some(glyph) => button.child(

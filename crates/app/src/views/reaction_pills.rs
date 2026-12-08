@@ -216,7 +216,7 @@ fn tab_button(
         .px(px(12.))
         .gap(px(4.))
         .items_center()
-        .rounded(px(7.))
+        .rounded(theme::radius(7.))
         .cursor_pointer()
         .text_size(px(12.5))
         .text_color(if active {
@@ -297,7 +297,7 @@ fn popover(
         .w(px(POPOVER_WIDTH))
         .p(px(6.))
         .gap(px(4.))
-        .rounded(px(10.))
+        .rounded(theme::radius(10.))
         .flyout_surface()
         .occlude()
         .on_mouse_down_out(move |_, _, cx| close(cx))

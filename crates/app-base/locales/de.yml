@@ -264,7 +264,7 @@ settings:
     colors:
       title: Eigene Farben
       detail: "Farben des aktuellen Schemas ändern. Dunkel und Hell behalten eigene Farben"
-      detail_high_contrast: Hoher Kontrast verwendet immer eigene Farben
+      detail_high_contrast: Hoher Kontrast verwendet immer seine festen Farben
       customize: Anpassen
       done: Fertig
       reset: Farbe zurücksetzen
@@ -275,7 +275,7 @@ settings:
       contrast_detail: "Text und Rahmen stärker oder schwächer vom Hintergrund abheben"
       contrast_lower: Weniger Kontrast
       contrast_higher: Mehr Kontrast
-      low_contrast: "Textkontrast ist %{ratio}:1, unter den empfohlenen 4,5:1"
+      low_contrast: "Textkontrast ist %{ratio}:1, unter den empfohlenen %{limit}:1"
       group:
         surfaces: FLÄCHEN UND RAHMEN
         text: TEXT

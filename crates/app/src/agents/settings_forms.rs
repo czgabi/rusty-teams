@@ -431,7 +431,7 @@ impl AgentsSettings {
                         .id(*placeholder)
                         .px(px(6.))
                         .py(px(2.))
-                        .rounded(px(6.))
+                        .rounded(theme::radius(6.))
                         .cursor_pointer()
                         .bg(theme::row_hover())
                         .hover(|chip| chip.bg(theme::surface_raised()))

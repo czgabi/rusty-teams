@@ -94,7 +94,7 @@ pub(super) fn bar_button(id: ElementId) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(7.))
+        .rounded(theme::radius(7.))
         .cursor_pointer()
         .hover(|button| button.bg(theme::popup_hover()))
 }
@@ -176,7 +176,7 @@ pub(super) fn picker_button(menu: &MessageMenu, cx: &App) -> AnyElement {
     let trigger = Button::new(element_id("add-reaction", &menu.key))
         .child(icon(IconName::Plus, BAR_ICON, theme::text_soft()))
         .custom(bar_variant(cx))
-        .rounded(px(7.))
+        .rounded(theme::radius(7.))
         .size(px(BAR_BUTTON));
     picker_popover(
         menu.reaction_adder(),
@@ -405,7 +405,7 @@ fn more_button(menu: &MessageMenu, cx: &App) -> AnyElement {
     Button::new(element_id("message-more", &menu.key))
         .child(icon(IconName::Ellipsis, BAR_ICON, theme::text_soft()))
         .custom(bar_variant(cx))
-        .rounded(px(7.))
+        .rounded(theme::radius(7.))
         .size(px(BAR_BUTTON))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
             actions.fill(popup, false, window, cx)
@@ -470,7 +470,7 @@ fn delegate_button(menu: &MessageMenu, cx: &App) -> AnyElement {
     Button::new(element_id("message-delegate", &menu.key))
         .child(icon(IconName::Bot, BAR_ICON, theme::text_soft()))
         .custom(bar_variant(cx))
-        .rounded(px(7.))
+        .rounded(theme::radius(7.))
         .size(px(BAR_BUTTON))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
             delegate_entries(popup, &entries, manage_agents.clone())
@@ -517,7 +517,7 @@ pub fn message_toolbar(menu: MessageMenu, cx: &App) -> AnyElement {
         .px(px(BAR_PADDING))
         .gap(px(1.))
         .items_center()
-        .rounded(px(10.))
+        .rounded(theme::radius(10.))
         .flyout_surface()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             GlobalState::suppress_text_selection(cx)

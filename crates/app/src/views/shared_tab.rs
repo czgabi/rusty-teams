@@ -102,7 +102,7 @@ fn segment(
         .id(id)
         .px(px(12.))
         .py(px(4.))
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .cursor_pointer()
         .text_size(px(12.5))
         .font_weight(if active {
@@ -124,7 +124,7 @@ fn switch(scope: SharedScope, run: &SharedRun) -> Div {
     h_flex()
         .p(px(2.))
         .gap(px(2.))
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .bg(theme::surface_raised())
         .child(segment(
             "shared-in-library",
@@ -192,7 +192,7 @@ fn crumb_trail(path: &LibraryPath, run: &SharedRun) -> Div {
                 ))
                 .px(px(4.))
                 .py(px(2.))
-                .rounded(px(4.))
+                .rounded(theme::radius(4.))
                 .truncate()
                 .text_size(px(13.))
                 .font_weight(if current {
@@ -363,7 +363,7 @@ fn skeleton_rows() -> impl IntoElement {
                     .child(
                         div()
                             .size(px(BADGE_SIZE))
-                            .rounded(px(7.))
+                            .rounded(theme::radius(7.))
                             .bg(theme::surface_raised()),
                     )
                     .child(bar(140. + 30. * (index % 3) as f32)),
@@ -405,7 +405,7 @@ fn new_folder_row(input: &Entity<InputState>) -> Div {
                 .px(px(2.))
                 .flex()
                 .items_center()
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .bg(theme::surface())
                 .border_1()
                 .border_color(theme::accent())
@@ -571,7 +571,7 @@ fn item_badge(item: &SharedItem) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(7.))
+            .rounded(theme::radius(7.))
             .bg(theme::surface_raised())
             .child(icon(IconName::Link, 14., theme::text_muted())),
     }

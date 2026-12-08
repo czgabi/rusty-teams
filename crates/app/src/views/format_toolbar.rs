@@ -431,7 +431,7 @@ fn button(
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .popup_trigger_tooltip_text(format.opens_popup() && on, format.tooltip())
         .child(format.content(color, state.label))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -608,7 +608,7 @@ fn menu_row(
         .flex()
         .items_center()
         .gap(px(GAP))
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .child(div().w(px(BUTTON)).flex().justify_center().child(content))
         .child(
             div()
@@ -639,7 +639,7 @@ fn link_editor(field: &Entity<InputState>, refused: bool, on_apply: ApplyHandler
             div()
                 .w(px(LINK_FIELD_WIDTH))
                 .h(px(BUTTON))
-                .rounded(px(6.))
+                .rounded(theme::radius(6.))
                 .border_1()
                 .border_color(if refused {
                     theme::red()
@@ -657,7 +657,7 @@ fn link_editor(field: &Entity<InputState>, refused: bool, on_apply: ApplyHandler
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(theme::radius(6.))
                 .bg(theme::accent())
                 .text_color(theme::on_accent())
                 .text_size(px(13.))
@@ -732,7 +732,7 @@ pub fn render(placement: Placement, mode: Mode<'_>) -> AnyElement {
                     .child(
                         div()
                             .p(px(PADDING))
-                            .rounded(px(10.))
+                            .rounded(theme::radius(10.))
                             .flyout_surface()
                             .child(content),
                     )

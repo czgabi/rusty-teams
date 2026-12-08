@@ -75,7 +75,7 @@ fn key_chip(keys: String) -> Div {
         .flex_none()
         .px(px(8.))
         .py(px(2.))
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .bg(theme::popup_hover())
         .text_size(px(12.))
         .text_color(theme::text_muted())

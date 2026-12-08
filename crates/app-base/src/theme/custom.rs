@@ -247,6 +247,12 @@ pub fn resolve(base: &Palette, overrides: &ShadeOverrides) -> Palette {
         palette.selection = with_alpha_of(*accent, base.selection);
         palette.drop_background = with_alpha_of(*accent, base.drop_background);
     }
+    // Nested flyouts keep the scheme's step above the popup, so a new popup
+    // colour carries into submenus instead of leaving them in the old colour.
+    if let Some(popup) = overrides.colors.get(&ColorField::Popup) {
+        palette.popup_nested = shift(*popup, base.popup, base.popup_nested);
+        palette.popup_nested_hover = shift(*popup, base.popup, base.popup_nested_hover);
+    }
     if overrides.contrast != 0 {
         let amount = f32::from(overrides.contrast) * CONTRAST_STEP;
         let target = if amount > 0. {
@@ -270,14 +276,28 @@ pub fn resolve(base: &Palette, overrides: &ShadeOverrides) -> Palette {
 
 /// The weakest contrast of body text against the grounds it sits on.
 pub fn text_contrast(palette: &Palette) -> f64 {
-    [palette.background, palette.surface, palette.bubble_other]
-        .into_iter()
-        .map(|ground| contrast_ratio(palette.foreground, ground))
-        .fold(f64::INFINITY, f64::min)
+    [
+        palette.background,
+        palette.surface,
+        palette.bubble_other,
+        palette.bubble_own,
+    ]
+    .into_iter()
+    .map(|ground| contrast_ratio(palette.foreground, ground))
+    .fold(f64::INFINITY, f64::min)
 }
 
 fn with_alpha_of(rgb: u32, rgba: u32) -> u32 {
     ((rgb & WHITE) << 8) | (rgba & 0xff)
+}
+
+/// `value` moved per channel by the step from `from` to `to`.
+fn shift(value: u32, from: u32, to: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |shifted, channel| {
+        let part = |hex: u32| i32::try_from((hex >> channel) & 0xff).unwrap_or(0);
+        let moved = (part(value) + part(to) - part(from)).clamp(0, 255) as u32;
+        shifted | (moved << channel)
+    })
 }
 
 fn mix(from: u32, to: u32, amount: f32) -> u32 {
@@ -371,6 +391,20 @@ mod tests {
         assert_eq!(palette.drop_background, 0x12345614);
         assert_eq!(palette.foreground, TEAMS.dark.foreground);
         assert_eq!(palette.surface, TEAMS.dark.surface);
+        assert_eq!(palette.popup_nested, TEAMS.dark.popup_nested);
+    }
+
+    #[test]
+    fn nested_flyouts_keep_their_step_above_a_new_popup() {
+        let mut overrides = ShadeOverrides::default();
+        overrides.colors.insert(ColorField::Popup, 0x202020);
+        let palette = resolve(&RUSTY_TEAMS.dark, &overrides);
+        // The scheme steps 0x2c2c2f -> 0x3a3a3e -> 0x47474c.
+        assert_eq!(palette.popup_nested, 0x2e2e2f);
+        assert_eq!(palette.popup_nested_hover, 0x3b3b3d);
+        overrides.colors.insert(ColorField::Popup, 0xfafafa);
+        let palette = resolve(&RUSTY_TEAMS.dark, &overrides);
+        assert_eq!(palette.popup_nested_hover, 0xffffff);
     }
 
     #[test]
@@ -410,6 +444,9 @@ mod tests {
         let mut unreadable = RUSTY_TEAMS.dark;
         unreadable.foreground = 0x333333;
         assert!(text_contrast(&unreadable) < MIN_TEXT_CONTRAST);
+        let mut own_bubble = RUSTY_TEAMS.dark;
+        own_bubble.bubble_own = 0xf0f0f0;
+        assert!(text_contrast(&own_bubble) < MIN_TEXT_CONTRAST);
     }
 
     #[test]

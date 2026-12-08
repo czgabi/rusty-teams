@@ -234,7 +234,7 @@ impl ConversationView {
                     .pr(px(8.))
                     .py(px(4.))
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .cursor_pointer()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -352,7 +352,7 @@ impl ConversationView {
                 .icon(IconName::SquareArrowDownLeft)
                 .ghost()
                 .size(px(POP_IN_BUTTON_SIZE))
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .tooltip(chat_pop_out::POP_IN_TOOLTIP)
                 .on_click(move |_, window, cx| {
                     chat_pop_out::return_to_main_window(&app, &chat_id, window, cx)

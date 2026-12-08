@@ -27,12 +27,25 @@ pub fn icon_scale() -> f32 {
         .unwrap_or_else(|| f32::from_bits(ICON_SCALE.load(Ordering::Relaxed)))
 }
 
+/// Sets the roundness factor. A thread with its own override (tests) keeps the
+/// write to itself, so it never changes what parallel threads see.
 pub fn set_radius_scale(scale: f32) {
-    RADIUS_SCALE.store(scale.max(0.).to_bits(), Ordering::Relaxed);
+    let scale = scale.max(0.);
+    if THREAD_RADIUS_SCALE.with(Cell::get).is_some() {
+        set_thread_radius_scale(Some(scale));
+    } else {
+        RADIUS_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+    }
 }
 
+/// Sets the icon size factor; thread overrides as for [`set_radius_scale`].
 pub fn set_icon_scale(scale: f32) {
-    ICON_SCALE.store(scale.max(0.).to_bits(), Ordering::Relaxed);
+    let scale = scale.max(0.);
+    if THREAD_ICON_SCALE.with(Cell::get).is_some() {
+        set_thread_icon_scale(Some(scale));
+    } else {
+        ICON_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+    }
 }
 
 pub fn set_thread_radius_scale(scale: Option<f32>) {
@@ -98,5 +111,18 @@ mod tests {
         set_thread_icon_scale(Some(1.3));
         assert_eq!(icon_size(16.), 21.);
         set_thread_icon_scale(None);
+    }
+
+    #[test]
+    fn setters_stay_on_a_thread_with_its_own_override() {
+        let global = (radius_scale(), icon_scale());
+        set_thread_radius_scale(Some(1.));
+        set_thread_icon_scale(Some(1.));
+        set_radius_scale(2.);
+        set_icon_scale(1.3);
+        assert_eq!((radius_scale(), icon_scale()), (2., 1.3));
+        set_thread_radius_scale(None);
+        set_thread_icon_scale(None);
+        assert_eq!((radius_scale(), icon_scale()), global);
     }
 }

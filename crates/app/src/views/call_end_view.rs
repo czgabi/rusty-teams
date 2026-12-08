@@ -54,7 +54,7 @@ pub fn render_call_end(app: &Entity<AppState>, state: &AppState) -> Option<AnyEl
             .p(px(PANE_PADDING))
             .items_center()
             .justify_center()
-            .rounded(px(10.))
+            .rounded(theme::radius(10.))
             .bg(theme::surface())
             .overflow_hidden()
             .child(

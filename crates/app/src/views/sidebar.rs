@@ -838,7 +838,7 @@ impl SidebarView {
             .px(px(10.))
             .gap(px(6.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .cursor_pointer()
             .hover(|header| header.bg(theme::row_hover()))
             .when_some(drop_target, |header, drop_target| {
@@ -903,7 +903,7 @@ impl SidebarView {
             .px(px(10.))
             .gap(px(6.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .cursor_pointer()
             .hover(|header| header.bg(theme::row_hover()))
             .child(icon(
@@ -989,7 +989,7 @@ impl SidebarView {
             .h(px(SEE_MORE_HEIGHT))
             .flex()
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .cursor_pointer()
             .text_size(px(12.5))
             .text_color(theme::accent_text())

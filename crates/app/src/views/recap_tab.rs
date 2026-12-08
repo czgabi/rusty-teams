@@ -389,7 +389,7 @@ fn transcript_section(view: &RecapView, run: &RecapRun) -> Div {
                         .px(px(8.))
                         .gap(px(6.))
                         .items_center()
-                        .rounded(px(8.))
+                        .rounded(theme::radius(8.))
                         .bg(theme::surface_raised())
                         .child(icon(IconName::Search, 14., theme::text_muted()))
                         .child(Input::new(view.search).appearance(false).bordered(false)),

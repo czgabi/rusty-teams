@@ -117,8 +117,8 @@ pub(super) fn badge_view(badge: &CardBadge, id: &str) -> AnyElement {
         .items_center()
         .justify_center()
         .map(|frame| match badge.shape {
-            BadgeShape::Square => frame.rounded(px(2.)),
-            BadgeShape::Rounded => frame.rounded(px(height / 4.)),
+            BadgeShape::Square => frame.rounded(theme::radius(2.)),
+            BadgeShape::Rounded => frame.rounded(theme::radius(height / 4.)),
             BadgeShape::Circular => frame.rounded_full(),
         })
         .bg(palette.fill)

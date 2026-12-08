@@ -254,7 +254,7 @@ pub fn render_nav(
         .pt(px(layout.padding_y))
         .pb(px(NAV_PADDING_X))
         .gap(px(ITEM_GAP))
-        .rounded_l(px(super::dialog::PANEL_RADIUS))
+        .rounded_l(theme::radius(super::dialog::PANEL_RADIUS))
         .bg(theme::surface_raised())
         .child(
             div()

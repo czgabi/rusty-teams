@@ -76,7 +76,7 @@ impl Composer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .cursor_pointer()
                 .when(open, |button| button.bg(theme::popup_hover()))
                 .hover(|button| button.bg(theme::popup_hover()))
@@ -122,7 +122,7 @@ impl Composer {
                 .max_w(relative(1.))
                 .p(MENU_LIST_PADDING)
                 .gap(MENU_ITEM_GAP)
-                .rounded(px(10.))
+                .rounded(theme::radius(10.))
                 .flyout_surface()
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -143,7 +143,7 @@ impl Composer {
             .px(MENU_ITEM_PADDING_X)
             .gap(MENU_ICON_LABEL_GAP)
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .cursor_pointer()
             .hover(|row| row.bg(theme::popup_hover()))
             .child(

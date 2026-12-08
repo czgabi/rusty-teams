@@ -25,7 +25,7 @@ pub(super) fn render_rule_token(width: Pixels, height: Pixels, selected: bool) -
         .h(height)
         .flex()
         .items_center()
-        .rounded(px(4.))
+        .rounded(theme::radius(4.))
         .when(selected, |rule| rule.bg(theme::selection()))
         .child(div().w_full().h(px(1.)).bg(theme::border_strong()))
         .into_any_element()

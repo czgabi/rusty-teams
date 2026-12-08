@@ -121,7 +121,7 @@ pub fn read_by_popover(
         .w(px(WIDTH))
         .p(px(6.))
         .gap(px(4.))
-        .rounded(px(10.))
+        .rounded(theme::radius(10.))
         .flyout_surface()
         .occlude()
         .on_mouse_down_out(move |_, _, cx| close(cx))

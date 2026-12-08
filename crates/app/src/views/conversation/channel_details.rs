@@ -154,7 +154,7 @@ impl ConversationView {
                 .icon(IconName::Search)
                 .ghost()
                 .size(px(BUTTON_SIZE))
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .tooltip(FIND_IN_CHANNEL)
                 .on_click(cx.listener(|this, _, window, cx| this.open_find(window, cx)))
                 .into_any_element(),
@@ -175,7 +175,7 @@ impl ConversationView {
                 })
                 .ghost()
                 .size(px(BUTTON_SIZE))
-                .rounded(px(8.))
+                .rounded(theme::radius(8.))
                 .tooltip(if open { close_label } else { open_label })
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx)))
                 .into_any_element(),
@@ -287,7 +287,7 @@ impl ConversationView {
                         .icon(IconName::ChevronLeft)
                         .ghost()
                         .size(px(BUTTON_SIZE))
-                        .rounded(px(8.))
+                        .rounded(theme::radius(8.))
                         .tooltip(BACK_LABEL)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pinned_posts_expanded = false;
@@ -322,7 +322,7 @@ impl ConversationView {
                                         .icon(IconName::X)
                                         .ghost()
                                         .size(px(BUTTON_SIZE))
-                                        .rounded(px(8.))
+                                        .rounded(theme::radius(8.))
                                         .tooltip(close_label)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.channel_details_open = false;
@@ -365,7 +365,7 @@ impl ConversationView {
             .p(px(8.))
             .gap(px(10.))
             .items_start()
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .cursor_pointer()
             .hover(|row| row.bg(theme::row_hover()))
             .child(person_avatar(
@@ -420,7 +420,7 @@ impl ConversationView {
             .p(px(8.))
             .gap(px(10.))
             .items_start()
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .cursor_pointer()
             .hover(|item| item.bg(theme::row_hover()))
             .child(file_badge(row.kind, ITEM_AVATAR))

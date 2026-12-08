@@ -68,7 +68,7 @@ pub(super) fn code_block_view(
                         .id(ElementId::Name(format!("{id}-copy").into()))
                         .cursor_pointer()
                         .p(px(2.))
-                        .rounded(px(4.))
+                        .rounded(theme::radius(4.))
                         .hover(|button| button.bg(theme::row_hover()))
                         .tooltip(|window, cx| Tooltip::new(COPY_TOOLTIP).build(window, cx))
                         .on_click(move |_, _, cx| {

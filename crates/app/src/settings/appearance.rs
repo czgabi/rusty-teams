@@ -276,10 +276,15 @@ fn scheme_preview(palette: &Palette) -> Div {
                     .child(
                         div()
                             .size(px(10.))
-                            .rounded(px(3.))
+                            .rounded(theme::radius(3.))
                             .bg(fill(palette.surface_raised)),
                     )
-                    .child(div().size(px(10.)).rounded(px(3.)).bg(fill(palette.accent))),
+                    .child(
+                        div()
+                            .size(px(10.))
+                            .rounded(theme::radius(3.))
+                            .bg(fill(palette.accent)),
+                    ),
             )
             .child(
                 v_flex()
@@ -287,7 +292,7 @@ fn scheme_preview(palette: &Palette) -> Div {
                     .h_full()
                     .p(px(8.))
                     .gap(px(6.))
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .bg(fill(palette.surface))
                     .child(h_flex().child(bubble(palette.bubble_other, 64.)))
                     .child(

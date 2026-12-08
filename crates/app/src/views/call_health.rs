@@ -52,7 +52,7 @@ fn signal_bars(level: NetworkLevel) -> Div {
             div()
                 .w(px(BAR_WIDTH))
                 .h(px(*height))
-                .rounded(px(1.))
+                .rounded(theme::radius(1.))
                 .bg(if index < lit {
                     color
                 } else {

@@ -73,7 +73,7 @@ impl Render for MeetingToastView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .cursor_pointer()
             .hover(|button| button.bg(theme::row_hover()))
             .child(icon(IconName::Close, 14., theme::text_muted()))

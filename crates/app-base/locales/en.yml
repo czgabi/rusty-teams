@@ -275,7 +275,7 @@ settings:
       contrast_detail: "Make text and borders stand out more or less from the background"
       contrast_lower: Lower contrast
       contrast_higher: Higher contrast
-      low_contrast: "Text contrast is %{ratio}:1, below the recommended 4.5:1"
+      low_contrast: "Text contrast is %{ratio}:1, below the recommended %{limit}:1"
       group:
         surfaces: SURFACES AND BORDERS
         text: TEXT

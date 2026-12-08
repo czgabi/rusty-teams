@@ -932,7 +932,7 @@ impl ImageViewer {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(THUMBNAIL_RADIUS + THUMBNAIL_BORDER))
+            .rounded(px(theme::scaled_radius(THUMBNAIL_RADIUS) + THUMBNAIL_BORDER))
             .border_2()
             .border_color(if current {
                 theme::accent()

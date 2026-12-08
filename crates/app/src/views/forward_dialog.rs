@@ -283,7 +283,7 @@ impl ForwardDialog {
             .px(px(10.))
             .gap(px(8.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .bg(theme::popup_hover());
         match &self.target {
             Some(target) => field
@@ -303,7 +303,7 @@ impl ForwardDialog {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(4.))
+                        .rounded(theme::radius(4.))
                         .cursor_pointer()
                         .hover(|button| button.bg(theme::popup_hover()))
                         .on_click(cx.listener(|this, _, window, cx| this.clear_target(window, cx)))
@@ -341,7 +341,7 @@ impl ForwardDialog {
                     .px(px(8.))
                     .gap(px(10.))
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .cursor_pointer()
                     .when(highlighted || chosen, |row| row.bg(theme::popup_hover()))
                     .hover(|row| row.bg(theme::popup_hover()))
@@ -394,7 +394,7 @@ impl ForwardDialog {
             .px(px(16.))
             .gap(px(6.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .bg(theme::accent())
             .text_color(theme::on_accent())
             .text_size(px(13.))
@@ -452,7 +452,7 @@ fn preview_quote(item: &ForwardItem, lines: usize) -> Div {
         .gap(px(2.))
         .border_l(px(3.))
         .border_color(theme::accent())
-        .rounded_r(px(4.))
+        .rounded_r(theme::radius(4.))
         .bg(theme::quote_fill())
         .child(
             h_flex()

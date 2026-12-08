@@ -153,7 +153,7 @@ fn add_calendar_row(app: &Entity<AppState>) -> Stateful<Div> {
         .items_center()
         .gap(px(8.))
         .px(px(4.))
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .cursor_pointer()
         .hover(|row| row.bg(theme::popup_hover()))
         .text_size(px(13.))
@@ -429,7 +429,7 @@ fn calendar_row(
         .gap(px(8.))
         .pl(px(24.))
         .pr(px(4.))
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .cursor_pointer()
         .hover(|row| row.bg(theme::popup_hover()))
         .on_click(move |_, _, cx| on_click(cx))
@@ -460,7 +460,7 @@ fn check_box(check: GroupCheck, color: Hsla) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(3.))
+        .rounded(theme::radius(3.))
         .map(|check_box| match check {
             GroupCheck::All => {
                 check_box

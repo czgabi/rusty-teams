@@ -19,7 +19,7 @@ fn button(id: &'static str, label: impl Into<SharedString>, primary: bool) -> St
         .h(px(BUTTON_HEIGHT))
         .px(px(12.))
         .items_center()
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .cursor_pointer()
         .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)

@@ -89,7 +89,7 @@ impl AgentsPanel {
             .py(px(8.))
             .gap(px(12.))
             .items_start()
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .cursor_pointer()
             .hover(|row| row.bg(theme::row_hover()))
             .child(status.flex_none())

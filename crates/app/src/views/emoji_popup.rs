@@ -94,7 +94,7 @@ fn row(index: usize, found: &Match, selected: bool, skin_tone: u8) -> Stateful<D
         .pr(px(10.))
         .gap(px(8.))
         .items_center()
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .cursor_pointer()
         .when(selected, |row| {
             row.bg(theme::surface_raised()).child(
@@ -104,7 +104,7 @@ fn row(index: usize, found: &Match, selected: bool, skin_tone: u8) -> Stateful<D
                     .top_0()
                     .bottom_0()
                     .w(px(3.))
-                    .rounded_l(px(6.))
+                    .rounded_l(theme::radius(6.))
                     .bg(theme::accent()),
             )
         })
@@ -145,7 +145,7 @@ fn key(label: &'static str) -> Div {
     div()
         .px(px(5.))
         .py(px(1.))
-        .rounded(px(4.))
+        .rounded(theme::radius(4.))
         .bg(theme::popup_hover())
         .text_size(px(10.))
         .text_color(theme::text())
@@ -187,7 +187,7 @@ pub fn render(
         .id("emoji-popup")
         .w(px(WIDTH))
         .p(px(4.))
-        .rounded(px(10.))
+        .rounded(theme::radius(10.))
         .flyout_surface()
         .occlude()
         .child(

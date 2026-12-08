@@ -144,7 +144,7 @@ fn flat_button(
         .px(px(10.))
         .gap(px(6.))
         .items_center()
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .cursor_pointer()
         .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
@@ -367,7 +367,7 @@ impl ToastView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .child(symbol("send", 20., theme::text()))
             .when(empty, |button| button.opacity(0.4))
             .when(!empty, |button| {
@@ -397,7 +397,7 @@ impl ToastView {
                     .py(px(6.))
                     .pl(px(12.))
                     .pr(px(6.))
-                    .rounded(px(10.))
+                    .rounded(theme::radius(10.))
                     .bg(theme::surface())
                     .border_1()
                     .border_color(if focused {

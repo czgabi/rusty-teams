@@ -461,20 +461,27 @@ pub fn active_shade() -> Shade {
         .unwrap_or_else(|| Shade::from_index(ACTIVE_SHADE.load(Ordering::Relaxed)))
 }
 
-/// The palette to paint with. A thread override (tests) always takes the
-/// built-in palette, so overrides never leak into parallel test threads.
+/// The palette to paint with, as a copy. Colour lookups use
+/// [`with_active_palette`], which copies nothing.
 pub fn active_palette() -> Palette {
+    with_active_palette(|palette| *palette)
+}
+
+/// Runs `read` on the palette to paint with. The built-in palette is a static
+/// borrow; only own colours take a read lock. A thread override (tests) always
+/// takes the built-in palette, so overrides never leak into parallel test threads.
+pub fn with_active_palette<R>(read: impl FnOnce(&Palette) -> R) -> R {
     let thread_override =
         THREAD_SCHEME.with(Cell::get).is_some() || THREAD_SHADE.with(Cell::get).is_some();
-    if !thread_override
-        && HAS_CUSTOM_PALETTE.load(Ordering::Acquire)
-        && let Some(palette) = *CUSTOM_PALETTE
+    if !thread_override && HAS_CUSTOM_PALETTE.load(Ordering::Acquire) {
+        let custom = CUSTOM_PALETTE
             .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    {
-        return palette;
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(palette) = custom.as_ref() {
+            return read(palette);
+        }
     }
-    *active_scheme().palette(active_shade())
+    read(active_scheme().palette(active_shade()))
 }
 
 pub fn set_active_scheme(id: &str) {
@@ -506,10 +513,12 @@ fn rebuild_custom_palette() {
         .and_then(|customization| customization.shade(shade))
         .filter(|overrides| !overrides.is_empty())
         .map(|overrides| custom::resolve(scheme.palette(shade), overrides));
-    HAS_CUSTOM_PALETTE.store(palette.is_some(), Ordering::Release);
+    let custom = palette.is_some();
+    // Store the palette first, so a reader that sees the flag finds it.
     *CUSTOM_PALETTE
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = palette;
+    HAS_CUSTOM_PALETTE.store(custom, Ordering::Release);
 }
 
 pub fn set_thread_scheme(id: Option<&str>) {

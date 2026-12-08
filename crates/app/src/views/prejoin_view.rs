@@ -456,7 +456,7 @@ impl PrejoinView {
             .h(px(32.))
             .px(px(14.))
             .items_center()
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .border_1()
             .border_color(if selected {
                 theme::accent()
@@ -571,7 +571,7 @@ impl Render for PrejoinView {
             .p(px(PANE_PADDING))
             .items_center()
             .justify_center()
-            .rounded(px(10.))
+            .rounded(theme::radius(10.))
             .bg(theme::surface())
             .overflow_hidden()
             .child(

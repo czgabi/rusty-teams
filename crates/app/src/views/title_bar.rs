@@ -219,7 +219,7 @@ fn search_box(
                     .flex_none()
                     .px(px(6.))
                     .py(px(1.))
-                    .rounded(px(4.))
+                    .rounded(theme::radius(4.))
                     .bg(theme::surface_raised())
                     .text_size(px(11.))
                     .child(SHORTCUT_HINT),

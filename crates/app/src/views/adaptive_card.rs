@@ -226,7 +226,7 @@ fn background_layer(url: &str, radius: f32) -> AnyElement {
     div()
         .absolute()
         .inset_0()
-        .rounded(px(radius))
+        .rounded(theme::radius(radius))
         .overflow_hidden()
         .child(
             img(bounded(url.to_owned()))
@@ -403,6 +403,8 @@ pub(super) fn container_view(
             0.
         }
     };
+    // Inside the card border, so the bleed follows the card's own corner.
+    let inner_radius = px((theme::scaled_radius(CARD_RADIUS) - CARD_BORDER_WIDTH).max(0.));
     v_flex()
         .w_full()
         .relative()
@@ -411,12 +413,8 @@ pub(super) fn container_view(
                 .px(px(CARD_PADDING))
                 .pt(px(inset(edges.top)))
                 .pb(px(inset(edges.bottom)))
-                .when(edges.top, |container| {
-                    container.rounded_t(px(CARD_RADIUS - CARD_BORDER_WIDTH))
-                })
-                .when(edges.bottom, |container| {
-                    container.rounded_b(px(CARD_RADIUS - CARD_BORDER_WIDTH))
-                }),
+                .when(edges.top, |container| container.rounded_t(inner_radius))
+                .when(edges.bottom, |container| container.rounded_b(inner_radius)),
             None => container.when(padded, |container| {
                 container
                     .p(px(CONTAINER_PADDING))

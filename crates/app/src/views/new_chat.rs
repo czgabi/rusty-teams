@@ -597,7 +597,7 @@ impl NewChatDraft {
                 .flex_none()
                 .gap(px(8.))
                 .items_center()
-                .rounded(px(6.))
+                .rounded(theme::radius(6.))
                 .cursor_pointer()
                 .when(index == self.highlighted, |row| {
                     row.bg(theme::popup_hover())
@@ -647,7 +647,7 @@ impl NewChatDraft {
             .id("new-chat-popup")
             .mt(px(4.))
             .p(px(6.))
-            .rounded(px(10.))
+            .rounded(theme::radius(10.))
             .flyout_surface()
             .occlude()
             .when(!results_empty, |popup| {
@@ -760,7 +760,7 @@ impl NewChatDraft {
                         .px(px(12.))
                         .flex()
                         .items_center()
-                        .rounded(px(8.))
+                        .rounded(theme::radius(8.))
                         .bg(theme::surface_raised())
                         .border_1()
                         .border_color(if focused {

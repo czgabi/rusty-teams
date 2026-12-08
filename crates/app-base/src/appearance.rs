@@ -140,12 +140,17 @@ impl Default for AppearanceSettings {
     }
 }
 
-fn nearest_step(steps: &[f32], value: f32) -> f32 {
+/// The step closest to `value`; `fallback` for NaN or infinity, which would
+/// otherwise pick the first step.
+fn nearest_step(steps: &[f32], value: f32, fallback: f32) -> f32 {
+    if !value.is_finite() {
+        return fallback;
+    }
     steps
         .iter()
         .copied()
         .min_by(|first, second| (first - value).abs().total_cmp(&(second - value).abs()))
-        .unwrap_or(1.)
+        .unwrap_or(fallback)
 }
 
 fn step_index(steps: &[f32], value: f32) -> Option<usize> {
@@ -175,10 +180,7 @@ pub fn icon_size_label_key(scale: f32) -> &'static str {
 }
 
 pub fn nearest_zoom_step(zoom: f32) -> f32 {
-    ZOOM_STEPS
-        .into_iter()
-        .min_by(|first, second| (first - zoom).abs().total_cmp(&(second - zoom).abs()))
-        .unwrap_or(DEFAULT_ZOOM)
+    nearest_step(&ZOOM_STEPS, zoom, DEFAULT_ZOOM)
 }
 
 pub fn zoom_in(zoom: f32) -> f32 {
@@ -291,12 +293,12 @@ fn parse(text: &str) -> AppearanceSettings {
             }
             Some((CORNER_RADIUS_KEY, value)) => {
                 if let Ok(scale) = value.parse::<f32>() {
-                    settings.corner_radius = nearest_step(&CORNER_RADIUS_STEPS, scale);
+                    settings.corner_radius = nearest_step(&CORNER_RADIUS_STEPS, scale, 1.);
                 }
             }
             Some((ICON_SIZE_KEY, value)) => {
                 if let Ok(scale) = value.parse::<f32>() {
-                    settings.icon_size = nearest_step(&ICON_SIZE_STEPS, scale);
+                    settings.icon_size = nearest_step(&ICON_SIZE_STEPS, scale, 1.);
                 }
             }
             _ => {}
@@ -407,6 +409,11 @@ mod tests {
         assert_eq!(settings.icon_size, 1.3);
         let older = parse("color_scheme=teams");
         assert_eq!((older.corner_radius, older.icon_size), (1., 1.));
+        let broken = parse("corner_radius=NaN\nicon_size=inf\nzoom=NaN");
+        assert_eq!(
+            (broken.corner_radius, broken.icon_size, broken.zoom),
+            (1., 1., DEFAULT_ZOOM)
+        );
         assert_eq!(
             corner_radius_label_key(0.),
             "settings.appearance.corner_radius.sharp"

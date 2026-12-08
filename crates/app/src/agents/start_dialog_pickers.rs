@@ -118,7 +118,7 @@ pub fn select(
         .w_full()
         .h(px(SELECT_HEIGHT))
         .px(px(12.))
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .bg(theme::surface_raised())
         .child(select_body(value, meta, running, true))
         .dropdown_menu(move |menu, _, _| {
@@ -138,7 +138,7 @@ pub fn locked_select(value: String, meta: String) -> Div {
         .h(px(SELECT_HEIGHT))
         .px(px(12.))
         .items_center()
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .bg(theme::surface_raised())
         .text_color(theme::text_faint())
         .child(select_body(value, Some(meta), false, false))

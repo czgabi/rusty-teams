@@ -77,7 +77,7 @@ impl SidebarView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .cursor_pointer()
             .when(open, |button| button.bg(theme::popup_hover()))
             .hover(|button| button.bg(theme::popup_hover()))
@@ -118,7 +118,7 @@ impl SidebarView {
             .icon(IconName::Pencil)
             .ghost()
             .size(px(NEW_CHAT_BUTTON_SIZE))
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .tooltip(tr("sidebar.new_items"))
             .dropdown_menu(move |menu, _, _| {
                 let (state, team_id, sidebar) = (state.clone(), team_id.clone(), sidebar.clone());
@@ -197,7 +197,7 @@ impl SidebarView {
             .pr(px(4.))
             .gap(px(8.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .bg(theme::surface_raised())
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.close_channel_filter(window, cx);

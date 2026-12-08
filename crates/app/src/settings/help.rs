@@ -162,7 +162,7 @@ impl HelpView {
             .id(id)
             .cursor_pointer()
             .p(px(4.))
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .hover(|button| button.bg(theme::row_hover()))
             .tooltip(|window, cx| {
                 Tooltip::new(tr("settings.help.copy_path_tooltip")).build(window, cx)
@@ -189,7 +189,7 @@ impl HelpView {
             .px(px(ROW_INSET))
             .py(px(12.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(theme::radius(8.))
             .child(
                 h_flex()
                     .w_full()
@@ -239,7 +239,7 @@ impl HelpView {
                     .py(px(10.))
                     .gap(px(12.))
                     .items_center()
-                    .rounded(px(8.))
+                    .rounded(theme::radius(8.))
                     .when(expanded, |row| row.bg(theme::popup_hover()))
                     .child(
                         h_flex()
@@ -296,7 +296,7 @@ impl HelpView {
                     .w_full()
                     .px(px(8.))
                     .py(px(6.))
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .cursor_pointer()
                     .hover(|row| row.bg(theme::popup_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {

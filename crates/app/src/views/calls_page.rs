@@ -78,7 +78,7 @@ fn call_row(
         .px(px(10.))
         .gap(px(12.))
         .items_center()
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .cursor_pointer()
         .hover(|row| row.bg(theme::row_hover()))
         .child(avatar)
@@ -236,7 +236,7 @@ fn speed_dial_row(
         .px(px(10.))
         .gap(px(12.))
         .items_center()
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .cursor_pointer()
         .hover(|row| row.bg(theme::row_hover()))
         .child(person_avatar(
@@ -503,7 +503,7 @@ impl CallsPage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(6.))
+                            .rounded(theme::radius(6.))
                             .cursor_pointer()
                             .hover(|button| button.bg(theme::row_hover()))
                             .tooltip(|window, cx| {
@@ -636,7 +636,7 @@ impl Render for CallsPage {
             .w_full()
             .min_w_0()
             .h_full()
-            .rounded(px(10.))
+            .rounded(theme::radius(10.))
             .bg(theme::surface())
             .overflow_hidden()
             .child(

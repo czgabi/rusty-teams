@@ -42,7 +42,7 @@ pub fn scheduled_toolbar(menu: ScheduledMenu) -> AnyElement {
         .p(px(3.))
         .gap(px(1.))
         .items_center()
-        .rounded(px(10.))
+        .rounded(theme::radius(10.))
         .flyout_surface()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             GlobalState::suppress_text_selection(cx)

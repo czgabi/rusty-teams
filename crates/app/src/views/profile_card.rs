@@ -291,7 +291,7 @@ impl ProfileCard {
             .w_full()
             .px(px(10.))
             .py(px(8.))
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .bg(background)
             .text_color(foreground)
             .text_size(px(12.))
@@ -491,7 +491,7 @@ impl ProfileCard {
             .px(px(4.))
             .py(px(3.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .child(icon(glyph, 14., glyph_color))
             .child(
                 self.selectable(
@@ -557,7 +557,7 @@ impl ProfileCard {
             .px(px(4.))
             .py(px(3.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .cursor_pointer()
             .hover(|row| row.bg(theme::row_hover()))
             .child(person_avatar(
@@ -783,7 +783,7 @@ fn skeleton(width_ratio: f32) -> Div {
     div()
         .h(px(SKELETON_HEIGHT))
         .w(relative(width_ratio))
-        .rounded(px(4.))
+        .rounded(theme::radius(4.))
         .bg(theme::popup_hover())
 }
 
@@ -803,7 +803,7 @@ fn icon_action(id: &'static str, glyph: IconName, tooltip: String) -> Stateful<D
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .cursor_pointer()
         .bg(theme::popup_hover())
         .hover(|button| button.opacity(0.9))
@@ -829,7 +829,7 @@ fn action_button(
         .gap(px(6.))
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(theme::radius(6.))
         .cursor_pointer()
         .bg(background)
         .text_color(foreground)

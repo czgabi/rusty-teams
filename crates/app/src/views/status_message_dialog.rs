@@ -163,7 +163,7 @@ impl StatusMessageDialog {
                     .w_full()
                     .px(px(10.))
                     .py(px(6.))
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .bg(theme::popup_hover())
                     .child(Textarea::new(&self.input).appearance(false).bordered(false)),
             )
@@ -218,7 +218,7 @@ impl StatusMessageDialog {
             .h(px(BUTTON_HEIGHT))
             .px(px(16.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(theme::radius(6.))
             .bg(theme::accent())
             .text_color(theme::on_accent())
             .text_size(px(13.))
