@@ -95,6 +95,7 @@ pub fn link_preview_card(
         THUMB_WIDTH
     };
     let url = preview.url.clone();
+    let drag_area = app_ui_kit::render::link_drag_area(url.clone());
     let title = preview.title.clone().unwrap_or_else(|| preview.domain());
     let close_button = close.map(|close| {
         div()
@@ -160,6 +161,7 @@ pub fn link_preview_card(
                         .child(preview.domain()),
                 ),
         )
+        .child(drag_area)
         .children(close_button)
         .on_click(move |_, _, cx| app_ui_kit::render::hooks::open_link(&url, cx))
         .into_any_element()
