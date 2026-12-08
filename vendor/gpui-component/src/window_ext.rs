@@ -7,6 +7,7 @@ use crate::{
     sheet::Sheet,
 };
 use gpui::{App, ElementId, Entity, Window};
+use gpui_base::{TextSelection, TextSelectionScopeId};
 use std::rc::Rc;
 
 /// Extension trait for [`Window`] to add dialog, sheet .. functionality.
@@ -61,6 +62,18 @@ pub trait WindowExt: Sized {
 
     /// Closes all active Dialogs.
     fn close_all_dialogs(&mut self, cx: &mut App);
+
+    /// Confines text selection to `scope` while an overlay the app draws
+    /// itself (a popover or card) is open, as a dialog or sheet does for its
+    /// own scope. Mark the overlay's content with
+    /// `ElementExt::text_selection_scope(scope)`. The root re-activates its
+    /// scope every frame, so an app calling `TextSelection::activate_scope`
+    /// directly would be undone.
+    fn open_selection_overlay(&mut self, scope: TextSelectionScopeId, cx: &mut App);
+
+    /// Ends [`Self::open_selection_overlay`] for `scope`; selection returns to
+    /// the overlay below it, or to the window content.
+    fn close_selection_overlay(&mut self, scope: TextSelectionScopeId, cx: &mut App);
 
     /// Pushes a notification to the notification list.
     fn push_notification(&mut self, note: impl Into<Notification>, cx: &mut App);
@@ -156,6 +169,26 @@ impl WindowExt for Window {
     fn close_all_dialogs(&mut self, cx: &mut App) {
         WindowState::update(self, cx, |root, window, cx| {
             root.close_all_dialogs(window, cx);
+        })
+    }
+
+    fn open_selection_overlay(&mut self, scope: TextSelectionScopeId, cx: &mut App) {
+        WindowState::update(self, cx, |root, window, cx| {
+            if !root.overlay_selection_scopes.contains(&scope) {
+                root.overlay_selection_scopes.push(scope);
+            }
+            // Switch now rather than at the next frame; a scope change drops
+            // the previous selection.
+            TextSelection::activate_scope(root.active_text_selection_scope(), window, cx);
+            cx.notify();
+        })
+    }
+
+    fn close_selection_overlay(&mut self, scope: TextSelectionScopeId, cx: &mut App) {
+        WindowState::update(self, cx, |root, window, cx| {
+            root.overlay_selection_scopes.retain(|open| *open != scope);
+            TextSelection::activate_scope(root.active_text_selection_scope(), window, cx);
+            cx.notify();
         })
     }
 

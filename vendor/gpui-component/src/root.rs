@@ -32,6 +32,9 @@ pub(crate) struct WindowState {
     touch_selection_overlay: Entity<WindowTouchSelectionOverlay>,
     sheet_size: Option<DefiniteLength>,
     pending_focus_restore: Option<WeakFocusHandle>,
+    /// Selection scopes of open overlays the app draws itself, topmost last.
+    /// See [`crate::WindowExt::open_selection_overlay`].
+    pub(crate) overlay_selection_scopes: Vec<TextSelectionScopeId>,
 }
 
 #[derive(Clone)]
@@ -82,6 +85,7 @@ impl WindowState {
             touch_selection_overlay: cx.new(|cx| WindowTouchSelectionOverlay::new(window, cx)),
             sheet_size: None,
             pending_focus_restore: None,
+            overlay_selection_scopes: Vec::new(),
         }
     }
 
@@ -102,6 +106,9 @@ impl WindowState {
                     .as_ref()
                     .map(|sheet| sheet.selection_scope)
             })
+            // App overlays are drawn in the window content, under dialogs and
+            // sheets, so those still win while open.
+            .or_else(|| self.overlay_selection_scopes.last().copied())
             .unwrap_or_default()
     }
 

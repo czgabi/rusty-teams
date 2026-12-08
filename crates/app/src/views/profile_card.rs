@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{GlobalState, SelectableText, TextSelection};
+use gpui_kit::base::{
+    ElementExt as _, GlobalState, SelectableText, TextSelection, TextSelectionScopeId,
+};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
+use gpui_kit::component::{WindowExt as _, h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::{OrgPerson, PROFILE_LINK_PREFIX, PersonProfile, WorkLocationKind};
@@ -59,6 +61,9 @@ pub struct ProfileCard {
     /// Set by a left press on selectable text, read by the card's own press
     /// handler further up the same event, which then lets the selection start.
     text_press: Rc<Cell<bool>>,
+    /// Card text selects only within the card while it is open. The shell
+    /// closes this overlay scope when the card closes.
+    selection_scope: TextSelectionScopeId,
     focus_handle: FocusHandle,
     _observation: Subscription,
 }
@@ -110,6 +115,8 @@ impl ProfileCard {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let observation = cx.observe(&app, |_, _, cx| cx.notify());
+        let selection_scope = TextSelectionScopeId::new();
+        window.open_selection_overlay(selection_scope, cx);
         ProfileCard {
             app,
             user_id,
@@ -120,6 +127,7 @@ impl ProfileCard {
             reports_open: false,
             copied: CopiedMark::default(),
             text_press: Rc::default(),
+            selection_scope,
             focus_handle,
             _observation: observation,
         }
@@ -160,11 +168,23 @@ impl ProfileCard {
         }
     }
 
+    pub fn selection_scope(&self) -> TextSelectionScopeId {
+        self.selection_scope
+    }
+
     /// The id carries the person, so the next profile shown in the card
-    /// starts without the previous one's selection.
-    fn selectable(&self, element: Div, field: &str, text: impl Into<SharedString>) -> Div {
+    /// starts without the previous one's selection. `order` is the field's
+    /// place top to bottom, so a drag between two fields selects only what
+    /// lies between them.
+    fn selectable(
+        &self,
+        element: Div,
+        field: &str,
+        order: u64,
+        text: impl Into<SharedString>,
+    ) -> Div {
         let id = ElementId::Name(format!("profile-{field}-{}", self.user_id).into());
-        selectable_text(element, id, text.into(), &self.text_press)
+        selectable_text(element, id, order, text.into(), &self.text_press)
     }
 
     fn display_name(&self, profile: Option<&PersonProfile>, cx: &App) -> String {
@@ -203,13 +223,15 @@ impl ProfileCard {
             .gap(px(1.))
             .children(profile.into_iter().flat_map(|profile| {
                 [
-                    ("job-title", &profile.job_title),
-                    ("department", &profile.department),
+                    ("job-title", 3, &profile.job_title),
+                    ("department", 4, &profile.department),
                 ]
                 .into_iter()
-                .filter_map(|(field, text)| Some((field, text.as_ref()?)))
-                .filter(|(_, text)| !text.trim().is_empty())
-                .map(|(field, text)| self.selectable(muted_line(), field, text.clone()))
+                .filter_map(|(field, order, text)| Some((field, order, text.as_ref()?)))
+                .filter(|(_, _, text)| !text.trim().is_empty())
+                .map(|(field, order, text)| {
+                    self.selectable(muted_line(), field, order, text.clone())
+                })
                 .collect::<Vec<_>>()
             }));
         let work_location = profile
@@ -226,6 +248,7 @@ impl ProfileCard {
                     .child(self.selectable(
                         muted_line(),
                         "work-location",
+                        2,
                         work_location_label(location),
                     ))
             });
@@ -243,11 +266,12 @@ impl ProfileCard {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text()),
                         "name",
+                        0,
                         name,
                     ),
                 )
                 .when(!subline.is_empty(), |column| {
-                    column.child(self.selectable(muted_line(), "status-line", subline))
+                    column.child(self.selectable(muted_line(), "status-line", 1, subline))
                 })
                 .children(work_location)
                 .child(details)
@@ -275,6 +299,7 @@ impl ProfileCard {
             .child(self.selectable(
                 div().line_clamp(STATUS_LINES).text_ellipsis(),
                 "status",
+                5,
                 status.text.clone(),
             ))
             .tooltip(move |window, cx| Tooltip::new(full_text.clone()).build(window, cx))
@@ -477,6 +502,7 @@ impl ProfileCard {
                         .text_size(px(12.5))
                         .text_color(theme::text()),
                     &format!("contact-{index}"),
+                    6 + index as u64,
                     row.value,
                 ),
             )
@@ -704,14 +730,20 @@ fn muted_line() -> Div {
 /// Makes `element` show `text` as selectable text, copied with Ctrl+C like
 /// message text. The inner box hugs the text, so the I-beam and a press that
 /// starts a selection cover the text and not the blank space beside it.
-fn selectable_text(element: Div, id: ElementId, text: SharedString, press: &Rc<Cell<bool>>) -> Div {
+fn selectable_text(
+    element: Div,
+    id: ElementId,
+    order: u64,
+    text: SharedString,
+    press: &Rc<Cell<bool>>,
+) -> Div {
     let press = press.clone();
     element.flex().child(
         div()
             .min_w_0()
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, _, _| press.set(true))
-            .child(SelectableText::new(id, text)),
+            .child(SelectableText::new(id, text).document_order(order)),
     )
 }
 
@@ -877,7 +909,7 @@ impl Render for ProfileCard {
                         .position(self.anchor + offset)
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(px(CARD_MARGIN))
-                        .child(card),
+                        .child(card.text_selection_scope(self.selection_scope)),
                 )
                 .with_priority(2),
             )
@@ -889,7 +921,8 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui_kit::base::{SelectableText, TextSelection};
+    use gpui_kit::base::{ElementExt as _, SelectableText, TextSelection, TextSelectionScopeId};
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Context, InteractiveElement as _,
@@ -905,9 +938,12 @@ mod tests {
 
     const VALUE: &str = "ann@example.com";
 
+    const CHAT: &str = "chat message";
+
     /// A card with one copyable contact row, over chat text.
     struct CardOverChat {
         press: Rc<Cell<bool>>,
+        scope: TextSelectionScopeId,
     }
 
     impl Render for CardOverChat {
@@ -923,6 +959,7 @@ mod tests {
                 .child(selectable_text(
                     div(),
                     "value".into(),
+                    0,
                     VALUE.into(),
                     &self.press,
                 ));
@@ -933,7 +970,7 @@ mod tests {
                         .absolute()
                         .top(px(60.))
                         .w(px(400.))
-                        .child(SelectableText::new("chat", "chat message")),
+                        .child(SelectableText::new("chat", CHAT)),
                 )
                 .child(
                     div()
@@ -944,14 +981,17 @@ mod tests {
                         .h(px(40.))
                         .occlude()
                         .on_mouse_down(MouseButton::Left, card_press(self.press.clone()))
-                        .child(row),
+                        .child(row)
+                        .text_selection_scope(self.scope),
                 )
         }
     }
 
-    fn mount(cx: &mut TestAppContext) -> AnyWindowHandle {
+    /// Opens the window with the card's selection overlay open, as the shell does.
+    fn mount(cx: &mut TestAppContext) -> (AnyWindowHandle, TextSelectionScopeId) {
         cx.update(gpui_kit::init);
-        cx.update(|cx| {
+        let scope = TextSelectionScopeId::new();
+        let handle = cx.update(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -962,24 +1002,39 @@ mod tests {
             gpui_kit::open_window(options, cx, |_, cx| {
                 cx.new(|_| CardOverChat {
                     press: Rc::default(),
+                    scope,
                 })
             })
             .expect("open test window")
             .0
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.open_selection_overlay(scope, cx)
         })
+        .unwrap();
+        (handle, scope)
+    }
+
+    /// Drags from `from` to `to` in the window and answers the selected text.
+    fn drag_in(
+        cx: &mut TestAppContext,
+        handle: AnyWindowHandle,
+        from: (f32, f32),
+        to: (f32, f32),
+    ) -> String {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.drag(point(px(from.0), px(from.1)), point(px(to.0), px(to.1)), cx);
+            window.render_frame(cx);
+            TextSelection::selected_text(window, cx)
+        })
+        .unwrap()
     }
 
     /// Drags from `from` to `to` and answers the selected text and the clipboard.
     fn drag(cx: &mut TestAppContext, from: (f32, f32), to: (f32, f32)) -> (String, Option<String>) {
-        let handle = mount(cx);
-        let selected = cx
-            .update_window(handle, |_, window, cx| {
-                window.render_frame(cx);
-                window.drag(point(px(from.0), px(from.1)), point(px(to.0), px(to.1)), cx);
-                window.render_frame(cx);
-                TextSelection::selected_text(window, cx)
-            })
-            .unwrap();
+        let (handle, _) = mount(cx);
+        let selected = drag_in(cx, handle, from, to);
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         (selected, clipboard)
     }
@@ -1005,6 +1060,26 @@ mod tests {
     fn a_press_beside_short_text_selects_nothing(cx: &mut TestAppContext) {
         let (selected, _) = drag(cx, (280., 10.), (200., 68.));
         assert_eq!(selected, "");
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_from_card_text_selects_nothing_outside_the_card(cx: &mut TestAppContext) {
+        let (selected, _) = drag(cx, (2., 10.), (60., 68.));
+        assert!(VALUE.starts_with(&selected), "{selected:?}");
+    }
+
+    #[gpui_kit::test]
+    fn chat_text_selects_again_once_the_card_closes(cx: &mut TestAppContext) {
+        let (handle, scope) = mount(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.close_selection_overlay(scope, cx)
+        })
+        .unwrap();
+        let selected = drag_in(cx, handle, (2., 68.), (60., 68.));
+        assert!(
+            !selected.is_empty() && CHAT.starts_with(&selected),
+            "{selected:?}"
+        );
     }
 
     #[test]
