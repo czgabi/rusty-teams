@@ -152,8 +152,9 @@ pub struct AppState {
     pub refused_org: Option<String>,
     /// A failed org restart is told once; the refused guest org asks for it again on every retry.
     pub(crate) org_restart_failure_shown: bool,
-    /// An org switch started the new process and waits for its window (see `restart_on`).
-    pub(crate) org_handover: bool,
+    /// The orgs an org switch saved while it waits for the new process's window (see `restart_on`).
+    /// The window keeps showing `orgs` until it quits.
+    pub(crate) org_handover: Option<app_base::orgs::Orgs>,
     pub pending_jump: Option<(String, String)>,
     pub cards: CardState,
     pub task_dialog: Option<TaskDialogState>,
@@ -358,7 +359,7 @@ impl AppState {
             org_unread: HashMap::new(),
             refused_org: None,
             org_restart_failure_shown: false,
-            org_handover: false,
+            org_handover: None,
             pending_jump: None,
             cards: CardState::default(),
             task_dialog: None,

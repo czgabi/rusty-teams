@@ -45,6 +45,7 @@ pub mod message_actions;
 pub mod notice;
 pub mod notify;
 mod org_actions;
+pub use org_actions::LiveWindowPlacement;
 pub mod org_watch;
 pub mod outbox;
 pub mod outgoing;

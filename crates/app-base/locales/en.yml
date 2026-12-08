@@ -33,6 +33,7 @@ notice:
   refused_org_no_sign_in: "%{name} asks for a sign-in that Rusty Teams cannot show here yet, so your home organization is open"
   refused_org: "Sign-in to %{name} did not finish, so your home organization is open. Switch to %{name} again to retry."
   switch_org_in_call: "Switching organizations restarts the app. Leave the call first."
+  switch_org_failed: "Couldn't switch to %{name}. Try again."
 settings:
   search:
     no_results: No settings found

@@ -121,6 +121,14 @@ pub fn announce_painted() {
     }
 }
 
+/// `previous` has exited: a window painted from now on tells nobody, and a marker it did not take
+/// is removed.
+pub fn handover_ended(previous: u32) {
+    if HANDOVER_FROM.swap(0, Ordering::AcqRel) == 0 {
+        let _ = std::fs::remove_file(handover_marker(previous));
+    }
+}
+
 /// The replaced process: whether the new window painted. Removes the marker.
 pub fn take_painted() -> bool {
     std::fs::remove_file(handover_marker(std::process::id())).is_ok()

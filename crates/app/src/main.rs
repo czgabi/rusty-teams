@@ -204,6 +204,7 @@ fn take_over_after(previous: u32, start_backend: Option<impl FnOnce() + 'static>
             })
             .await;
         cx.update(|cx| {
+            app_base::orgs::handover_ended(previous);
             if let Some(start_backend) = start_backend {
                 start_backend();
             }
@@ -500,6 +501,7 @@ fn main() {
             agent_api::init(state.read(cx).store.clone(), arguments.demo, cx);
             agents::install(state.clone(), cx);
             agent_direct::install(state.clone(), cx);
+            cx.set_global(crate::LiveWindowPlacement(window_placement::current));
             if let Some(previous) = handover {
                 take_over_after(previous, start_backend, cx);
             }
@@ -516,7 +518,7 @@ fn main() {
                         linux_browser::note_backend_event(&event);
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         if let backend::BackendEvent::GuestOrgRefused(tenant_id) = &event
-                            && !state.read_with(cx, |state, _| state.call.is_some())
+                            && !state.read_with(cx, |state, _| state.in_call())
                             && linux_browser::request_guest_sign_in(tenant_id)
                         {
                             continue;

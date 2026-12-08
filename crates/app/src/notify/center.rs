@@ -1888,10 +1888,12 @@ impl NotificationCenter {
             .get(id)
             .and_then(|toast| Some((toast.org.clone()?, toast.conversation_id.clone())))
         {
-            self.drop_toast(id, cx);
-            self.app.update(cx, |state, cx| {
+            // The toast stays when no switch starts (a call, or a switch already handing over).
+            if self.app.update(cx, |state, cx| {
                 state.switch_org(&org, Some(&conversation_id), cx)
-            });
+            }) {
+                self.drop_toast(id, cx);
+            }
             return;
         }
         let Some((conversation_id, message_id, proposal_id)) = self.stack.get(id).map(|toast| {

@@ -100,6 +100,12 @@ pub fn adopt(store: &Store, text: &str) {
     }
 }
 
+/// The main window's placement as `--window-placement` text when it changed within [`SAVE_DELAY`]
+/// and is not saved yet; `None` means the saved one is current.
+pub fn current(cx: &App) -> Option<String> {
+    cx.try_global::<Pending>()?.placement.and_then(encode)
+}
+
 /// Saves the window's placement [`SAVE_DELAY`] after its bounds last changed, and on quit. The
 /// observer ends with the window.
 pub fn track_main_window<T: 'static>(store: Arc<Store>, window: &mut Window, cx: &mut Context<T>) {
