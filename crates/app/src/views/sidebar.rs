@@ -357,6 +357,8 @@ pub struct SidebarView {
     older_chats_trigger_top: Cell<Option<f32>>,
     older_chats_seen: Cell<(bool, bool)>,
     section_ids: RefCell<Vec<String>>,
+    /// Avatar ids of the chat rows on screen in the last render; `None` before the first one.
+    shown_faces: RefCell<Option<Vec<String>>>,
     channels_scroll: ScrollHandle,
     chat_filter: ChatFilter,
     filter_box_open: bool,
@@ -415,6 +417,11 @@ fn local_preview_row(preview: &LocalPreview, color: Hsla) -> Div {
 }
 
 impl SidebarView {
+    /// Avatar ids of the chat rows shown in the last render, `None` until the chat list rendered.
+    pub fn shown_faces(&self) -> Option<Vec<String>> {
+        self.shown_faces.borrow().clone()
+    }
+
     pub fn new(
         state: Entity<AppState>,
         activity_panel: Entity<ActivityPanel>,
@@ -483,6 +490,7 @@ impl SidebarView {
             older_chats_trigger_top: Cell::new(None),
             older_chats_seen: Cell::new((false, false)),
             section_ids: RefCell::new(Vec::new()),
+            shown_faces: RefCell::new(None),
             channels_scroll: ScrollHandle::new(),
             chat_filter: ChatFilter::default(),
             filter_box_open: false,
@@ -1400,6 +1408,7 @@ impl SidebarView {
             list = list.child(self.filter_empty_state(cx));
         }
         list = with_spacer(list, &mut skipped_height);
+        self.shown_faces.replace(Some(faces.clone()));
         self.request_lazy_data(faces, presence_users, cx);
         let scroll_area = div()
             .id("chats-scroll")

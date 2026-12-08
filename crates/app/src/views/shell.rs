@@ -44,6 +44,7 @@ use crate::agents::{AgentRunsEvent, StartDialog, StartDialogEvent, StartRequest}
 use crate::app_state::{AppEvent, AppState, QuickView, Selection, selection_for};
 use crate::call::{CallMedia, CallWindows, ZoomStep};
 use crate::chat_filter::ChatFilterPill;
+use crate::data::AvatarState;
 use crate::notice::NoticeAction;
 use crate::notify::NotificationCenter;
 use crate::settings::{SettingsDialog, SettingsDialogEvent};
@@ -1037,7 +1038,7 @@ impl AppShell {
         let phase = if self.splash.is_up() {
             let opening = self.conversation.read(cx).opening_title();
             let state = self.state.read(cx);
-            let phase = splash::phase(&StartupFacts {
+            let facts = StartupFacts {
                 elapsed: self.splash.elapsed(),
                 connection: &state.connection,
                 browser_sign_in: &state.browser_sign_in,
@@ -1045,7 +1046,15 @@ impl AppShell {
                 synced: state.last_sync.is_some(),
                 demo: state.mode.demo,
                 opening,
-            });
+            };
+            let warm = *self
+                .splash
+                .warm
+                .get_or_insert_with(|| splash::is_warm_start(&facts));
+            if warm {
+                return self.reveal_warm_start(cx);
+            }
+            let phase = splash::phase(&facts);
             // Poll only when the progress bar is not already driving repaints
             // (idle/stopped bar or reduced motion); otherwise the sweep animation
             // wakes the splash often enough for BrowserSignIn status updates.
@@ -1066,9 +1075,7 @@ impl AppShell {
                 .detach();
             }
             if phase == Phase::Ready {
-                static READY: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(false);
-                app_base::diagnostics::milestone_once(&READY, format_args!("splash ready"));
+                note_splash_ready();
                 self.splash.hide();
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(splash::CONTENT_RISE).await;
@@ -1094,6 +1101,46 @@ impl AppShell {
                     .into_any_element()
             });
         self.splash.render(&phase, way_home, cx)
+    }
+
+    /// A warm start never shows the splash. Its content appears once the photos of the visible
+    /// chats are decoded, or after [`splash::WARM_REVEAL_WAIT`]; until then the area stays the
+    /// window background, so neither a logo nor initials flash first.
+    fn reveal_warm_start(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.splash.elapsed() >= splash::WARM_REVEAL_WAIT || self.visible_photos_ready(cx) {
+            note_splash_ready();
+            self.splash.skip();
+            return None;
+        }
+        if !self.splash.recheck_scheduled {
+            self.splash.recheck_scheduled = true;
+            let wait = splash::WARM_REVEAL_WAIT.saturating_sub(self.splash.elapsed());
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    this.splash.recheck_scheduled = false;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        Some(self.splash.cover())
+    }
+
+    /// Every avatar of the chat rows on screen is settled: a decoded photo, no photo, or one
+    /// still on its way from the network (not worth the wait). A decoded texture repaints all
+    /// windows, which brings the shell back here.
+    fn visible_photos_ready(&self, cx: &App) -> bool {
+        let Some(faces) = self.sidebar.read(cx).shown_faces() else {
+            return false;
+        };
+        let directory = &self.state.read(cx).directory;
+        faces.iter().all(|user_id| match directory.avatar(user_id) {
+            Some(AvatarState::Ready(photo)) => photo.is_decoded(),
+            Some(_) => true,
+            None => false,
+        })
     }
 
     /// The list column's width for this frame: refit to the window on every render, so a
@@ -1603,6 +1650,11 @@ impl Render for AppShell {
             .children(self.profile_card.clone())
             .child(crate::frame_log::probe("last"))
     }
+}
+
+fn note_splash_ready() {
+    static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    app_base::diagnostics::milestone_once(&READY, format_args!("splash ready"));
 }
 
 fn rising_in(islands: Div, splash: &Splash, cx: &App) -> AnyElement {
