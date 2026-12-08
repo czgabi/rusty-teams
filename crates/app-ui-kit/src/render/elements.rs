@@ -276,7 +276,7 @@ fn render_code_line(code: &str, id: String, own: bool, cx: &App) -> AnyElement {
                 .flex_shrink(1.)
                 .px(px(CODE_LINE_PADDING_X))
                 .py(px(CODE_LINE_PADDING_Y))
-                .rounded(px(CODE_LINE_RADIUS))
+                .rounded(theme::radius(CODE_LINE_RADIUS))
                 .border_1()
                 .border_color(theme::code_frame())
                 .font_family(code_font(cx))

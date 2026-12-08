@@ -139,7 +139,7 @@ fn item_element(item: &RailItem, active: bool) -> Stateful<Div> {
         .justify_center()
         .pt(px(2.))
         .gap(px(4.))
-        .rounded(px(10.))
+        .rounded(theme::radius(10.))
         .cursor_pointer()
         .when(active, |button| button.bg(theme::surface_raised()))
         .when(!active, |button| {

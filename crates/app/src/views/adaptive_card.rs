@@ -180,7 +180,7 @@ pub fn card_view(card: &AdaptiveCard, scope: &CardScope, cx: &App) -> AnyElement
         .w(px(card_width(card)))
         .max_w(relative(1.))
         .p(px(CARD_PADDING))
-        .rounded(px(CARD_RADIUS))
+        .rounded(theme::radius(CARD_RADIUS))
         .bg(theme::surface())
         .border(px(CARD_BORDER_WIDTH))
         .border_color(theme::border())
@@ -420,7 +420,7 @@ pub(super) fn container_view(
             None => container.when(padded, |container| {
                 container
                     .p(px(CONTAINER_PADDING))
-                    .rounded(px(CONTAINER_RADIUS))
+                    .rounded(theme::radius(CONTAINER_RADIUS))
             }),
         })
         .when_some(tint, |container, tint| container.bg(tint))
@@ -553,7 +553,7 @@ fn columns_view(
         .when_some(layout.min_height, |row, height| row.min_h(px(height)))
         .when_some(tint, |row, tint| {
             row.p(px(CONTAINER_PADDING))
-                .rounded(px(CONTAINER_RADIUS))
+                .rounded(theme::radius(CONTAINER_RADIUS))
                 .bg(tint)
         })
         .children(
@@ -664,7 +664,7 @@ pub(super) fn selectable(
             div()
                 .absolute()
                 .inset_0()
-                .rounded(px(CONTAINER_RADIUS))
+                .rounded(theme::radius(CONTAINER_RADIUS))
                 .group_hover(group, |tint| tint.bg(white().opacity(SELECT_TINT))),
         )
         .into_any_element()
@@ -772,7 +772,7 @@ fn actions_view(actions: &[CardAction], id: &str, context: &CardContext) -> Div 
                     .items_start()
                     .gap(px(OVERFLOW_PANEL_PADDING))
                     .p(px(OVERFLOW_PANEL_PADDING))
-                    .rounded(px(CONTAINER_RADIUS))
+                    .rounded(theme::radius(CONTAINER_RADIUS))
                     .bg(theme::surface_raised())
                     .children(
                         split
@@ -790,7 +790,7 @@ fn actions_view(actions: &[CardAction], id: &str, context: &CardContext) -> Div 
                     .w_full()
                     .p(px(CONTAINER_PADDING))
                     .gap(px(ACTION_GAP))
-                    .rounded(px(CONTAINER_RADIUS))
+                    .rounded(theme::radius(CONTAINER_RADIUS))
                     .bg(theme::surface_raised())
                     .child(items_view(&card.items, &nested_id, &nested_context, false))
                     .when(!card.actions.is_empty(), |nested| {
@@ -824,7 +824,7 @@ fn action_frame(button_id: &str, border: Hsla) -> Stateful<Div> {
         .id(ElementId::Name(button_id.to_owned().into()))
         .px(px(12.))
         .py(px(6.))
-        .rounded(px(ACTION_RADIUS))
+        .rounded(theme::radius(ACTION_RADIUS))
         .border_1()
         .border_color(border)
         .text_size(px(ACTION_TEXT_SIZE))

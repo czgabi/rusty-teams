@@ -264,7 +264,7 @@ fn overflow_tile(
         .items_center()
         .justify_center()
         .gap(px(size.height * 0.06))
-        .rounded(px(TILE_RADIUS))
+        .rounded(theme::radius(TILE_RADIUS))
         .bg(theme::row_hover())
         .child(stacked_avatars(state, hidden, diameter))
         .child(
@@ -284,7 +284,7 @@ fn overflow_tile(
                 .p_0()
                 .w(px(size.width))
                 .h(px(size.height))
-                .rounded(px(TILE_RADIUS))
+                .rounded(theme::radius(TILE_RADIUS))
                 .child(face),
         )
         .content(move |_, _, cx| {

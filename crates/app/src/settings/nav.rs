@@ -358,7 +358,7 @@ fn nav_item(
         .py(px(ITEM_PADDING_Y))
         .gap(px(12.))
         .items_center()
-        .rounded(px(ITEM_RADIUS))
+        .rounded(theme::radius(ITEM_RADIUS))
         .cursor_pointer()
         .text_size(px(14.))
         .line_height(px(ITEM_LINE_HEIGHT))

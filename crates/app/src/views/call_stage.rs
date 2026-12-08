@@ -178,7 +178,7 @@ pub fn popped_placeholder(app: &Entity<AppState>) -> AnyElement {
         .items_center()
         .justify_center()
         .gap(px(12.))
-        .rounded(px(STAGE_RADIUS))
+        .rounded(theme::radius(STAGE_RADIUS))
         .bg(stage_black())
         .text_size(px(14.))
         .text_color(theme::text_muted())
@@ -237,7 +237,7 @@ pub fn render_stage(
             .bg(stage_black())
             .when(mode == StageMode::Docked, |stage| {
                 stage
-                    .rounded(px(STAGE_RADIUS))
+                    .rounded(theme::radius(STAGE_RADIUS))
                     .debug_selector(|| "shell/islands/main/call-stage/share-content".into())
             })
             .map(|stage| {

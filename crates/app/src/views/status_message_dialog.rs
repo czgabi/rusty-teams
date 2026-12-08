@@ -267,7 +267,7 @@ impl Render for StatusMessageDialog {
                     .m(px(CARD_MARGIN))
                     .p(px(CARD_PADDING))
                     .gap(px(SECTION_GAP))
-                    .rounded(px(CARD_RADIUS))
+                    .rounded(theme::radius(CARD_RADIUS))
                     .dialog_surface()
                     .text_color(theme::text())
                     .occlude()

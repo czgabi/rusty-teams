@@ -877,7 +877,7 @@ impl Render for ProfileCard {
             .w(px(CARD_WIDTH))
             .p(px(CARD_PADDING))
             .gap(px(CARD_GAP))
-            .rounded(px(CARD_RADIUS))
+            .rounded(theme::radius(CARD_RADIUS))
             .flyout_surface()
             .text_color(theme::text())
             .occlude()

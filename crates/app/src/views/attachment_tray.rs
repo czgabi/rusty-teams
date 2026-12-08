@@ -810,7 +810,7 @@ pub fn inline_preview(
     let frame = div()
         .relative()
         .size_full()
-        .rounded(px(PREVIEW_RADIUS))
+        .rounded(theme::radius(PREVIEW_RADIUS))
         .overflow_hidden()
         .bg(theme::popup_hover());
     let frame = match preview {
@@ -822,7 +822,7 @@ pub fn inline_preview(
             frame.child(
                 img(source)
                     .size_full()
-                    .rounded(px(PREVIEW_RADIUS))
+                    .rounded(theme::radius(PREVIEW_RADIUS))
                     .object_fit(ObjectFit::Cover),
             )
         }
@@ -840,7 +840,7 @@ pub fn inline_preview(
                         div()
                             .absolute()
                             .inset_0()
-                            .rounded(px(PREVIEW_RADIUS))
+                            .rounded(theme::radius(PREVIEW_RADIUS))
                             .border_2()
                             .border_color(theme::accent()),
                     )

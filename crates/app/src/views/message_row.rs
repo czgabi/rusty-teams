@@ -345,10 +345,10 @@ fn bubble(
         })
         .when(jumbo.is_none(), |element| {
             element
-                .rounded_tl(px(corners.top_left))
-                .rounded_tr(px(corners.top_right))
-                .rounded_br(px(corners.bottom_right))
-                .rounded_bl(px(corners.bottom_left))
+                .rounded_tl(theme::radius(corners.top_left))
+                .rounded_tr(theme::radius(corners.top_right))
+                .rounded_br(theme::radius(corners.bottom_right))
+                .rounded_bl(theme::radius(corners.bottom_left))
                 .px(px(BUBBLE_PADDING_X))
                 .py(px(bubble_padding_y(extras.compact)))
         })
@@ -649,10 +649,10 @@ fn jump_highlight(index: usize, corners: Corners) -> AnimationElement<Div> {
     div()
         .absolute()
         .inset_0()
-        .rounded_tl(px(corners.top_left))
-        .rounded_tr(px(corners.top_right))
-        .rounded_br(px(corners.bottom_right))
-        .rounded_bl(px(corners.bottom_left))
+        .rounded_tl(theme::radius(corners.top_left))
+        .rounded_tr(theme::radius(corners.top_right))
+        .rounded_br(theme::radius(corners.bottom_right))
+        .rounded_bl(theme::radius(corners.bottom_left))
         .bg(theme::accent().opacity(HIGHLIGHT_TINT))
         .with_animation(
             SharedString::from(format!("jump-highlight/{index}")),
@@ -681,10 +681,10 @@ pub fn render_skeleton_row(skeleton: &Skeleton, index: usize) -> AnyElement {
     let shape = div()
         .w(relative(skeleton.width_ratio))
         .h(px(height))
-        .rounded_tl(px(corners.top_left))
-        .rounded_tr(px(corners.top_right))
-        .rounded_br(px(corners.bottom_right))
-        .rounded_bl(px(corners.bottom_left))
+        .rounded_tl(theme::radius(corners.top_left))
+        .rounded_tr(theme::radius(corners.top_right))
+        .rounded_br(theme::radius(corners.bottom_right))
+        .rounded_bl(theme::radius(corners.bottom_left))
         .bg(if skeleton.own {
             theme::bubble_own().opacity(0.55)
         } else {
@@ -1055,7 +1055,7 @@ pub fn select_box(checked: bool, blocked: bool, index: usize) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(SELECT_BOX_RADIUS))
+        .rounded(theme::radius(SELECT_BOX_RADIUS))
         .map(|element| {
             if checked {
                 element.bg(theme::accent()).child(icon(

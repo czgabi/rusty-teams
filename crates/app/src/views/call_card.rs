@@ -74,7 +74,7 @@ fn join_button(index: usize, join: RowAction) -> Stateful<Div> {
         .px(px(12.))
         .flex_none()
         .items_center()
-        .rounded(px(CARD_RADIUS))
+        .rounded(theme::radius(CARD_RADIUS))
         .bg(theme::accent())
         .text_color(theme::white())
         .text_size(px(DETAIL_SIZE + 1.))
@@ -158,7 +158,7 @@ fn card(call: &CallCard, index: usize, actions: CallActions, directory: &Directo
         .pr(px(12.))
         .pb(px(8.))
         .pl(px(8.))
-        .rounded(px(CARD_RADIUS))
+        .rounded(theme::radius(CARD_RADIUS))
         .bg(theme::bubble_other())
         .child(summary)
 }

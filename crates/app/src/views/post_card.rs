@@ -420,7 +420,7 @@ fn reply_footer(
     let footer = v_flex()
         .w_full()
         .px(px(CARD_PADDING - FOOTER_BUTTON_PADDING))
-        .rounded_b(px(CARD_RADIUS))
+        .rounded_b(theme::radius(CARD_RADIUS))
         .bg(theme::reply_surface());
     let own_avatar = directory.me.as_ref().map(|me| {
         div()
@@ -512,7 +512,7 @@ pub fn post_in_channel_card(
         .w_full()
         .p(px(CARD_PADDING))
         .gap(px(CARD_GAP))
-        .rounded(px(CARD_RADIUS))
+        .rounded(theme::radius(CARD_RADIUS))
         .bg(theme::row_hover())
         .cursor_pointer()
         .on_click(move |_, window, cx| open(window, cx))
@@ -571,7 +571,7 @@ fn new_post_stripe() -> Div {
         .bottom_0()
         .left_0()
         .w(px(NEW_STRIPE_WIDTH))
-        .rounded_l(px(CARD_RADIUS))
+        .rounded_l(theme::radius(CARD_RADIUS))
         .bg(theme::accent())
 }
 
@@ -593,7 +593,7 @@ pub fn render_post(
         .debug_selector(|| POST_CARD_TAG.into())
         .relative()
         .w_full()
-        .rounded(px(CARD_RADIUS))
+        .rounded(theme::radius(CARD_RADIUS))
         .bg(theme::row_hover())
         .child(message_block(
             &post.root,
@@ -619,7 +619,9 @@ pub fn render_post(
                 directory,
                 cx,
             )
-            .when(closes_card, |block| block.rounded_b(px(CARD_RADIUS))),
+            .when(closes_card, |block| {
+                block.rounded_b(theme::radius(CARD_RADIUS))
+            }),
         );
     }
     card = card.children(reply_footer(index, open_reply, reply_editor, directory));

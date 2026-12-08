@@ -3,6 +3,7 @@ use gpui_kit::*;
 use teams_core::{AnnouncementBanner, BannerBackground};
 
 use crate::data::Directory;
+use crate::theme;
 
 pub const ANNOUNCEMENT_BANNER_TAG: &str = "post/announcement-banner";
 pub const BANNER_COLORS: [&str; 4] = ["periwinkleBlue", "indigo", "rose", "orangeSherbet"];
@@ -46,7 +47,7 @@ pub fn banner_frame(background: &BannerBackground, directory: &Directory) -> Div
         .items_center()
         .justify_center()
         .px(px(HEADLINE_INSET))
-        .rounded(px(BANNER_RADIUS))
+        .rounded(theme::radius(BANNER_RADIUS))
         .overflow_hidden();
     match background {
         BannerBackground::Color(color) => frame.bg(banner_fill(color)),

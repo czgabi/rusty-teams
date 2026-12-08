@@ -68,7 +68,7 @@ pub fn input_view(
         .child(
             div()
                 .w_full()
-                .rounded(px(FIELD_RADIUS))
+                .rounded(theme::radius(FIELD_RADIUS))
                 .border_1()
                 .border_color(if error.is_some() {
                     theme::red()
@@ -167,7 +167,7 @@ fn inline_action_view(
     div()
         .id(ElementId::Name(action_key.clone().into()))
         .p(px(INLINE_BUTTON_PADDING))
-        .rounded(px(FIELD_RADIUS))
+        .rounded(theme::radius(FIELD_RADIUS))
         .cursor_pointer()
         .hover(|button| button.bg(theme::row_hover()))
         .when(phase == Some(ActionPhase::Busy), |button| {

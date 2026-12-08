@@ -42,7 +42,7 @@ pub fn media_view(media: &CardMedia, id: &str) -> AnyElement {
         .max_w(relative(1.))
         .flex_none()
         .overflow_hidden()
-        .rounded(px(MEDIA_RADIUS))
+        .rounded(theme::radius(MEDIA_RADIUS))
         .cursor_pointer()
         .when_some(alt_text, |frame, alt_text| {
             frame.tooltip(move |window, cx| Tooltip::new(alt_text.clone()).build(window, cx))
@@ -79,7 +79,7 @@ pub fn media_view(media: &CardMedia, id: &str) -> AnyElement {
 fn poster_image(url: String) -> Img {
     img(bounded(url))
         .size_full()
-        .rounded(px(MEDIA_RADIUS))
+        .rounded(theme::radius(MEDIA_RADIUS))
         .object_fit(ObjectFit::Cover)
         .with_loading(placeholder)
 }

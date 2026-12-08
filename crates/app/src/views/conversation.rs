@@ -1817,7 +1817,7 @@ impl Render for ConversationView {
             .w_full()
             .min_w_0()
             .h_full()
-            .rounded(px(10.))
+            .rounded(theme::radius(10.))
             .bg(background)
             .overflow_hidden()
             .track_focus(&self.focus_handle);

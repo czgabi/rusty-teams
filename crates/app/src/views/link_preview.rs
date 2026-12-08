@@ -62,7 +62,7 @@ fn thumbnail(
         .h(px(height))
         .flex_none()
         .max_w(relative(THUMB_MAX_WIDTH_RATIO))
-        .rounded(px(THUMB_RADIUS))
+        .rounded(theme::radius(THUMB_RADIUS))
         .overflow_hidden()
         .bg(theme::background());
     Some(match entry {

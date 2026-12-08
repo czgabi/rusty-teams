@@ -244,7 +244,7 @@ pub(super) fn compound_button_view(
         .items_center()
         .gap(px(COMPOUND_GAP))
         .p(px(COMPOUND_PADDING))
-        .rounded(px(COMPOUND_RADIUS))
+        .rounded(theme::radius(COMPOUND_RADIUS))
         .border_1()
         .border_color(theme::border_strong())
         .when(!clickable, |face| face.opacity(0.6))

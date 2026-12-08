@@ -260,7 +260,7 @@ fn action_row(id: &'static str, icon_name: IconName, label: &'static str) -> Sta
         .px(MENU_ITEM_PADDING_X)
         .gap(MENU_ICON_LABEL_GAP)
         .items_center()
-        .rounded(px(ACTION_RADIUS))
+        .rounded(theme::radius(ACTION_RADIUS))
         .text_size(px(14.))
         .text_color(theme::text())
         .child(

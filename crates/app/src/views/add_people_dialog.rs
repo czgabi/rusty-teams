@@ -217,7 +217,7 @@ impl Render for AddPeopleForm {
             .child(
                 div()
                     .debug_selector(|| "add-people/people".into())
-                    .rounded(px(FIELD_RADIUS))
+                    .rounded(theme::radius(FIELD_RADIUS))
                     .bg(theme::surface_raised())
                     .child(self.people.clone()),
             )

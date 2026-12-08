@@ -102,7 +102,7 @@ impl Render for ShareBarView {
                 .child(
                     div()
                         .size_full()
-                        .rounded_b(px(HANDLE_RADIUS))
+                        .rounded_b(theme::radius(HANDLE_RADIUS))
                         .bg(theme::red()),
                 )
                 .into_any_element();
@@ -119,7 +119,7 @@ impl Render for ShareBarView {
             .px(px(10.))
             .gap(px(6.))
             .items_center()
-            .rounded_b(px(BAR_RADIUS))
+            .rounded_b(theme::radius(BAR_RADIUS))
             .bg(theme::surface_raised())
             .border_1()
             .border_color(theme::red())

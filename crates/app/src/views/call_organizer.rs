@@ -760,7 +760,7 @@ pub fn render_focus_stage(
             let picture = img(ImageSource::Render(image))
                 .size_full()
                 .object_fit(ObjectFit::Fill)
-                .rounded(px(FOCUS_RADIUS))
+                .rounded(theme::radius(FOCUS_RADIUS))
                 .into_any_element();
             ((width, height), picture)
         }
@@ -787,7 +787,7 @@ pub fn render_focus_stage(
         .h(px(picture_size.1))
         .flex_none()
         .overflow_hidden()
-        .rounded(px(FOCUS_RADIUS))
+        .rounded(theme::radius(FOCUS_RADIUS))
         .when(avatar_only, |stage| stage.bg(hsla(0., 0., 0.04, 1.)))
         .border(px(FOCUS_BORDER))
         .border_color(if speaking {

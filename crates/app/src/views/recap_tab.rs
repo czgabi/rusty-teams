@@ -199,7 +199,7 @@ fn recording_card(details: &RecordingDetails) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(CARD_RADIUS))
+        .rounded(theme::radius(CARD_RADIUS))
         .bg(hsla(0., 0., 0.07, 1.))
         .child(
             div()

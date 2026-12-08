@@ -342,7 +342,7 @@ impl Composer {
                     .w_full()
                     .px(px(12.))
                     .py(px(8.))
-                    .rounded(px(CARD_RADIUS))
+                    .rounded(theme::radius(CARD_RADIUS))
                     .bg(theme::surface_raised())
                     .child(Input::new(&input).appearance(false).bordered(false))
             });
@@ -358,7 +358,7 @@ impl Composer {
                 .max_w(relative(1.))
                 .p(px(PANEL_PADDING))
                 .gap(px(12.))
-                .rounded(px(PANEL_RADIUS))
+                .rounded(theme::radius(PANEL_RADIUS))
                 .flyout_surface()
                 .occlude()
                 .child(chips)
@@ -484,7 +484,7 @@ impl Composer {
             .w_full()
             .p(px(PANEL_PADDING))
             .gap(px(12.))
-            .rounded(px(CARD_RADIUS))
+            .rounded(theme::radius(CARD_RADIUS))
             .bg(theme::surface_raised())
             .child(
                 div()

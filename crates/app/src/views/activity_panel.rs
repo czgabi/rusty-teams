@@ -756,7 +756,7 @@ fn recap_tile() -> Div {
     div()
         .size(px(AVATAR_SIZE))
         .flex_none()
-        .rounded(px(RECAP_TILE_RADIUS))
+        .rounded(theme::radius(RECAP_TILE_RADIUS))
         .bg(theme::accent())
         .flex()
         .items_center()
