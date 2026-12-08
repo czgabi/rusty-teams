@@ -521,14 +521,21 @@ impl<R: Remote> SyncEngine<R> {
                 }),
         );
         self.ingest(conversation_id, records.clone())?;
-        self.store.set_sync_state(
-            conversation_id,
-            &SyncState {
-                oldest_loaded: page_oldest.or(state.oldest_loaded),
-                has_more,
-                ..state
-            },
-        )?;
+        // A sync that ran meanwhile may have written newer fields; it wins if it moved the boundary.
+        let latest = self.store.sync_state(conversation_id)?.unwrap_or_default();
+        if latest.oldest_loaded == state.oldest_loaded {
+            self.store.set_sync_state(
+                conversation_id,
+                &SyncState {
+                    oldest_loaded: [page_oldest, state.oldest_loaded]
+                        .into_iter()
+                        .flatten()
+                        .min(),
+                    has_more,
+                    ..latest
+                },
+            )?;
+        }
         Ok(sorted(records))
     }
 

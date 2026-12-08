@@ -121,6 +121,8 @@ const CHAT_OPEN_LIMIT: usize = 60;
 const CHANNEL_OPEN_LIMIT: usize = 300;
 const GROWTH_HEADROOM: usize = 20;
 const OLDER_CACHED_ROWS: usize = 50;
+const OLDER_EMPTY_PAGE_GAP: Duration = Duration::from_secs(1);
+const OLDER_FAILED_NOTICE: &str = "Could not load older messages";
 const META_USER_ID: &str = "me_user_id";
 const PENDING_KEY_PREFIX: &str = "pending-";
 const DEMO_DOWNLOAD_STEPS: u8 = 10;
@@ -2323,8 +2325,10 @@ mod tests {
         assert_eq!(delays[5], *super::QUIET_RETRY_DELAYS.last().unwrap());
     }
 
-    #[gpui_kit::test]
-    fn cached_history_pages_in_on_scroll_up_until_the_start(cx: &mut TestAppContext) {
+    /// The first demo chat with 150 more cached messages than it opens with.
+    fn long_cached_chat(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::Entity<ConversationView>, String, usize) {
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
         crate::demo::seed(&store);
@@ -2361,22 +2365,66 @@ mod tests {
             .unwrap()
             .1
         });
-        let top = |cx: &mut TestAppContext| {
-            cx.update(|cx| {
-                let this = view.read(cx);
-                let loaded = this.current.as_ref().unwrap().loaded_count;
-                let starts_with_loader = matches!(this.rows.borrow().first(), Some(Row::LoadOlder));
-                (loaded, starts_with_loader)
-            })
-        };
-        assert_eq!(top(cx), (super::CHAT_OPEN_LIMIT, true));
+        (view, chat_id, total)
+    }
+
+    fn loaded_and_loader(
+        view: &gpui_kit::Entity<ConversationView>,
+        cx: &mut TestAppContext,
+    ) -> (usize, bool) {
+        cx.update(|cx| {
+            let this = view.read(cx);
+            let loaded = this.current.as_ref().unwrap().loaded_count;
+            let loader = matches!(this.rows.borrow().first(), Some(Row::LoadOlder));
+            (loaded, loader)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn cached_history_pages_in_on_scroll_up_until_the_start(cx: &mut TestAppContext) {
+        let (view, _, total) = long_cached_chat(cx);
+        assert_eq!(loaded_and_loader(&view, cx), (super::CHAT_OPEN_LIMIT, true));
         let mut pages = 0;
-        while top(cx).1 {
+        while loaded_and_loader(&view, cx).1 {
             cx.update(|cx| view.update(cx, |this, cx| this.request_older(cx)));
             pages += 1;
             assert!(pages < 10, "the loader row never went away");
         }
-        assert_eq!(top(cx).0, total);
+        assert_eq!(loaded_and_loader(&view, cx).0, total);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_older_page_retries_by_itself_and_success_clears_the_notice(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, chat_id, _) = long_cached_chat(cx);
+        let finish = |cx: &mut TestAppContext, result: teams_core::Result<Vec<_>>| {
+            cx.update(|cx| view.update(cx, |this, cx| this.finish_older(&chat_id, Ok(result), cx)));
+        };
+        let notice = |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).notice.clone());
+        finish(cx, Err(teams_core::Error::Unsupported("offline")));
+        assert!(notice(cx).unwrap().starts_with(super::OLDER_FAILED_NOTICE));
+        let retry_due = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                view.read(cx)
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .older_retry_at
+                    .is_some()
+            })
+        };
+        assert!(retry_due(cx));
+        let before = loaded_and_loader(&view, cx).0;
+
+        cx.executor()
+            .advance_clock(super::older_retry_delay(0) + std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+        assert!(!retry_due(cx));
+        assert!(loaded_and_loader(&view, cx).0 > before);
+
+        finish(cx, Ok(Vec::new()));
+        assert_eq!(notice(cx), None);
     }
 
     #[gpui_kit::test]
