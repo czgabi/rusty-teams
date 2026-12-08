@@ -661,14 +661,12 @@ agents:
   panel:
     empty: No agent runs yet. Hover a message and click the robot button.
     running: Running
-    done: Done
     show: Show
   run:
     open_session: Open session
     failed: Failed
     log: Log
     retry: Retry
-    stop: Stop
     stopped: Stopped
     no_output: No output
     no_steps: No steps yet

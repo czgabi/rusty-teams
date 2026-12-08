@@ -230,7 +230,7 @@ fn step_row(elapsed: String, text: String, current: bool) -> Div {
 
 fn stop_row(run_id: u64) -> Div {
     h_flex().mt(px(2.)).items_center().justify_end().child(
-        chip_button(format!("agent-stop-{run_id}"), tr("agents.run.stop"), false).on_click(
+        chip_button(format!("agent-stop-{run_id}"), tr("common.stop"), false).on_click(
             move |_, _, cx| {
                 cx.stop_propagation();
                 with_runs(cx, |runs, cx| runs.stop(run_id, cx));

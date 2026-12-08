@@ -661,14 +661,12 @@ agents:
   panel:
     empty: Noch keine Agent-Läufe. Zeigen Sie auf eine Nachricht und klicken Sie auf die Roboter-Schaltfläche.
     running: Läuft
-    done: Fertig
     show: Anzeigen
   run:
     open_session: Sitzung öffnen
     failed: Fehler
     log: Log
     retry: Erneut
-    stop: Stoppen
     stopped: Gestoppt
     no_output: Keine Ausgabe
     no_steps: Noch keine Schritte

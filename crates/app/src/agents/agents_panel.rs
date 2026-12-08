@@ -158,7 +158,7 @@ impl Render for AgentsPanel {
                     .children(running.iter().map(|run| self.row(run, cx)))
             })
             .when(!finished.is_empty(), |list| {
-                list.child(section_header(tr("agents.panel.done")))
+                list.child(section_header(tr("common.done")))
                     .children(finished.iter().map(|run| self.row(run, cx)))
             })
             .when(empty, |list| {
@@ -226,6 +226,14 @@ mod tests {
     #[gpui_kit::test]
     fn the_empty_state_wraps_in_a_narrow_panel(cx: &mut TestAppContext) {
         let _guard = crate::i18n::locale_test_lock();
+        // Restore English even if an assertion below panics.
+        struct ResetLocale;
+        impl Drop for ResetLocale {
+            fn drop(&mut self) {
+                apply_locale("en");
+            }
+        }
+        let _reset = ResetLocale;
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
@@ -253,7 +261,6 @@ mod tests {
                 "{locale}: text did not wrap: {narrow} px tall at 240 px, {one_line} px on one line"
             );
         }
-        apply_locale("en");
     }
 
     #[test]
