@@ -4,7 +4,6 @@ use gpui_kit::*;
 use store::{ChatRecord, MessageImportance, Sidebar, Store};
 
 use crate::app_state::{AppState, Selection};
-use crate::backend::Engine;
 use crate::data;
 
 #[derive(Default)]
@@ -31,21 +30,16 @@ pub struct LoadedSidebar {
     pub unread: Unread,
 }
 
-pub fn unread_of(engine: Option<&Engine>, chats: &[ChatRecord]) -> Unread {
-    match engine {
-        Some(engine) => Unread {
-            counts: data::unread_counts(engine, chats),
-            importance: data::unread_importance(engine, chats),
-        },
-        None => Unread::default(),
-    }
+pub fn unread_of(store: &Store, chats: &[ChatRecord]) -> Unread {
+    let (counts, importance) = data::unread_from_store(store, chats);
+    Unread { counts, importance }
 }
 
-fn load(store: &Store, engine: Option<&Engine>) -> Option<LoadedSidebar> {
+fn load(store: &Store) -> Option<LoadedSidebar> {
     let started = std::time::Instant::now();
     let sidebar = store.sidebar().ok()?;
     let read = started.elapsed();
-    let unread = unread_of(engine, &sidebar.chats);
+    let unread = unread_of(store, &sidebar.chats);
     app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
         format!(
             "sidebar load (background) chats={} sidebar {} ms unread {} ms",
@@ -66,19 +60,13 @@ impl AppState {
         self.sidebar_load.running = true;
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok((store, engine, local_changes)) = this.update(cx, |state, _| {
+                let Ok((store, local_changes)) = this.update(cx, |state, _| {
                     state.sidebar_load.requested_again = false;
-                    (
-                        state.store.clone(),
-                        state.engine.clone(),
-                        state.sidebar_load.local_changes,
-                    )
+                    (state.store.clone(), state.sidebar_load.local_changes)
                 }) else {
                     return;
                 };
-                let loaded = cx
-                    .background_spawn(async move { load(&store, engine.as_deref()) })
-                    .await;
+                let loaded = cx.background_spawn(async move { load(&store) }).await;
                 let again = this.update(cx, |state, cx| {
                     let stale = state.sidebar_load.local_changes != local_changes;
                     if let Some(loaded) = loaded.filter(|_| !stale) {
@@ -158,6 +146,46 @@ mod tests {
             app.update(cx, |state, cx| {
                 state.apply(BackendEvent::Core(CoreEvent::SidebarChanged), cx)
             })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn unread_counts_come_from_the_store_before_any_sync(cx: &mut TestAppContext) {
+        use chrono::{TimeZone, Utc};
+        use store::{MessageImportance, MessageRecord};
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store.set_meta("me_user_id", "me").unwrap();
+        store
+            .upsert_chats(&[ChatRecord {
+                unread: true,
+                ..chat("unread")
+            }])
+            .unwrap();
+        let message = |id: &str, sender: &str, minute: u32, importance| MessageRecord {
+            conversation_id: "unread".into(),
+            message_id: id.into(),
+            sender_id: Some(sender.into()),
+            created_at: Utc.with_ymd_and_hms(2026, 10, 1, 9, minute, 0).unwrap(),
+            importance,
+            ..MessageRecord::default()
+        };
+        store
+            .upsert_messages(&[
+                message("1", "ada", 0, MessageImportance::Normal),
+                message("2", "me", 1, MessageImportance::Normal),
+                message("3", "ada", 2, MessageImportance::Urgent),
+            ])
+            .unwrap();
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            let directory = &app.read(cx).directory;
+            assert_eq!(directory.unread_counts.get("unread"), Some(&2));
+            assert_eq!(
+                directory.unread_importance.get("unread"),
+                Some(&MessageImportance::Urgent)
+            );
         });
     }
 

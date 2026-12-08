@@ -714,7 +714,7 @@ impl AppState {
     pub fn reload_directory(&mut self) {
         let started = std::time::Instant::now();
         self.reload_directory_without_unread();
-        let unread = crate::sidebar_load::unread_of(self.engine.as_deref(), &self.sidebar.chats);
+        let unread = crate::sidebar_load::unread_of(&self.store, &self.sidebar.chats);
         self.directory.unread_counts = unread.counts;
         self.directory.unread_importance = unread.importance;
         app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
