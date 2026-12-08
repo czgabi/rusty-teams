@@ -76,6 +76,7 @@ struct Arguments {
     demo_sync: Option<Duration>,
     remote_command: Option<RemoteCommand>,
     refused_org: Option<String>,
+    window_placement: Option<String>,
 }
 
 fn parse_arguments(input: impl IntoIterator<Item = String>) -> Result<Arguments, String> {
@@ -130,6 +131,7 @@ fn parse_arguments(input: impl IntoIterator<Item = String>) -> Result<Arguments,
                 arguments.open_target = input.next().map(OpenTarget::Conversation)
             }
             app_base::orgs::REFUSED_ORG_FLAG => arguments.refused_org = input.next(),
+            app_base::orgs::WINDOW_PLACEMENT_FLAG => arguments.window_placement = input.next(),
             "--open-channel" => {
                 arguments.open_target = input
                     .next()
@@ -253,12 +255,13 @@ fn main() {
     #[cfg(target_os = "linux")]
     app_base::linux_fonts::hide_system_color_emoji();
     let mut sign_out_notice = None;
+    let mut relaunched = false;
     if !arguments.demo && arguments.database.is_none() {
         let relaunch_value = std::env::var(updater::RELAUNCH_ENV).ok();
         if let Some(value) = &relaunch_value {
             updater::wait_for_previous_exit(value);
         }
-        let relaunched = relaunch_value.is_some();
+        relaunched = relaunch_value.is_some();
         let command = arguments
             .remote_command
             .as_ref()
@@ -310,6 +313,9 @@ fn main() {
         open_store(&path)
     };
     let store = Arc::new(store);
+    if let Some(placement) = &arguments.window_placement {
+        window_placement::adopt(&store, placement);
+    }
     let stored_diag = store
         .meta(diagnostics::DIAGNOSTICS_SETTING_KEY)
         .ok()
@@ -481,6 +487,7 @@ fn main() {
                     composer_text: arguments.composer_text,
                     reply_to_last: arguments.reply_to_last,
                     launched_by_autostart: arguments.autostart,
+                    relaunched,
                 },
             )));
             main_window::install(
@@ -611,12 +618,18 @@ mod tests {
             "1",
             app_base::orgs::OPEN_CONVERSATION_FLAG,
             "19:x@thread.v2",
+            app_base::orgs::WINDOW_PLACEMENT_FLAG,
+            "windowed 120 80 1400 900",
             "--open-channel",
             "1",
         ];
         let arguments = parse(&input).expect("parsed");
         assert!(arguments.demo && arguments.read_only && arguments.autostart);
         assert_eq!(arguments.remote_command, Some(RemoteCommand::EchoCall));
+        assert_eq!(
+            arguments.window_placement.as_deref(),
+            Some("windowed 120 80 1400 900")
+        );
         assert!(parse(&[]).is_ok());
     }
 }

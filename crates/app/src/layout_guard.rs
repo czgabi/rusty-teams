@@ -769,6 +769,7 @@ mod frames {
                 composer_text: None,
                 reply_to_last: false,
                 launched_by_autostart: false,
+                relaunched: false,
             };
             let window = gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 cx.new(|cx| AppShell::new(state, None, startup, window, cx))

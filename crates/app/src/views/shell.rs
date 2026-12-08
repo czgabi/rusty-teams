@@ -100,6 +100,8 @@ pub struct Startup {
     pub composer_text: Option<String>,
     pub reply_to_last: bool,
     pub launched_by_autostart: bool,
+    /// The process replaces one that showed a window (org switch, update, sign-in browser change).
+    pub relaunched: bool,
 }
 
 pub struct UserInputHandle(pub Arc<UserInput>);
@@ -514,7 +516,7 @@ impl AppShell {
             focus_handle,
             open_target,
             update: UpdateStatus::UpToDate,
-            splash: Splash::default(),
+            splash: Splash::new(startup.relaunched),
             toasts: NoticeToasts::default(),
             user_input,
             _subscription: subscription,
@@ -538,6 +540,7 @@ impl AppShell {
             composer_text,
             reply_to_last,
             launched_by_autostart,
+            relaunched: _,
         } = startup;
         if !reopened
             && shell
@@ -1031,7 +1034,11 @@ impl AppShell {
                 synced: state.last_sync.is_some(),
                 demo: state.mode.demo,
                 opening,
+                relaunched: self.splash.relaunched,
             });
+            if phase != Phase::Ready {
+                self.splash.mark_shown();
+            }
             // Poll only when the progress bar is not already driving repaints
             // (idle/stopped bar or reduced motion); otherwise the sweep animation
             // wakes the splash often enough for BrowserSignIn status updates.

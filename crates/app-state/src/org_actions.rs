@@ -1,4 +1,7 @@
-use app_base::orgs::{OPEN_CONVERSATION_FLAG, Org, Orgs, REFUSED_ORG_FLAG};
+use app_base::orgs::{
+    MAIN_WINDOW_PLACEMENT_KEY, OPEN_CONVERSATION_FLAG, Org, Orgs, REFUSED_ORG_FLAG,
+    WINDOW_PLACEMENT_FLAG,
+};
 use gpui_kit::Context;
 
 use crate::app_state::AppState;
@@ -40,7 +43,7 @@ impl AppState {
         open_conversation: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        if self.orgs.is_active(org) {
+        if self.orgs.is_active(org) || self.refuse_restart_in_call(cx) {
             return;
         }
         // A switch the user asks for reports its own failure.
@@ -54,7 +57,7 @@ impl AppState {
 
     /// The banner's way out of a guest org that cannot connect, e.g. a sign-in the user cannot finish.
     pub fn leave_guest_org(&mut self, cx: &mut Context<Self>) {
-        if self.orgs.active_guest().is_none() {
+        if self.orgs.active_guest().is_none() || self.refuse_restart_in_call(cx) {
             return;
         }
         self.org_restart_failure_shown = false;
@@ -92,6 +95,15 @@ impl AppState {
         true
     }
 
+    /// The restart would end the call without hanging up, so a switch the user asks for waits for it.
+    fn refuse_restart_in_call(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.in_call() {
+            return false;
+        }
+        self.raise_notice(app_base::ui_locale::tr("notice.switch_org_in_call"), None, cx);
+        true
+    }
+
     fn restart_on(&mut self, next: Orgs, added: Option<(&str, &str)>, cx: &mut Context<Self>) {
         if !self.save_orgs(&next) {
             if !self.mode.demo {
@@ -99,9 +111,12 @@ impl AppState {
             }
             return;
         }
+        let placement = self.store.meta(MAIN_WINDOW_PLACEMENT_KEY).ok().flatten();
         match std::env::current_exe().and_then(|exe| {
             std::process::Command::new(exe)
-                .args(app_base::start_flags::current_restart_arguments(added))
+                .args(app_base::start_flags::current_restart_arguments(
+                    &restart_flags(placement.as_deref(), added),
+                ))
                 .env(
                     app_base::updater::RELAUNCH_ENV,
                     std::process::id().to_string(),
@@ -140,5 +155,42 @@ impl AppState {
             ));
         }
         matches!(saved, Some(Ok(())))
+    }
+}
+
+/// The flags the restart adds: the window's placement, since the other org's cache has its own,
+/// and `added`.
+fn restart_flags<'a>(
+    placement: Option<&'a str>,
+    added: Option<(&'a str, &'a str)>,
+) -> Vec<(&'a str, &'a str)> {
+    placement
+        .map(|placement| (WINDOW_PLACEMENT_FLAG, placement))
+        .into_iter()
+        .chain(added)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_switch_carries_the_window_placement_and_the_chat_to_open() {
+        assert_eq!(
+            restart_flags(
+                Some("maximized 0 0 1300 850"),
+                Some((OPEN_CONVERSATION_FLAG, "19:x"))
+            ),
+            [
+                (WINDOW_PLACEMENT_FLAG, "maximized 0 0 1300 850"),
+                (OPEN_CONVERSATION_FLAG, "19:x"),
+            ]
+        );
+        assert_eq!(
+            restart_flags(None, Some((REFUSED_ORG_FLAG, "bbbb-02"))),
+            [(REFUSED_ORG_FLAG, "bbbb-02")]
+        );
+        assert!(restart_flags(None, None).is_empty());
     }
 }

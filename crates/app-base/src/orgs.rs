@@ -11,6 +11,11 @@ pub const ORGS_FILE: &str = "orgs.json";
 pub const OPEN_CONVERSATION_FLAG: &str = "--open-conversation";
 /// Start flag that names the guest org whose sign-in Microsoft refused, so the home org can say so.
 pub const REFUSED_ORG_FLAG: &str = "--refused-org";
+/// Start flag that carries the main window's placement to the org a switch restarts on, so the
+/// window stays where it was instead of taking the placement saved in that org's cache.
+pub const WINDOW_PLACEMENT_FLAG: &str = "--window-placement";
+/// Cache key of the main window's placement. Like every local setting it is kept per org.
+pub const MAIN_WINDOW_PLACEMENT_KEY: &str = "main_window_bounds";
 const HOME_DATABASE: &str = "cache.sqlite3";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

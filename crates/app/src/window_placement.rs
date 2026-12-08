@@ -12,7 +12,7 @@ use gpui_kit::*;
 use store::Store;
 use uuid::Uuid;
 
-const MAIN_WINDOW_KEY: &str = "main_window_bounds";
+const MAIN_WINDOW_KEY: &str = app_base::orgs::MAIN_WINDOW_PLACEMENT_KEY;
 /// A resize sends a bounds change per frame; the store is written once the window holds still.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// How much of the window's top strip must lie on its display for the position to be kept.
@@ -90,6 +90,14 @@ pub fn apply_main_window_placement(
     } else {
         WindowBounds::Windowed(bounds)
     });
+}
+
+/// Takes the placement an org switch carried over (`--window-placement`) as this cache's own, so
+/// the window opens where the previous org's window was. Text that does not decode is ignored.
+pub fn adopt(store: &Store, text: &str) {
+    if let Some(placement) = decode(text) {
+        save(store, placement);
+    }
 }
 
 /// Saves the window's placement [`SAVE_DELAY`] after its bounds last changed, and on quit. The
@@ -319,7 +327,7 @@ mod tests {
     use gpui_kit::{Bounds, Pixels, Size, point, px, size};
     use uuid::Uuid;
 
-    use super::{Placement, decode, encode, fit};
+    use super::{MAIN_WINDOW_KEY, Placement, adopt, decode, encode, fit};
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -376,6 +384,27 @@ mod tests {
         ] {
             assert_eq!(decode(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_carried_placement_replaces_the_saved_one_and_broken_text_does_not() {
+        let store = store::Store::open_in_memory().unwrap();
+        store
+            .set_meta(MAIN_WINDOW_KEY, "windowed 10 10 800 600")
+            .unwrap();
+        adopt(&store, "windowed 1 2 -3 4");
+        assert_eq!(
+            store.meta(MAIN_WINDOW_KEY).unwrap().as_deref(),
+            Some("windowed 10 10 800 600")
+        );
+        adopt(
+            &store,
+            "maximized 0 0 1300 850 00000000-0000-0000-0000-000000000007",
+        );
+        assert_eq!(
+            store.meta(MAIN_WINDOW_KEY).unwrap().as_deref(),
+            Some("maximized 0 0 1300 850 00000000-0000-0000-0000-000000000007")
+        );
     }
 
     #[test]

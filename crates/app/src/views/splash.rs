@@ -40,6 +40,8 @@ pub struct StartupFacts<'a> {
     pub synced: bool,
     pub demo: bool,
     pub opening: Option<String>,
+    /// The process replaces one whose window already showed this cache's content.
+    pub relaunched: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +70,11 @@ pub fn phase(facts: &StartupFacts) -> Phase {
         return phase;
     }
     let content_ready = facts.has_chats || facts.synced || facts.demo;
+    // After a restart (org switch, update) the cached chats show at once, like the window before
+    // it; a chat whose messages are not cached shows its own loading rows.
+    if facts.relaunched && content_ready {
+        return Phase::Ready;
+    }
     if facts.elapsed >= MIN_VISIBLE && content_ready && facts.opening.is_none() {
         return Phase::Ready;
     }
@@ -137,19 +144,26 @@ pub struct Splash {
     started: Instant,
     hidden_at: Option<Instant>,
     pub recheck_scheduled: bool,
+    pub relaunched: bool,
+    /// A loading phase reached the screen, so hiding fades it out and lets the content rise.
+    shown: bool,
 }
 
-impl Default for Splash {
-    fn default() -> Self {
+impl Splash {
+    pub fn new(relaunched: bool) -> Self {
         Splash {
             started: Instant::now(),
             hidden_at: None,
             recheck_scheduled: false,
+            relaunched,
+            shown: false,
         }
     }
-}
 
-impl Splash {
+    pub fn mark_shown(&mut self) {
+        self.shown = true;
+    }
+
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
     }
@@ -162,8 +176,10 @@ impl Splash {
         self.hidden_at.get_or_insert_with(Instant::now);
     }
 
+    /// `None` also when the splash never showed: the content was there from the first frame.
     pub fn content_rising(&self) -> Option<Duration> {
         self.hidden_at
+            .filter(|_| self.shown)
             .map(|hidden_at| hidden_at.elapsed())
             .filter(|since| *since < CONTENT_RISE)
     }
@@ -175,7 +191,7 @@ impl Splash {
         cx: &App,
     ) -> Option<AnyElement> {
         let fading = self.hidden_at.map(|hidden_at| hidden_at.elapsed());
-        if fading.is_some_and(|since| since >= FADE_OUT) {
+        if fading.is_some_and(|since| since >= FADE_OUT || !self.shown) {
             return None;
         }
         let still = cx.reduce_motion();
@@ -334,6 +350,7 @@ mod tests {
             synced: false,
             demo: false,
             opening: None,
+            relaunched: false,
         }
     }
 
@@ -357,6 +374,30 @@ mod tests {
             ..facts(450, &online)
         };
         assert_eq!(phase(&warm), Phase::Ready);
+    }
+
+    #[test]
+    fn a_restart_with_cached_chats_shows_them_from_the_first_frame() {
+        let connecting = ConnectionState::Connecting;
+        let restarted = StartupFacts {
+            has_chats: true,
+            opening: Some("Release planning".to_owned()),
+            relaunched: true,
+            ..facts(0, &connecting)
+        };
+        assert_eq!(phase(&restarted), Phase::Ready);
+        let empty_cache = StartupFacts {
+            relaunched: true,
+            ..facts(0, &connecting)
+        };
+        assert_ne!(phase(&empty_cache), Phase::Ready);
+        let signing_in = BrowserSignInState::AwaitingSignIn;
+        let sign_in = StartupFacts {
+            has_chats: true,
+            relaunched: true,
+            ..facts_with(0, &connecting, &signing_in)
+        };
+        assert_ne!(phase(&sign_in), Phase::Ready);
     }
 
     #[test]
