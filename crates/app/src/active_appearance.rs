@@ -18,6 +18,8 @@ pub struct ActiveAppearance {
     colors: Customization,
     /// Counts colour changes, so a delayed save only runs for the latest one.
     colors_saves: u64,
+    /// Where previewed colours still wait for their delayed save.
+    colors_unsaved: Option<Arc<Store>>,
 }
 
 impl Global for ActiveAppearance {}
@@ -47,7 +49,15 @@ pub fn install(store: &Store, cx: &mut App) {
         system,
         colors,
         colors_saves: 0,
+        colors_unsaved: None,
     });
+    // Quitting (closing the last window included) ends the process before a
+    // delayed colour save runs.
+    cx.on_app_quit(|cx| {
+        flush_colors(cx);
+        async {}
+    })
+    .detach();
 }
 
 pub fn current(cx: &App) -> AppearanceSettings {
@@ -70,6 +80,7 @@ pub fn set_colors(colors: Customization, store: &Store, cx: &mut App) {
     }
     let active = cx.global_mut::<ActiveAppearance>();
     active.colors_saves = active.colors_saves.wrapping_add(1);
+    active.colors_unsaved = None;
     appearance::save_colors(store, &active.colors);
 }
 
@@ -82,17 +93,27 @@ pub fn preview_colors(colors: Customization, store: &Arc<Store>, cx: &mut App) {
     let active = cx.global_mut::<ActiveAppearance>();
     active.colors_saves = active.colors_saves.wrapping_add(1);
     let pending = active.colors_saves;
-    let store = store.clone();
+    active.colors_unsaved = Some(store.clone());
     cx.spawn(async move |cx| {
         cx.background_executor().timer(COLORS_SAVE_DELAY).await;
         cx.update(|cx| {
-            let active = cx.global::<ActiveAppearance>();
-            if active.colors_saves == pending {
-                appearance::save_colors(&store, &active.colors);
+            if cx.global::<ActiveAppearance>().colors_saves == pending {
+                flush_colors(cx);
             }
         });
     })
     .detach();
+}
+
+/// Writes previewed colours whose delayed save has not run yet.
+pub fn flush_colors(cx: &mut App) {
+    if !cx.has_global::<ActiveAppearance>() {
+        return;
+    }
+    let active = cx.global_mut::<ActiveAppearance>();
+    if let Some(store) = active.colors_unsaved.take() {
+        appearance::save_colors(&store, &active.colors);
+    }
 }
 
 /// `false` when nothing changed, so repeated identical events cost nothing.
@@ -227,14 +248,14 @@ pub fn set_zoom(zoom: f32, store: &Store, cx: &mut App) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::{Arc, Mutex, MutexGuard};
 
     use gpui_kit::{TestAppContext, WindowAppearance};
     use store::Store;
 
     use super::{
-        current, install, set_app_icon, set_color_scheme, set_colors, set_corner_radius,
-        set_icon_size, set_theme, set_zoom, system_appearance_changed,
+        current, flush_colors, install, preview_colors, set_app_icon, set_color_scheme, set_colors,
+        set_corner_radius, set_icon_size, set_theme, set_zoom, system_appearance_changed,
     };
     use crate::appearance::{self, AppIcon, AppearanceSettings, ThemeChoice};
     use crate::theme::{self, Shade};
@@ -340,6 +361,29 @@ mod tests {
             assert_eq!(theme::accent(), theme::color(0x123456));
             set_colors(theme::Customization::default(), &store, cx);
             assert_eq!(theme::accent(), theme::color(base.dark.accent));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn previewed_colors_are_saved_by_a_flush_before_the_delay(cx: &mut TestAppContext) {
+        let _theme_state = theme_state();
+        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install(&store, cx);
+            let mut colors = theme::Customization::default();
+            colors
+                .dark
+                .colors
+                .insert(theme::ColorField::Accent, 0x123456);
+            preview_colors(colors.clone(), &store, cx);
+            assert_eq!(
+                appearance::load_colors(&store),
+                theme::Customization::default()
+            );
+            flush_colors(cx);
+            assert_eq!(appearance::load_colors(&store), colors);
+            set_colors(theme::Customization::default(), &store, cx);
         });
     }
 
