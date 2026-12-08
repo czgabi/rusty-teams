@@ -9,13 +9,13 @@ pub const DIAGNOSTICS_FILE: &str = "diagnostics.log";
 pub const DIAGNOSTICS_SETTING_KEY: &str = "diagnostics_enabled";
 pub const ENV_DEBUG_LOG: &str = "RUSTY_TEAMS_DEBUG_LOG";
 pub const DEBUG_LOG_FLAG: &str = "--debug-log";
-/// Milliseconds from which `record_if_slow` logs a span; 30 when unset.
-pub const ENV_SLOW_MS: &str = "RUSTY_TEAMS_SLOW_MS";
+/// Milliseconds from which `record_if_slow` logs a span; 30 when unset, at least 1.
+pub use teams_core::ENV_SLOW_MS;
+use teams_core::slow_threshold;
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const RING_SLOTS: u32 = 2;
 const MERGE_CAP_BYTES: u64 = 1024 * 1024;
-const SLOW_UI_HANDLER: Duration = Duration::from_millis(30);
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -77,17 +77,6 @@ pub fn path() -> Option<PathBuf> {
     PATH.get().cloned()
 }
 
-fn slow_threshold() -> Duration {
-    static THRESHOLD: OnceLock<Duration> = OnceLock::new();
-    *THRESHOLD.get_or_init(|| {
-        std::env::var(ENV_SLOW_MS)
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(SLOW_UI_HANDLER)
-    })
-}
-
 pub fn record_if_slow(label: &str, elapsed: Duration) {
     record_if_slow_with(elapsed, || label.to_owned());
 }
@@ -139,6 +128,9 @@ static KEYS: Mutex<KeySamples> = Mutex::new(KeySamples {
 const KEY_SAMPLES: usize = 50;
 /// A key whose paint comes later than this was typed into a window without the probe.
 const KEY_STALE: Duration = Duration::from_secs(1);
+/// A switch whose rows are not built by then (a fetch that failed, a view without rows)
+/// is dropped, so a later rebuild is not reported as a very slow switch.
+const SWITCH_STALE: Duration = Duration::from_secs(15);
 
 struct Switch {
     started: Instant,
@@ -176,9 +168,10 @@ pub fn milestone(what: std::fmt::Arguments<'_>) {
     record(format!("perf: {what} +{:.0} ms", since_start_ms()));
 }
 
-/// `milestone` for the first time `flag` is passed.
+/// `milestone` for the first time `flag` is passed. The flag is set even while
+/// diagnostics are off, so turning them on later does not log a late "first".
 pub fn milestone_once(flag: &AtomicBool, what: std::fmt::Arguments<'_>) {
-    if !is_enabled() || flag.load(Ordering::Relaxed) || flag.swap(true, Ordering::Relaxed) {
+    if flag.load(Ordering::Relaxed) || flag.swap(true, Ordering::Relaxed) {
         return;
     }
     milestone(what);
@@ -211,8 +204,14 @@ pub fn switch_built(rows: usize, placeholders: bool) {
     if !is_enabled() {
         return;
     }
-    let mut switch = SWITCH.lock().unwrap_or_else(|poison| poison.into_inner());
-    let Some(switch) = switch.as_mut().filter(|switch| switch.built.is_none()) else {
+    let mut pending = SWITCH.lock().unwrap_or_else(|poison| poison.into_inner());
+    if pending
+        .as_ref()
+        .is_some_and(|switch| switch.started.elapsed() > SWITCH_STALE)
+    {
+        pending.take();
+    }
+    let Some(switch) = pending.as_mut().filter(|switch| switch.built.is_none()) else {
         return;
     };
     if placeholders {
@@ -223,7 +222,9 @@ pub fn switch_built(rows: usize, placeholders: bool) {
     SWITCH_BUILT.store(true, Ordering::Relaxed);
 }
 
-/// The composer text changed; the next main window paint closes the sample.
+/// The main window's composer text changed; the next main window paint closes the
+/// sample. Other windows' composers must not call this: their keys would be paired
+/// with an unrelated main window paint.
 pub fn key_input() {
     if !is_enabled() || KEY_PENDING.load(Ordering::Relaxed) {
         return;
@@ -236,11 +237,11 @@ pub fn key_input() {
 
 /// Called at the end of each main window paint.
 pub fn frame_painted() {
-    if !is_enabled() {
-        return;
-    }
     if !FIRST_PAINT.load(Ordering::Relaxed) {
         milestone_once(&FIRST_PAINT, format_args!("first frame painted"));
+    }
+    if !is_enabled() {
+        return;
     }
     if SWITCH_BUILT.load(Ordering::Relaxed) && SWITCH_BUILT.swap(false, Ordering::Relaxed) {
         let taken = SWITCH
@@ -662,6 +663,13 @@ mod tests {
         assert!(!current.contains(&"a".repeat(32)));
         let previous = fs::read_to_string(ring_path(&path, 1)).unwrap();
         assert!(previous.starts_with('a'));
+    }
+
+    #[test]
+    fn a_milestone_passed_while_off_is_not_logged_later() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        milestone_once(&FLAG, format_args!("test milestone"));
+        assert!(FLAG.load(Ordering::Relaxed));
     }
 
     #[test]

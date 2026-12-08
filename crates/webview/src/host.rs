@@ -192,11 +192,15 @@ fn create_windows(title: &str) -> windows::core::Result<HashMap<App, HWND>> {
 
 /// `perf: ` lines to `HostConfig::log` are timing milestones; the app adds the time.
 static FIRST_PAGE_LOADED: AtomicBool = AtomicBool::new(false);
+/// `load` runs again after a host restart; only the first ready is a startup milestone.
+static FIRST_READY: AtomicBool = AtomicBool::new(false);
 
 fn load(shared: &Rc<Shared>) {
     match create_views(shared, |app| app.start_url(false)) {
         Ok(()) => {
-            (shared.config.log)("perf: webview2 ready");
+            if !FIRST_READY.swap(true, Ordering::Relaxed) {
+                (shared.config.log)("perf: webview2 ready");
+            }
             shared.state.send_modify(|state| {
                 state.ready = true;
                 state.failure = None;

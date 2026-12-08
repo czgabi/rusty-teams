@@ -413,7 +413,11 @@ impl Composer {
     ) {
         cx.notify();
         if matches!(event, InputEvent::Change) {
-            app_base::diagnostics::key_input();
+            if app_base::diagnostics::is_enabled()
+                && crate::main_window::current(cx) == Some(window.window_handle())
+            {
+                app_base::diagnostics::key_input();
+            }
             let _span = app_base::diagnostics::slow_span("composer change");
             self.on_change(window, cx);
             self.update_emoji(cx);
