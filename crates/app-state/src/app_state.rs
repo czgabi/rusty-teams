@@ -309,7 +309,14 @@ impl AppState {
     }
 
     pub fn new(store: Arc<Store>, mode: Mode) -> Self {
+        let started = std::time::Instant::now();
         let sidebar = store.sidebar().unwrap_or_default();
+        app_base::diagnostics::milestone(format_args!(
+            "store sidebar load {} ms chats={} teams={}",
+            started.elapsed().as_millis(),
+            sidebar.chats.len(),
+            sidebar.teams.len()
+        ));
         let speed_dial = crate::call::speed_dial::load(&store);
         let notifications_paused_until = crate::notify::pause::load(&store);
         let chat_settings = teams_core::stored_chat_settings(&store);
@@ -700,10 +707,14 @@ impl AppState {
     }
 
     pub fn reload_directory(&mut self) {
+        let started = std::time::Instant::now();
         self.reload_directory_without_unread();
         let unread = crate::sidebar_load::unread_of(self.engine.as_deref(), &self.sidebar.chats);
         self.directory.unread_counts = unread.counts;
         self.directory.unread_importance = unread.importance;
+        app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
+            format!("reload_directory chats={}", self.sidebar.chats.len())
+        });
     }
 
     /// Photos for people known only by email address, such as a calendar event's organizer and
@@ -1074,6 +1085,7 @@ impl AppState {
     }
 
     pub fn mark_chat_read(&mut self, conversation_id: &str, cx: &mut Context<Self>) {
+        let _span = app_base::diagnostics::slow_span("mark_chat_read");
         if self.keeps_unread(conversation_id) {
             self.keep_unread = None;
         }
@@ -1215,6 +1227,19 @@ impl AppState {
         self.selection = Some(selection);
         self.keep_unread = None;
         self.forward_selection = None;
+        if app_base::diagnostics::is_enabled() {
+            let unread = self
+                .sidebar
+                .chats
+                .iter()
+                .any(|chat| chat.id == conversation_id && chat.unread)
+                || self
+                    .directory
+                    .unread_counts
+                    .get(&conversation_id)
+                    .is_some_and(|count| *count > 0);
+            app_base::diagnostics::switch_started(unread);
+        }
         cx.emit(AppEvent::Selection);
         cx.notify();
         self.refresh_live_meeting(&conversation_id, cx);
@@ -1309,6 +1334,7 @@ impl AppState {
     }
 
     pub fn reload_sidebar(&mut self, cx: &mut Context<Self>) {
+        let _span = app_base::diagnostics::slow_span("reload_sidebar");
         self.sidebar_load.local_change();
         if let Ok(sidebar) = self.store.sidebar() {
             self.sidebar = sidebar;
@@ -1328,6 +1354,7 @@ impl AppState {
         loaded: crate::sidebar_load::LoadedSidebar,
         cx: &mut Context<Self>,
     ) {
+        let _span = app_base::diagnostics::slow_span("adopt_loaded_sidebar");
         self.sidebar = loaded.sidebar;
         self.apply_bot_titles();
         self.calls_list.invalidate();
@@ -1408,7 +1435,12 @@ impl AppState {
                 self.refresh_own_status(cx);
                 cx.emit(AppEvent::Status);
             }
-            BackendEvent::Core(CoreEvent::SidebarChanged) => self.reload_sidebar_after_sync(cx),
+            BackendEvent::Core(CoreEvent::SidebarChanged) => {
+                static FIRST: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                app_base::diagnostics::milestone_once(&FIRST, format_args!("first sidebar change"));
+                self.reload_sidebar_after_sync(cx)
+            }
             BackendEvent::Core(CoreEvent::ActivityChanged) => cx.emit(AppEvent::Activity),
             BackendEvent::Core(
                 CoreEvent::MessagesChanged { conversation_id }
@@ -1505,6 +1537,10 @@ impl AppState {
                 if !first {
                     return;
                 }
+                app_base::diagnostics::milestone(format_args!(
+                    "first sync done chats={}",
+                    self.sidebar.chats.len()
+                ));
                 self.refresh_saved(cx);
                 cx.emit(AppEvent::Status);
             }

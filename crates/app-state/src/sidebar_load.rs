@@ -42,8 +42,18 @@ pub fn unread_of(engine: Option<&Engine>, chats: &[ChatRecord]) -> Unread {
 }
 
 fn load(store: &Store, engine: Option<&Engine>) -> Option<LoadedSidebar> {
+    let started = std::time::Instant::now();
     let sidebar = store.sidebar().ok()?;
+    let read = started.elapsed();
     let unread = unread_of(engine, &sidebar.chats);
+    app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
+        format!(
+            "sidebar load (background) chats={} sidebar {} ms unread {} ms",
+            sidebar.chats.len(),
+            read.as_millis(),
+            (started.elapsed() - read).as_millis()
+        )
+    });
     Some(LoadedSidebar { sidebar, unread })
 }
 

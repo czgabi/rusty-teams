@@ -131,6 +131,7 @@ impl ConversationView {
         glyph: &str,
         cx: &mut Context<Self>,
     ) {
+        let _span = app_base::diagnostics::slow_span("reaction click");
         self.change_reaction(message_id, glyph, false, None, cx);
     }
     pub(super) fn change_reaction(
@@ -232,6 +233,7 @@ impl ConversationView {
                 Err(_) => Err("cancelled".to_owned()),
             };
             this.update(cx, |this, cx| {
+                let _span = app_base::diagnostics::slow_span("reaction finish");
                 this.finish_reaction(
                     &conversation_id,
                     &message_id,

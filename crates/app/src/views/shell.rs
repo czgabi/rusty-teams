@@ -1066,6 +1066,9 @@ impl AppShell {
                 .detach();
             }
             if phase == Phase::Ready {
+                static READY: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                app_base::diagnostics::milestone_once(&READY, format_args!("splash ready"));
                 self.splash.hide();
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(splash::CONTENT_RISE).await;

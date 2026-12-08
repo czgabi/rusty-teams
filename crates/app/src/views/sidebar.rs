@@ -1228,6 +1228,7 @@ impl SidebarView {
                 now,
                 offset,
             };
+            let started = std::time::Instant::now();
             let sections = if self.chat_filter.is_active() {
                 let mentioned = self.mentioned_chats(cx);
                 let selected_id = self.selected_chat_id(cx);
@@ -1240,6 +1241,21 @@ impl SidebarView {
             } else {
                 build_sections(&input)
             };
+            app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
+                format!(
+                    "sidebar build_sections chats={} filtered={}",
+                    state.sidebar.chats.len(),
+                    self.chat_filter.is_active()
+                )
+            });
+            if !state.sidebar.chats.is_empty() {
+                static SHOWN: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                app_base::diagnostics::milestone_once(
+                    &SHOWN,
+                    format_args!("chat list shown chats={}", state.sidebar.chats.len()),
+                );
+            }
             let menu = MenuContext::new(&self.state, cx);
             let section_menus =
                 section_menu_targets(&sections, &state.directory, state.mode.read_only);

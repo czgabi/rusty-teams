@@ -917,7 +917,10 @@ impl ConversationView {
                     self.leave_draft(window, cx);
                 }
                 match selection {
-                    Some(selection) => self.open(selection, window, cx),
+                    Some(selection) => {
+                        let _span = app_base::diagnostics::slow_span("conversation open");
+                        self.open(selection, window, cx)
+                    }
                     None => {
                         self.current = None;
                         self.rebuild(true, cx);
@@ -1638,6 +1641,7 @@ const HEADER_DIVIDER_HEIGHT: f32 = 20.;
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _span = app_base::diagnostics::slow_span("conversation render");
         let background = theme::surface();
         let mut root = v_flex()
             .when(!self.pinned, |root| {

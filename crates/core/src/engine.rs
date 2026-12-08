@@ -29,6 +29,20 @@ pub(crate) const META_USER_ID: &str = "me_user_id";
 const META_TENANT_ID: &str = "me_tenant_id";
 const META_DISPLAY_NAME: &str = "me_display_name";
 const META_EMAIL: &str = "me_email";
+/// Same variable and default as the app's `diagnostics::record_if_slow`.
+const ENV_SLOW_MS: &str = "RUSTY_TEAMS_SLOW_MS";
+const SLOW_DEFAULT: std::time::Duration = std::time::Duration::from_millis(30);
+
+fn slow_threshold() -> std::time::Duration {
+    static THRESHOLD: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *THRESHOLD.get_or_init(|| {
+        std::env::var(ENV_SLOW_MS)
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map(std::time::Duration::from_millis)
+            .unwrap_or(SLOW_DEFAULT)
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct SyncConfig {
@@ -569,6 +583,7 @@ impl<R: Remote> SyncEngine<R> {
         conversation_id: &str,
         mut records: Vec<MessageRecord>,
     ) -> Result<Delta> {
+        let started = std::time::Instant::now();
         let ids: Vec<String> = records
             .iter()
             .map(|record| record.message_id.clone())
@@ -581,8 +596,11 @@ impl<R: Remote> SyncEngine<R> {
                 record.links_json.clone_from(&cached.links_json);
             }
         }
+        let upsert_started = std::time::Instant::now();
         self.store.upsert_messages(&records)?;
+        let upsert = upsert_started.elapsed();
         self.update_chat_preview(&records)?;
+        let received = records.len();
         let mut delta = Delta::default();
         for record in sorted(records) {
             match existing.get(&record.message_id) {
@@ -590,6 +608,15 @@ impl<R: Remote> SyncEngine<R> {
                 Some(cached) if *cached != record => delta.updated.push(record),
                 Some(_) => {}
             }
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= slow_threshold() {
+            log::info!(
+                "slow engine ingest: rows={received} changed={} upsert {} ms took {} ms",
+                delta.added.len() + delta.updated.len(),
+                upsert.as_millis(),
+                elapsed.as_millis()
+            );
         }
         Ok(delta)
     }

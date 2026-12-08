@@ -613,13 +613,28 @@ impl ConversationView {
         match self.rebuild_plan(reset, cx) {
             Some(plan) => {
                 let loaded = load_records(&self.app.read(cx).store, &plan);
+                let load = started.elapsed();
                 let context = self.complete_context(&loaded.records, cx);
+                let context_done = started.elapsed();
                 let built = build_rows(&plan, &loaded, &context);
+                let build_done = started.elapsed();
+                let count = loaded.records.len();
                 self.finish_rebuild(plan, loaded, context, built, reset, cx);
+                app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
+                    format!(
+                        "conversation rebuild reset={reset} n={count} load {} ms context {} ms build {} ms apply {} ms",
+                        load.as_millis(),
+                        (context_done - load).as_millis(),
+                        (build_done - context_done).as_millis(),
+                        (started.elapsed() - build_done).as_millis()
+                    )
+                });
             }
-            None => self.rebuild_without_conversation(cx),
+            None => {
+                self.rebuild_without_conversation(cx);
+                app_base::diagnostics::record_if_slow("conversation rebuild", started.elapsed());
+            }
         }
-        app_base::diagnostics::record_if_slow("conversation rebuild", started.elapsed());
     }
     pub(super) fn rebuild_in_background(&mut self, cx: &mut Context<Self>) {
         let Some(plan) = self.rebuild_plan(false, cx) else {
@@ -632,7 +647,14 @@ impl ConversationView {
         cx.spawn(async move |this, cx| {
             let (plan, loaded) = cx
                 .background_spawn(async move {
+                    let started = std::time::Instant::now();
                     let loaded = load_records(&store, &plan);
+                    app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
+                        format!(
+                            "conversation rebuild load (background) n={}",
+                            loaded.records.len()
+                        )
+                    });
                     (plan, loaded)
                 })
                 .await;
@@ -653,11 +675,11 @@ impl ConversationView {
             this.update(cx, |view, cx| {
                 if view.rebuild_still_current(generation, &plan) {
                     let started = std::time::Instant::now();
+                    let count = loaded.records.len();
                     view.finish_rebuild(plan, loaded, context, built, false, cx);
-                    app_base::diagnostics::record_if_slow(
-                        "conversation rebuild apply",
-                        started.elapsed(),
-                    );
+                    app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
+                        format!("conversation rebuild apply reset=false n={count}")
+                    });
                 }
             })
             .ok();
@@ -747,6 +769,9 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) {
         let records = loaded.records;
+        if !self.pinned {
+            app_base::diagnostics::switch_built(records.len(), built.placeholders);
+        }
         let current = self.current.as_mut().expect("checked by the plan");
         let first_unread = current.first_unread.clone();
         let posts_new_after = current.posts_new_after;

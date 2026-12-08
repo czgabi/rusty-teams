@@ -1,18 +1,21 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const DIAGNOSTICS_FILE: &str = "diagnostics.log";
 pub const DIAGNOSTICS_SETTING_KEY: &str = "diagnostics_enabled";
 pub const ENV_DEBUG_LOG: &str = "RUSTY_TEAMS_DEBUG_LOG";
 pub const DEBUG_LOG_FLAG: &str = "--debug-log";
+/// Milliseconds from which `record_if_slow` logs a span; 30 when unset.
+pub const ENV_SLOW_MS: &str = "RUSTY_TEAMS_SLOW_MS";
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const RING_SLOTS: u32 = 2;
 const MERGE_CAP_BYTES: u64 = 1024 * 1024;
-const SLOW_UI_HANDLER: std::time::Duration = std::time::Duration::from_millis(30);
+const SLOW_UI_HANDLER: Duration = Duration::from_millis(30);
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -74,12 +77,215 @@ pub fn path() -> Option<PathBuf> {
     PATH.get().cloned()
 }
 
-pub fn record_if_slow(label: &str, elapsed: std::time::Duration) {
-    if elapsed >= SLOW_UI_HANDLER {
+fn slow_threshold() -> Duration {
+    static THRESHOLD: OnceLock<Duration> = OnceLock::new();
+    *THRESHOLD.get_or_init(|| {
+        std::env::var(ENV_SLOW_MS)
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(SLOW_UI_HANDLER)
+    })
+}
+
+pub fn record_if_slow(label: &str, elapsed: Duration) {
+    record_if_slow_with(elapsed, || label.to_owned());
+}
+
+/// Like `record_if_slow`, but the label (with its counts) is only formatted when it is logged.
+pub fn record_if_slow_with(elapsed: Duration, label: impl FnOnce() -> String) {
+    if elapsed >= slow_threshold() {
         record(format!(
-            "slow ui handler: {label} took {} ms",
+            "slow ui handler: {} took {} ms",
+            label(),
             elapsed.as_millis()
         ));
+    }
+}
+
+/// Logs the time until it is dropped, like `record_if_slow`. Covers early returns.
+pub struct SlowSpan {
+    label: &'static str,
+    started: Instant,
+}
+
+pub fn slow_span(label: &'static str) -> SlowSpan {
+    SlowSpan {
+        label,
+        started: Instant::now(),
+    }
+}
+
+impl Drop for SlowSpan {
+    fn drop(&mut self) {
+        record_if_slow(self.label, self.started.elapsed());
+    }
+}
+
+// Performance milestones. Lines start with `perf:`, carry only counts and durations, and are
+// written only while diagnostics are on. With them off each hook is one atomic load.
+
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+static FIRST_PAINT: AtomicBool = AtomicBool::new(false);
+static SWITCH: Mutex<Option<Switch>> = Mutex::new(None);
+static SWITCH_BUILT: AtomicBool = AtomicBool::new(false);
+static KEY_PENDING: AtomicBool = AtomicBool::new(false);
+static KEYS: Mutex<KeySamples> = Mutex::new(KeySamples {
+    pressed_at: None,
+    micros: [0; KEY_SAMPLES],
+    count: 0,
+});
+
+const KEY_SAMPLES: usize = 50;
+/// A key whose paint comes later than this was typed into a window without the probe.
+const KEY_STALE: Duration = Duration::from_secs(1);
+
+struct Switch {
+    started: Instant,
+    unread: bool,
+    cold: bool,
+    built: Option<(Instant, usize)>,
+}
+
+struct KeySamples {
+    pressed_at: Option<Instant>,
+    micros: [u32; KEY_SAMPLES],
+    count: usize,
+}
+
+/// The clock all `perf:` lines count from. Call first thing in `main`.
+pub fn mark_process_start() {
+    let _ = PROCESS_START.set(Instant::now());
+}
+
+fn since_start_ms() -> f64 {
+    PROCESS_START
+        .get()
+        .map_or(0., |start| start.elapsed().as_secs_f64() * 1000.)
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.
+}
+
+/// `perf: <what> +<ms since process start> ms`.
+pub fn milestone(what: std::fmt::Arguments<'_>) {
+    if !is_enabled() {
+        return;
+    }
+    record(format!("perf: {what} +{:.0} ms", since_start_ms()));
+}
+
+/// `milestone` for the first time `flag` is passed.
+pub fn milestone_once(flag: &AtomicBool, what: std::fmt::Arguments<'_>) {
+    if !is_enabled() || flag.load(Ordering::Relaxed) || flag.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    milestone(what);
+}
+
+/// Lines from crates without this module (the WebView2 host): `perf: ` lines get the time.
+pub fn record_host_line(line: &str) {
+    match line.strip_prefix("perf: ") {
+        Some(what) => milestone(format_args!("{what}")),
+        None => record(line),
+    }
+}
+
+/// A chat or channel was picked; the switch ends with the first paint of its rows.
+pub fn switch_started(unread: bool) {
+    if !is_enabled() {
+        return;
+    }
+    SWITCH_BUILT.store(false, Ordering::Relaxed);
+    *SWITCH.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(Switch {
+        started: Instant::now(),
+        unread,
+        cold: false,
+        built: None,
+    });
+}
+
+/// The open conversation's rows were built. Placeholder rows mean no cache: a cold switch.
+pub fn switch_built(rows: usize, placeholders: bool) {
+    if !is_enabled() {
+        return;
+    }
+    let mut switch = SWITCH.lock().unwrap_or_else(|poison| poison.into_inner());
+    let Some(switch) = switch.as_mut().filter(|switch| switch.built.is_none()) else {
+        return;
+    };
+    if placeholders {
+        switch.cold = true;
+        return;
+    }
+    switch.built = Some((Instant::now(), rows));
+    SWITCH_BUILT.store(true, Ordering::Relaxed);
+}
+
+/// The composer text changed; the next main window paint closes the sample.
+pub fn key_input() {
+    if !is_enabled() || KEY_PENDING.load(Ordering::Relaxed) {
+        return;
+    }
+    KEYS.lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .pressed_at = Some(Instant::now());
+    KEY_PENDING.store(true, Ordering::Relaxed);
+}
+
+/// Called at the end of each main window paint.
+pub fn frame_painted() {
+    if !is_enabled() {
+        return;
+    }
+    if !FIRST_PAINT.load(Ordering::Relaxed) {
+        milestone_once(&FIRST_PAINT, format_args!("first frame painted"));
+    }
+    if SWITCH_BUILT.load(Ordering::Relaxed) && SWITCH_BUILT.swap(false, Ordering::Relaxed) {
+        let taken = SWITCH
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take();
+        if let Some(Switch {
+            started,
+            unread,
+            cold,
+            built: Some((built_at, rows)),
+        }) = taken
+        {
+            record(format!(
+                "perf: chat switch {} unread={unread} rows={rows} built {:.1} ms painted {:.1} ms",
+                if cold { "cold" } else { "warm" },
+                ms(built_at - started),
+                ms(started.elapsed()),
+            ));
+        }
+    }
+    if KEY_PENDING.load(Ordering::Relaxed) && KEY_PENDING.swap(false, Ordering::Relaxed) {
+        let mut keys = KEYS.lock().unwrap_or_else(|poison| poison.into_inner());
+        let elapsed = keys
+            .pressed_at
+            .take()
+            .map(|pressed_at| pressed_at.elapsed());
+        if let Some(elapsed) = elapsed.filter(|elapsed| *elapsed < KEY_STALE) {
+            let index = keys.count;
+            keys.micros[index] = elapsed.as_micros() as u32;
+            keys.count += 1;
+            if keys.count == KEY_SAMPLES {
+                keys.count = 0;
+                let mut sorted = keys.micros;
+                drop(keys);
+                sorted.sort_unstable();
+                let at = |percent: usize| sorted[(KEY_SAMPLES - 1) * percent / 100] as f64 / 1000.;
+                record(format!(
+                    "perf: keystroke to paint keys={KEY_SAMPLES} p50 {:.1} ms p95 {:.1} ms max {:.1} ms",
+                    at(50),
+                    at(95),
+                    at(100),
+                ));
+            }
+        }
     }
 }
 

@@ -166,7 +166,7 @@ fn transport(
         let transport = webview::start(webview::HostConfig {
             user_data_folder,
             window_title: sign_in_title,
-            log: |line| app_base::diagnostics::record(line),
+            log: |line| app_base::diagnostics::record_host_line(line),
         });
         task_dialog::install_host(transport.clone());
         return transport;
@@ -214,6 +214,7 @@ fn open_store(path: &std::path::Path) -> Store {
 }
 
 fn main() {
+    diagnostics::mark_process_start();
     let arguments = match parse_arguments(std::env::args().skip(1)) {
         Ok(arguments) => arguments,
         Err(error) => {
@@ -309,6 +310,7 @@ fn main() {
             .unwrap_or_else(|| data_path(&orgs.database_file()));
         open_store(&path)
     };
+    diagnostics::milestone(format_args!("store opened"));
     let store = Arc::new(store);
     let stored_diag = store
         .meta(diagnostics::DIAGNOSTICS_SETTING_KEY)
@@ -380,6 +382,7 @@ fn main() {
     let startup_zoom = appearance::load(&store).zoom;
     let platform = zoom::wrap(gpui_kit::platform::current_platform(false), startup_zoom);
     let mut application = Application::with_platform(platform);
+    diagnostics::milestone(format_args!("platform created"));
     if let Ok(http_client) = reqwest_client::ReqwestClient::user_agent(HTTP_USER_AGENT) {
         application = application.with_http_client(Arc::new(http_client));
     }
@@ -415,6 +418,7 @@ fn main() {
             })
             .detach();
             theme::load_fonts(cx);
+            diagnostics::milestone(format_args!("fonts loaded"));
             active_appearance::install(&store, cx);
             #[cfg(target_os = "linux")]
             if !mode.demo {
@@ -422,6 +426,7 @@ fn main() {
             }
             active_locale::install(&store, cx);
             theme::apply(cx);
+            diagnostics::milestone(format_args!("theme applied"));
             #[cfg(target_os = "macos")]
             app_menu::bind_keys(cx);
             bind_keys(cx);
@@ -432,6 +437,7 @@ fn main() {
                 state.refused_org = arguments.refused_org.clone();
                 state
             });
+            diagnostics::milestone(format_args!("app state created"));
             if let Some(key) = sign_out_notice {
                 state.update(cx, |state, cx| {
                     state.raise_notice(app_base::ui_locale::tr(key), None, cx)
@@ -496,7 +502,12 @@ fn main() {
                         })
                     });
                     match opened {
-                        Ok((handle, _)) => Some(handle.into()),
+                        Ok((handle, _)) => {
+                            static CREATED: std::sync::atomic::AtomicBool =
+                                std::sync::atomic::AtomicBool::new(false);
+                            diagnostics::milestone_once(&CREATED, format_args!("window created"));
+                            Some(handle.into())
+                        }
                         Err(error) => {
                             log::error!("failed to open the main window: {error}");
                             None
