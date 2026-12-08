@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use app_base::ui_locale::tr;
@@ -9,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::avatar::person_avatar;
+use super::toolbar_placement::TimelineBounds;
 use crate::data::Directory;
 use crate::reaction_model::reaction_time_label;
 use crate::read_by::{ReadBy, ReadByPerson};
@@ -17,8 +19,37 @@ use crate::theme::{self, ElevatedSurface as _};
 const WIDTH: f32 = 280.;
 const LIST_MAX_HEIGHT: f32 = 220.;
 const GAP: f32 = 4.;
+const WINDOW_MARGIN: f32 = 8.;
 const ENTRY_HEIGHT: f32 = 44.;
 const AVATAR_SIZE: f32 = 28.;
+
+/// The open "Read by" popover of one own message.
+pub struct OpenReadBy {
+    pub key: String,
+    /// Built when it opens and on a rebuild of the rows, for this message only.
+    pub lists: Rc<ReadBy>,
+    /// Where the bubble was when the popover first showed. It closes once the bubble moves.
+    pub placed: Rc<Cell<Option<Point<Pixels>>>>,
+    /// The list's top row at opening. A jump moves it even when the bubble is no longer laid out.
+    pub top_item: usize,
+}
+
+#[derive(Clone)]
+pub struct ReadByPopover {
+    pub lists: Rc<ReadBy>,
+    pub placed: Rc<Cell<Option<Point<Pixels>>>>,
+    pub close: Rc<dyn Fn(&mut App)>,
+}
+
+impl OpenReadBy {
+    pub fn popover(&self, close: Rc<dyn Fn(&mut App)>) -> ReadByPopover {
+        ReadByPopover {
+            lists: self.lists.clone(),
+            placed: self.placed.clone(),
+            close,
+        }
+    }
+}
 
 fn heading(label: String, count: usize) -> Div {
     div()
@@ -74,15 +105,19 @@ fn section(id: &'static str, label: String, people: &[ReadByPerson], directory: 
     )
 }
 
-/// Hangs below the bubble's bottom-right corner. Reads the row's lists each frame, so a receipt
-/// change while it is open shows at once.
+/// Below the bubble's right edge, above it when only that side fits the timeline, kept inside the window.
 pub fn read_by_popover(
-    lists: &ReadBy,
+    popover: ReadByPopover,
     directory: &Directory,
-    close: Rc<dyn Fn(&mut App)>,
+    timeline: TimelineBounds,
 ) -> AnyElement {
+    let lists = &popover.lists;
+    let close = popover.close.clone();
     let panel = v_flex()
         .id("read-by-popover")
+        .absolute()
+        .top_0()
+        .left_0()
         .w(px(WIDTH))
         .p(px(6.))
         .gap(px(4.))
@@ -112,20 +147,134 @@ pub fn read_by_popover(
                 directory,
             ))
         });
-    div()
-        .absolute()
-        .right_0()
-        .bottom_0()
-        .size_0()
-        .child(
-            deferred(
-                anchored()
-                    .anchor(Anchor::TopRight)
-                    .offset(point(px(0.), px(GAP)))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(panel),
-            )
-            .with_priority(2),
-        )
-        .into_any_element()
+    PlacedPopover {
+        panel: Some(panel.into_any_element()),
+        timeline,
+        placed: popover.placed,
+        close: popover.close,
+    }
+    .into_any_element()
+}
+
+/// Top-left of a panel of `size` next to `bubble`: below when it fits the timeline, else above when that fits, else
+/// on the roomier side; then kept inside the window.
+fn place(
+    bubble: Bounds<Pixels>,
+    size: Size<Pixels>,
+    timeline: Option<Bounds<Pixels>>,
+    window: Size<Pixels>,
+) -> Point<Pixels> {
+    let area = timeline.unwrap_or(Bounds {
+        origin: Point::default(),
+        size: window,
+    });
+    let below = bubble.bottom() + px(GAP);
+    let above = bubble.top() - px(GAP) - size.height;
+    let room_below = area.bottom() - below;
+    let room_above = bubble.top() - px(GAP) - area.top();
+    let top = if room_below >= size.height || (room_above < size.height && room_below >= room_above)
+    {
+        below
+    } else {
+        above
+    };
+    let margin = px(WINDOW_MARGIN);
+    let top = top.min(window.height - margin - size.height).max(margin);
+    let left = (bubble.right() - size.width)
+        .min(window.width - margin - size.width)
+        .max(margin);
+    point(left, top)
+}
+
+/// Fills the bubble's wrapper and draws the panel deferred at [`place`], once the panel's size is known.
+struct PlacedPopover {
+    panel: Option<AnyElement>,
+    timeline: TimelineBounds,
+    placed: Rc<Cell<Option<Point<Pixels>>>>,
+    close: Rc<dyn Fn(&mut App)>,
+}
+
+impl Element for PlacedPopover {
+    type RequestLayoutState = Option<LayoutId>;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Option<LayoutId>) {
+        let panel = self
+            .panel
+            .as_mut()
+            .map(|panel| panel.request_layout(window, cx));
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            ..Style::default()
+        };
+        (window.request_layout(style, panel, cx), panel)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        panel_layout: &mut Option<LayoutId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match self.placed.get() {
+            // Scrolled by wheel, keys, scrollbar or a jump, or the layout moved: the popover would drift.
+            Some(origin) if origin != bounds.origin => {
+                let close = self.close.clone();
+                cx.defer(move |cx| close(cx));
+                return;
+            }
+            Some(_) => {}
+            None => self.placed.set(Some(bounds.origin)),
+        }
+        let (Some(panel), Some(panel_layout)) = (self.panel.take(), *panel_layout) else {
+            return;
+        };
+        let panel_bounds = window.layout_bounds(panel_layout);
+        let target = place(
+            bounds,
+            panel_bounds.size,
+            self.timeline.get(),
+            window.viewport_size(),
+        );
+        let offset = window.element_offset() + (target - panel_bounds.origin);
+        window.defer_draw(panel, offset, 2, None);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Option<LayoutId>,
+        _prepaint: &mut (),
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+}
+
+impl IntoElement for PlacedPopover {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
 }

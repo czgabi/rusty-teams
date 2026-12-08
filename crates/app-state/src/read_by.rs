@@ -1,31 +1,24 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
-use store::{ChatRecord, MemberRecord};
-use teams_core::ReceiptState;
+use store::ChatRecord;
+use teams_core::{MEETING_CHAT_KIND, ReceiptState, same_user};
 
 use crate::reaction_model::UNKNOWN_REACTOR;
-
-const MEETING_KIND: &str = "meeting";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadByPerson {
     pub user_id: Option<String>,
     pub name: String,
+    /// Only where it is the time this message was read, see [`read_by`].
     pub at: Option<DateTime<Utc>>,
 }
 
-/// Who read an own message, oldest read first, and the other members who have not, by name.
+/// Who read an own message and the other members who have not, both by name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReadBy {
     pub read: Vec<ReadByPerson>,
     pub unread: Vec<ReadByPerson>,
-}
-
-fn bare(user_id: &str) -> &str {
-    user_id.rsplit(':').next().unwrap_or(user_id)
-}
-
-fn same_user(left: &str, right: &str) -> bool {
-    bare(left).eq_ignore_ascii_case(bare(right))
 }
 
 fn shown_name(name: &str) -> String {
@@ -37,10 +30,33 @@ fn shown_name(name: &str) -> String {
     }
 }
 
-/// 1:1 and group chats only: meeting chats only say "Sent", channels and unknown receipts have no list.
-/// Members who left are no longer in `chat.members`, so they show in neither list.
-pub fn read_by(state: &ReceiptState, chat: &ChatRecord, my_user_id: &str) -> Option<ReadBy> {
-    if chat.kind.eq_ignore_ascii_case(MEETING_KIND) {
+/// 1:1 and group chats with someone besides me; meeting chats only say "Sent", channels have no chat record.
+pub fn lists_readers(chat: &ChatRecord, my_user_id: &str) -> bool {
+    !chat.kind.eq_ignore_ascii_case(MEETING_CHAT_KIND)
+        && chat.members.iter().any(|member| {
+            member
+                .user_id
+                .as_deref()
+                .is_none_or(|user_id| !same_user(user_id, my_user_id))
+        })
+}
+
+/// Whether an own message has a "Read by" list. Cheap, for every row; the lists are built when one opens.
+pub fn has_read_by(state: &ReceiptState, lists_readers: bool) -> bool {
+    lists_readers && !matches!(state, ReceiptState::Unknown)
+}
+
+/// The lists of one own message. A horizon's time is when it last moved, so a reader shows a time only while this is
+/// the newest own message they read: their horizon is before `next_own_at`, the creation time of the next own
+/// message (`DateTime::<Utc>::MAX_UTC` when there is none). `None` shows no times. The engine already dropped readers
+/// who left the chat and gives no receipts above Teams' member limit.
+pub fn read_by(
+    state: &ReceiptState,
+    chat: &ChatRecord,
+    my_user_id: &str,
+    next_own_at: Option<DateTime<Utc>>,
+) -> Option<ReadBy> {
+    if !lists_readers(chat, my_user_id) {
         return None;
     }
     let readers = match state {
@@ -48,36 +64,37 @@ pub fn read_by(state: &ReceiptState, chat: &ChatRecord, my_user_id: &str) -> Opt
         ReceiptState::Sent => &[][..],
         ReceiptState::Read { readers, .. } => readers.as_slice(),
     };
-    let read: Vec<ReadByPerson> = readers
+    let mut read: Vec<ReadByPerson> = readers
         .iter()
         .map(|reader| ReadByPerson {
             user_id: Some(reader.user_id.clone()).filter(|id| !id.is_empty()),
             name: shown_name(&reader.name),
-            at: Some(reader.at),
+            at: next_own_at
+                .filter(|next| reader.read_until < *next)
+                .map(|_| reader.at),
         })
         .collect();
-    let mut seen: Vec<&str> = Vec::new();
+    let mut listed: HashSet<String> = readers
+        .iter()
+        .map(|reader| reader.user_id.to_ascii_lowercase())
+        .collect();
+    listed.insert(my_user_id.to_ascii_lowercase());
     let mut unread: Vec<ReadByPerson> = chat
         .members
         .iter()
         .filter(|member| {
-            let Some(user_id) = member.user_id.as_deref() else {
-                return true;
-            };
-            let other = !same_user(user_id, my_user_id)
-                && !readers
-                    .iter()
-                    .any(|reader| same_user(&reader.user_id, user_id))
-                && !seen.iter().any(|known| same_user(known, user_id));
-            seen.push(user_id);
-            other
+            member
+                .user_id
+                .as_deref()
+                .is_none_or(|user_id| listed.insert(user_id.to_ascii_lowercase()))
         })
-        .map(|member: &MemberRecord| ReadByPerson {
+        .map(|member| ReadByPerson {
             user_id: member.user_id.clone(),
             name: shown_name(&member.display_name),
             at: None,
         })
         .collect();
+    read.sort_by(|left, right| left.name.cmp(&right.name));
     unread.sort_by(|left, right| left.name.cmp(&right.name));
     Some(ReadBy { read, unread })
 }
@@ -85,6 +102,7 @@ pub fn read_by(state: &ReceiptState, chat: &ChatRecord, my_user_id: &str) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use store::MemberRecord;
     use teams_core::ReceiptReader;
 
     fn member(user_id: &str, name: &str) -> MemberRecord {
@@ -103,11 +121,16 @@ mod tests {
         }
     }
 
-    fn reader(user_id: &str, name: &str, minute: i64) -> ReceiptReader {
+    fn minute(minute: i64) -> DateTime<Utc> {
+        DateTime::UNIX_EPOCH + chrono::Duration::minutes(minute)
+    }
+
+    fn reader(user_id: &str, name: &str, read_until: i64) -> ReceiptReader {
         ReceiptReader {
             user_id: user_id.into(),
             name: name.into(),
-            at: DateTime::UNIX_EPOCH + chrono::Duration::minutes(minute),
+            at: minute(read_until + 1),
+            read_until: minute(read_until),
         }
     }
 
@@ -124,49 +147,71 @@ mod tests {
                 member("ada", "Ada"),
                 member("bea", "Bea"),
                 member("cy", "Cy"),
-                member("cy", "Cy"),
+                member("CY", "Cy"),
+                member("dan", ""),
             ],
         );
         let state = ReceiptState::Read {
-            readers: vec![reader("bea", "Bea", 1), reader("ghost", "", 2)],
-            total_others: 3,
+            readers: vec![reader("dan", "", 1), reader("bea", "Bea", 2)],
+            total_others: 4,
         };
-        let lists = read_by(&state, &group, "ME").unwrap();
+        let lists = read_by(&state, &group, "ME", Some(DateTime::<Utc>::MAX_UTC)).unwrap();
         assert_eq!(names(&lists.read), ["Bea", "Unknown"]);
         assert_eq!(names(&lists.unread), ["Ada", "Cy"]);
-        assert!(lists.read[0].at.is_some());
+        assert_eq!(lists.read[0].at, Some(minute(3)));
+    }
+
+    #[test]
+    fn a_reader_past_a_newer_own_message_shows_no_time() {
+        let group = chat(
+            "group",
+            vec![
+                member("me", "Me"),
+                member("ada", "Ada"),
+                member("bea", "Bea"),
+            ],
+        );
+        let state = ReceiptState::Read {
+            readers: vec![reader("ada", "Ada", 4), reader("bea", "Bea", 9)],
+            total_others: 2,
+        };
+        let lists = read_by(&state, &group, "me", Some(minute(5))).unwrap();
+        assert_eq!(lists.read[0].at, Some(minute(5)));
+        assert_eq!(lists.read[1].at, None);
+        let unsure = read_by(&state, &group, "me", None).unwrap();
+        assert!(unsure.read.iter().all(|person| person.at.is_none()));
     }
 
     #[test]
     fn sent_lists_everyone_else_as_not_read() {
         let pair = chat("oneOnOne", vec![member("me", "Me"), member("ada", "")]);
-        let lists = read_by(&ReceiptState::Sent, &pair, "me").unwrap();
+        let lists = read_by(&ReceiptState::Sent, &pair, "me", None).unwrap();
         assert!(lists.read.is_empty());
         assert_eq!(names(&lists.unread), ["Unknown"]);
     }
 
     #[test]
-    fn one_other_member_who_read_leaves_nobody_unread() {
-        let pair = chat("oneOnOne", vec![member("me", "Me"), member("ada", "Ada")]);
-        let state = ReceiptState::Read {
-            readers: vec![reader("ada", "Ada", 1)],
-            total_others: 1,
-        };
-        let lists = read_by(&state, &pair, "me").unwrap();
-        assert_eq!(names(&lists.read), ["Ada"]);
-        assert!(lists.unread.is_empty());
-    }
-
-    #[test]
-    fn meeting_chats_and_unknown_receipts_have_no_list() {
+    fn meeting_chats_unknown_receipts_and_lone_chats_have_no_list() {
         let members = vec![member("me", "Me"), member("ada", "Ada")];
-        assert_eq!(
-            read_by(&ReceiptState::Sent, &chat("meeting", members.clone()), "me"),
-            None
-        );
-        assert_eq!(
-            read_by(&ReceiptState::Unknown, &chat("group", members), "me"),
-            None
-        );
+        let meeting = chat("meeting", members.clone());
+        assert_eq!(read_by(&ReceiptState::Sent, &meeting, "me", None), None);
+        assert!(!has_read_by(
+            &ReceiptState::Sent,
+            lists_readers(&meeting, "me")
+        ));
+        let group = chat("group", members);
+        assert_eq!(read_by(&ReceiptState::Unknown, &group, "me", None), None);
+        assert!(!has_read_by(
+            &ReceiptState::Unknown,
+            lists_readers(&group, "me")
+        ));
+        assert!(has_read_by(
+            &ReceiptState::Sent,
+            lists_readers(&group, "me")
+        ));
+        assert!(!lists_readers(
+            &chat("group", vec![member("me", "Me")]),
+            "me"
+        ));
     }
 }

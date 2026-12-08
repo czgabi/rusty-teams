@@ -689,7 +689,8 @@ pub fn first_unread(conversation_id: &str) -> Option<String> {
     (conversation_id == UNREAD_CHAT).then(|| "u3".to_owned())
 }
 
-/// Mara and Jonas read the newest own message of the release chat, Priya stopped before it, Lea only read the morning.
+/// Mara, Jonas and Lea read the newest own message of the release chat, Priya stopped at her last post before it.
+/// No horizon is earlier than the reader's own posts and reactions.
 fn release_read_horizons() -> Vec<ReadHorizonRecord> {
     let horizon =
         |user_id: &str, read_until: DateTime<Utc>, read_at: DateTime<Utc>| ReadHorizonRecord {
@@ -701,8 +702,8 @@ fn release_read_horizons() -> Vec<ReadHorizonRecord> {
         horizon(DEMO_USER_ID, at(0, 13, 52), at(0, 13, 52)),
         horizon(MARA_ID, at(0, 13, 52), at(0, 13, 53)),
         horizon(JONAS_ID, at(0, 13, 51), at(0, 13, 55)),
-        horizon(PRIYA_ID, at(0, 13, 40), at(0, 13, 41)),
-        horizon(LEA_ID, at(0, 9, 5), at(0, 9, 20)),
+        horizon(PRIYA_ID, at(0, 13, 50), at(0, 13, 50)),
+        horizon(LEA_ID, at(0, 13, 52), at(0, 13, 52)),
     ]
 }
 

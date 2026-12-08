@@ -210,8 +210,8 @@ pub struct MessageRow {
     pub own: bool,
     pub receipt: Receipt,
     pub receipt_label: Option<String>,
-    /// Who read an own message, for "Read by". Only set while the receipt is shown.
-    pub read_by: Option<crate::read_by::ReadBy>,
+    /// An own message with a "Read by" list while the receipt is shown. The lists are built when it opens.
+    pub has_read_by: bool,
     pub forwarded: bool,
     pub translation: Option<TranslationLine>,
     pub call: Option<CallCard>,
@@ -797,7 +797,7 @@ fn event_row(
         delivery: Delivery::Delivered,
         receipt: Receipt::Hidden,
         receipt_label: None,
-        read_by: None,
+        has_read_by: false,
         own: author.own,
         forwarded: false,
         translation: None,
@@ -948,7 +948,7 @@ fn message_row_with(
         delivery: Delivery::Delivered,
         receipt: Receipt::Hidden,
         receipt_label: None,
-        read_by: None,
+        has_read_by: false,
         own,
         forwarded: is_forwarded(record),
         translation: translation.line,
@@ -1278,6 +1278,7 @@ mod tests {
             user_id: name.to_lowercase(),
             name: name.into(),
             at: Utc::now(),
+            read_until: Utc::now(),
         };
         let read = |readers: Vec<teams_core::ReceiptReader>, total_others| {
             receipt_label(&teams_core::ReceiptState::Read {

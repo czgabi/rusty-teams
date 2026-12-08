@@ -84,6 +84,7 @@ async fn one_on_one_read_up_to_horizon() {
                 user_id: "user-ada".into(),
                 name: "Ada Example".into(),
                 at: base() + Duration::minutes(9),
+                read_until: base() + Duration::minutes(2),
             }],
             total_others: 1,
         }

@@ -24,7 +24,7 @@ use crate::scheduled::NOTES_CHAT_ID;
 
 const EVENT_CAPACITY: usize = 64;
 const MAX_EMPTY_OLDER_PAGES: usize = 5;
-pub(crate) const MEETING_CHAT_KIND: &str = "meeting";
+pub const MEETING_CHAT_KIND: &str = "meeting";
 pub(crate) const META_USER_ID: &str = "me_user_id";
 const META_TENANT_ID: &str = "me_tenant_id";
 const META_DISPLAY_NAME: &str = "me_display_name";

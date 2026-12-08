@@ -67,6 +67,7 @@ use super::new_chat::NewChatDraft;
 use super::pin_banner::{pin_banner_inset, pin_banner_overlay};
 use super::post_card::render_post;
 use super::reaction_picker::{PickHandler, ReactionPicker};
+use super::read_by_popover::OpenReadBy;
 use super::scroll_edge::edge_divider;
 use super::toolbar_placement::{TimelineBounds, record_bounds};
 use super::widgets::{icon, symbol};
@@ -305,7 +306,7 @@ pub struct ConversationView {
     picker: Entity<ReactionPicker>,
     reaction_details: Option<ReactionDetails>,
     /// The own message whose "Read by" popover is open.
-    read_by_open: Option<String>,
+    read_by_open: Option<OpenReadBy>,
     highlighted_message: Option<String>,
     fetched_jump: Option<String>,
     loading_post: Option<String>,
@@ -1673,11 +1674,8 @@ impl ConversationView {
             delete: own.then(|| action(|this, key, _, cx| this.delete(key, cx))),
             mark_unread: (in_chat && !own)
                 .then(|| action(|this, key, _, cx| this.mark_unread_from(key, cx))),
-            read_by: (own && !message.deleted)
-                .then_some(message.read_by.as_ref())
-                .flatten()
-                .filter(|lists| !lists.read.is_empty() || !lists.unread.is_empty())
-                .map(|_| action(|this, key, _, cx| this.open_read_by(key, cx))),
+            read_by: (own && !message.deleted && message.has_read_by)
+                .then(|| action(|this, key, _, cx| this.open_read_by(key, cx))),
             refresh_card,
             delegate,
             manage_agents,

@@ -18,7 +18,7 @@ use super::profile_card::opens_profile;
 use super::reaction_picker::PickHandler;
 use super::reaction_pills::{ReactionControls, reaction_pills};
 use super::reaction_proposal_pill::{ReactionPill, reaction_pill};
-use super::read_by_popover::read_by_popover;
+use super::read_by_popover::{ReadByPopover, read_by_popover};
 use super::scheduled_toolbar::{ScheduledMenu, scheduled_toolbar};
 use super::toolbar_placement::{HoverChange, TimelineBounds, placed_toolbar};
 use super::translation_line::{TranslationActions, translation_line};
@@ -146,7 +146,7 @@ pub struct RowActions {
     pub reaction_proposal: Option<ReactionPill>,
     pub undo_delete: SharedRowAction,
     /// Set while this row's "Read by" popover is open.
-    pub close_read_by: SharedRowAction,
+    pub read_by: Option<ReadByPopover>,
     pub compact: bool,
     pub appear: Option<AppearKind>,
 }
@@ -889,14 +889,11 @@ fn own_row(
     directory: &Directory,
     delivery: DeliveryActions,
     mut extras: BubbleExtras,
-    close_read_by: SharedRowAction,
+    read_by: Option<ReadByPopover>,
     cx: &App,
 ) -> Div {
-    let read_by = row
-        .read_by
-        .as_ref()
-        .zip(close_read_by)
-        .map(|(lists, close)| read_by_popover(lists, directory, close));
+    let read_by =
+        read_by.map(|popover| read_by_popover(popover, directory, extras.timeline.clone()));
     let translation = extras.translation.take();
     let agent_run = extras.agent_run.take();
     let reaction_proposal = extras.reaction_proposal.take();
@@ -965,7 +962,7 @@ pub fn render_message_row(
         pinned: _,
         reaction_proposal,
         undo_delete,
-        close_read_by,
+        read_by,
         compact,
         appear: appear_kind,
     } = actions;
@@ -996,7 +993,7 @@ pub fn render_message_row(
         container = container.child(new_marker());
     }
     let body = if own {
-        own_row(row, index, directory, delivery, extras, close_read_by, cx)
+        own_row(row, index, directory, delivery, extras, read_by, cx)
     } else {
         others_row(row, index, directory, bot.as_ref(), delivery, extras, cx)
     };

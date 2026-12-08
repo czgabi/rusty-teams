@@ -150,7 +150,7 @@ pub use draft::{
     has_markdown, link_url, map_offset, reverse_edits,
 };
 pub use emoticon_tags::{EmoticonTag, emoticon_tags};
-pub use engine::{Delta, Me, SidebarSummary, SyncConfig, SyncEngine};
+pub use engine::{Delta, MEETING_CHAT_KIND, Me, SidebarSummary, SyncConfig, SyncEngine};
 pub use error::{Error, Result};
 pub use events::CoreEvent;
 pub use external_image::external_image_url;
@@ -186,7 +186,7 @@ pub use people::{MentionCandidate, PersonCandidate, PersonSource};
 pub use presence::{Activity, Availability, Presence};
 pub use preview::{is_event_preview, preview_text};
 pub use profile::{OrgPerson, PersonProfile};
-pub use receipts::{ReceiptReader, ReceiptState, receipt_state_from};
+pub use receipts::{ReceiptReader, ReceiptState, receipt_state_from, same_user};
 pub use remote::{ChatsPage, DeltaPage, Remote, RemotePage};
 pub use scheduled::NOTES_CHAT_ID;
 pub use skin_tone::{skin_tone, store_account_skin_tone};
