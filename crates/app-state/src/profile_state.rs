@@ -114,11 +114,6 @@ impl AppState {
         self.changed(cx);
     }
 
-    pub fn copy_profile_email(&mut self, email: &str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(email.to_owned()));
-        self.raise_notice("Email copied".to_owned(), None, cx);
-    }
-
     pub fn open_chat_with(&mut self, user_id: &str, cx: &mut Context<Self>) {
         self.with_one_on_one(user_id, cx, |state, chat_id, cx| {
             state.select(Selection::Chat(chat_id.to_owned()), cx)

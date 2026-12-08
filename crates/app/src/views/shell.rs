@@ -929,6 +929,8 @@ impl AppShell {
             window,
             |this, _, _: &ProfileCardEvent, window, cx| {
                 this.profile_card = None;
+                // Every way the card closes drops what was selected on it.
+                gpui_kit::base::TextSelection::clear(window, cx);
                 this.restore_focus(window, cx);
                 cx.notify();
             },

@@ -1,8 +1,10 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::Utc;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::GlobalState;
+use gpui_kit::base::{GlobalState, SelectableText, TextSelection};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,11 +17,12 @@ use super::new_meeting_dialog::open_new_meeting_with;
 use super::widgets::icon;
 use crate::app_state::{AppHandle, AppState};
 use crate::data::{Presence, PresenceKind, presence_kind_of};
+use crate::i18n::tr;
 use crate::people::resolve_names;
 use crate::presence_follow::{NOTIFY_WHEN_AVAILABLE, TURN_OFF_NOTIFICATIONS};
 use crate::profile_model::{
-    ContactKind, ContactRow, StatusBox, contact_rows, has_organization, local_time_label,
-    mailto_url, status_box, status_line, work_location_label,
+    COPIED_SHOWN, ContactKind, ContactRow, CopiedMark, StatusBox, contact_rows, has_organization,
+    local_time_label, mailto_url, status_box, status_line, work_location_label,
 };
 use crate::theme::{self, ElevatedSurface as _};
 
@@ -35,9 +38,10 @@ const STATUS_LINES: usize = 3;
 const REPORTS_MAX_HEIGHT: f32 = 168.;
 const ACTION_HEIGHT: f32 = 30.;
 const SKELETON_HEIGHT: f32 = 10.;
+/// A press that moves less than this before release is a click, not a drag-select.
+const CLICK_SLOP: f32 = 4.;
 const SCHEDULE_MEETING: &str = "Schedule meeting";
 const EMAIL: &str = "Email";
-const COPY_EMAIL: &str = "Copy email";
 
 pub enum ProfileCardEvent {
     Close,
@@ -51,6 +55,10 @@ pub struct ProfileCard {
     contact_open: bool,
     organization_open: bool,
     reports_open: bool,
+    copied: CopiedMark,
+    /// Set by a left press on selectable text, read by the card's own press
+    /// handler further up the same event, which then lets the selection start.
+    text_press: Rc<Cell<bool>>,
     focus_handle: FocusHandle,
     _observation: Subscription,
 }
@@ -110,6 +118,8 @@ impl ProfileCard {
             contact_open: true,
             organization_open: true,
             reports_open: false,
+            copied: CopiedMark::default(),
+            text_press: Rc::default(),
             focus_handle,
             _observation: observation,
         }
@@ -129,6 +139,7 @@ impl ProfileCard {
             self.user_id = user_id;
         }
         self.reports_open = false;
+        self.copied.clear();
         let id = self.user_id.clone();
         self.app.update(cx, |state, cx| {
             state.request_profile(&id, false, cx);
@@ -147,6 +158,13 @@ impl ProfileCard {
         if event.keystroke.key == "escape" {
             cx.emit(ProfileCardEvent::Close);
         }
+    }
+
+    /// The id carries the person, so the next profile shown in the card
+    /// starts without the previous one's selection.
+    fn selectable(&self, element: Div, field: &str, text: impl Into<SharedString>) -> Div {
+        let id = ElementId::Name(format!("profile-{field}-{}", self.user_id).into());
+        selectable_text(element, id, text.into(), &self.text_press)
     }
 
     fn display_name(&self, profile: Option<&PersonProfile>, cx: &App) -> String {
@@ -184,12 +202,15 @@ impl ProfileCard {
         let details = v_flex()
             .gap(px(1.))
             .children(profile.into_iter().flat_map(|profile| {
-                [&profile.job_title, &profile.department]
-                    .into_iter()
-                    .flatten()
-                    .filter(|text| !text.trim().is_empty())
-                    .map(|text| muted_line(text.clone()))
-                    .collect::<Vec<_>>()
+                [
+                    ("job-title", &profile.job_title),
+                    ("department", &profile.department),
+                ]
+                .into_iter()
+                .filter_map(|(field, text)| Some((field, text.as_ref()?)))
+                .filter(|(_, text)| !text.trim().is_empty())
+                .map(|(field, text)| self.selectable(muted_line(), field, text.clone()))
+                .collect::<Vec<_>>()
             }));
         let work_location = profile
             .and_then(|profile| profile.work_location)
@@ -202,7 +223,11 @@ impl ProfileCard {
                     .gap(px(5.))
                     .items_center()
                     .child(icon(glyph, 13., theme::text_muted()))
-                    .child(muted_line(work_location_label(location).to_owned()))
+                    .child(self.selectable(
+                        muted_line(),
+                        "work-location",
+                        work_location_label(location),
+                    ))
             });
         let loading = profile.is_none() && !failed;
         h_flex().gap(px(12.)).items_center().child(photo).child(
@@ -211,15 +236,18 @@ impl ProfileCard {
                 .min_w_0()
                 .gap(px(2.))
                 .child(
-                    div()
-                        .truncate()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text())
-                        .child(name),
+                    self.selectable(
+                        div()
+                            .truncate()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text()),
+                        "name",
+                        name,
+                    ),
                 )
                 .when(!subline.is_empty(), |column| {
-                    column.child(muted_line(subline))
+                    column.child(self.selectable(muted_line(), "status-line", subline))
                 })
                 .children(work_location)
                 .child(details)
@@ -244,12 +272,11 @@ impl ProfileCard {
             .text_color(foreground)
             .text_size(px(12.))
             .line_height(relative(1.4))
-            .child(
-                div()
-                    .line_clamp(STATUS_LINES)
-                    .text_ellipsis()
-                    .child(status.text.clone()),
-            )
+            .child(self.selectable(
+                div().line_clamp(STATUS_LINES).text_ellipsis(),
+                "status",
+                status.text.clone(),
+            ))
             .tooltip(move |window, cx| Tooltip::new(full_text.clone()).build(window, cx))
             .into_any_element()
     }
@@ -270,7 +297,7 @@ impl ProfileCard {
             .and_then(|entry| entry.profile.clone());
         let name = self.display_name(profile.as_deref(), cx);
         let user_id = self.user_id.clone();
-        let (mail_email, copy_email) = (email.clone(), email.clone());
+        let mail_email = email.clone();
         let invitee = Pick {
             user_id: user_id.clone(),
             name: name.clone(),
@@ -364,16 +391,6 @@ impl ProfileCard {
                     ),
                 )
             })
-            .when_some(copy_email, |row, address| {
-                row.child(
-                    icon_action("profile-copy-email", IconName::Copy, COPY_EMAIL.to_owned())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.app
-                                .update(cx, |state, cx| state.copy_profile_email(&address, cx));
-                            cx.emit(ProfileCardEvent::Close);
-                        })),
-                )
-            })
     }
 
     fn section_header(
@@ -416,8 +433,82 @@ impl ProfileCard {
             .gap(px(6.))
             .child(self.section_header("profile-contact-header", "Contact", open, cx))
             .when(open, |section| {
-                section.children(rows.into_iter().map(contact_row))
+                section.children(
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(index, row)| self.contact_row(index, row, cx)),
+                )
             })
+    }
+
+    fn contact_row(&self, index: usize, row: ContactRow, cx: &mut Context<Self>) -> Stateful<Div> {
+        let copied = self.copied.shows(&row);
+        let glyph = if copied {
+            IconName::Check
+        } else {
+            match row.kind {
+                ContactKind::Email => IconName::Mail,
+                ContactKind::WorkPhone => IconName::Phone,
+                ContactKind::MobilePhone => IconName::Smartphone,
+                ContactKind::Office => IconName::MapPin,
+            }
+        };
+        let glyph_color = if copied {
+            theme::green()
+        } else {
+            theme::text_muted()
+        };
+        let copyable = row.kind.copyable();
+        let copy = row.clone();
+        h_flex()
+            .id(ElementId::Name(format!("profile-contact-{index}").into()))
+            .gap(px(8.))
+            .px(px(4.))
+            .py(px(3.))
+            .items_center()
+            .rounded(px(6.))
+            .child(icon(glyph, 14., glyph_color))
+            .child(
+                self.selectable(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(theme::text()),
+                    &format!("contact-{index}"),
+                    row.value,
+                ),
+            )
+            .when(copyable, |row| {
+                row.cursor_pointer()
+                    .hover(|row| row.bg(theme::row_hover()))
+                    .tooltip(|window, cx| Tooltip::new(tr("app_menu.copy")).build(window, cx))
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        if copies_on_click(event, window, cx) {
+                            this.copy_contact(copy.clone(), cx)
+                        }
+                    }))
+            })
+    }
+
+    /// Copies a contact value as shown and swaps the row's icon for a check
+    /// mark for `COPIED_SHOWN`. The timer holds only a weak handle, so a card
+    /// closed meanwhile just ends it.
+    fn copy_contact(&mut self, row: ContactRow, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(row.value.clone()));
+        let token = self.copied.mark(row);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_SHOWN).await;
+            this.update(cx, |card, cx| {
+                if card.copied.expire(token) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn person_row(
@@ -599,14 +690,61 @@ struct EntryState {
 }
 
 fn muted_text(text: String) -> Div {
-    div()
-        .text_size(px(12.))
-        .text_color(theme::text_muted())
-        .child(text)
+    muted_style().child(text)
 }
 
-fn muted_line(text: String) -> Div {
-    muted_text(text).truncate()
+fn muted_style() -> Div {
+    div().text_size(px(12.)).text_color(theme::text_muted())
+}
+
+fn muted_line() -> Div {
+    muted_style().truncate()
+}
+
+/// Makes `element` show `text` as selectable text, copied with Ctrl+C like
+/// message text. The inner box hugs the text, so the I-beam and a press that
+/// starts a selection cover the text and not the blank space beside it.
+fn selectable_text(element: Div, id: ElementId, text: SharedString, press: &Rc<Cell<bool>>) -> Div {
+    let press = press.clone();
+    element.flex().child(
+        div()
+            .min_w_0()
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, _, _| press.set(true))
+            .child(SelectableText::new(id, text)),
+    )
+}
+
+/// The card's own left press. On its text the press goes on to the window
+/// selection layer; anywhere else it must not start a selection.
+fn card_press(text_press: Rc<Cell<bool>>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) {
+    move |_, _, cx| {
+        if text_press.take() {
+            return;
+        }
+        GlobalState::suppress_text_selection(cx);
+        cx.stop_propagation();
+    }
+}
+
+/// A contact row copies its whole value only on a plain click, not at the end
+/// of a drag that selected part of it.
+fn copies_on_click(event: &ClickEvent, window: &mut Window, cx: &mut App) -> bool {
+    is_plain_click(event) && TextSelection::selected_text(window, cx).is_empty()
+}
+
+/// A mouse click whose pointer stayed within `CLICK_SLOP`; keyboard and touch
+/// clicks always count.
+fn is_plain_click(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(click) => within_click_slop(click.down.position, click.up.position),
+        _ => true,
+    }
+}
+
+fn within_click_slop(down: Point<Pixels>, up: Point<Pixels>) -> bool {
+    let (dx, dy) = (f32::from(up.x - down.x), f32::from(up.y - down.y));
+    dx.hypot(dy) < CLICK_SLOP
 }
 
 fn skeleton(width_ratio: f32) -> Div {
@@ -615,29 +753,6 @@ fn skeleton(width_ratio: f32) -> Div {
         .w(relative(width_ratio))
         .rounded(px(4.))
         .bg(theme::popup_hover())
-}
-
-fn contact_row(row: ContactRow) -> Div {
-    let glyph = match row.kind {
-        ContactKind::Email => IconName::Mail,
-        ContactKind::WorkPhone => IconName::Phone,
-        ContactKind::MobilePhone => IconName::Smartphone,
-        ContactKind::Office => IconName::MapPin,
-    };
-    h_flex()
-        .gap(px(8.))
-        .px(px(4.))
-        .items_center()
-        .child(icon(glyph, 14., theme::text_muted()))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .text_color(theme::text())
-                .child(row.value),
-        )
 }
 
 pub fn video_call_tooltip(name: &str) -> String {
@@ -735,10 +850,7 @@ impl Render for ProfileCard {
             .text_color(theme::text())
             .occlude()
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                GlobalState::suppress_text_selection(cx);
-                cx.stop_propagation();
-            })
+            .on_mouse_down(MouseButton::Left, card_press(self.text_press.clone()))
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .children(back)
             .child(header)
@@ -774,7 +886,135 @@ impl Render for ProfileCard {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_call_tooltip, video_call_tooltip};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::base::{SelectableText, TextSelection};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Context, InteractiveElement as _,
+        IntoElement, MouseButton, ParentElement as _, Point, Render,
+        StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, WindowBounds,
+        WindowOptions, div, point, px, size,
+    };
+
+    use super::{
+        audio_call_tooltip, card_press, copies_on_click, selectable_text, video_call_tooltip,
+        within_click_slop,
+    };
+
+    const VALUE: &str = "ann@example.com";
+
+    /// A card with one copyable contact row, over chat text.
+    struct CardOverChat {
+        press: Rc<Cell<bool>>,
+    }
+
+    impl Render for CardOverChat {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = div()
+                .id("row")
+                .w(px(300.))
+                .on_click(|event, window, cx| {
+                    if copies_on_click(event, window, cx) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(VALUE.to_owned()));
+                    }
+                })
+                .child(selectable_text(
+                    div(),
+                    "value".into(),
+                    VALUE.into(),
+                    &self.press,
+                ));
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(60.))
+                        .w(px(400.))
+                        .child(SelectableText::new("chat", "chat message")),
+                )
+                .child(
+                    div()
+                        .id("card")
+                        .absolute()
+                        .top_0()
+                        .w(px(300.))
+                        .h(px(40.))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, card_press(self.press.clone()))
+                        .child(row),
+                )
+        }
+    }
+
+    fn mount(cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(400.), px(100.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| {
+                cx.new(|_| CardOverChat {
+                    press: Rc::default(),
+                })
+            })
+            .expect("open test window")
+            .0
+        })
+    }
+
+    /// Drags from `from` to `to` and answers the selected text and the clipboard.
+    fn drag(cx: &mut TestAppContext, from: (f32, f32), to: (f32, f32)) -> (String, Option<String>) {
+        let handle = mount(cx);
+        let selected = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.drag(point(px(from.0), px(from.1)), point(px(to.0), px(to.1)), cx);
+                window.render_frame(cx);
+                TextSelection::selected_text(window, cx)
+            })
+            .unwrap();
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        (selected, clipboard)
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_inside_a_contact_value_selects_without_copying(cx: &mut TestAppContext) {
+        let (selected, clipboard) = drag(cx, (2., 10.), (60., 10.));
+        assert!(
+            !selected.is_empty() && VALUE.starts_with(&selected),
+            "{selected:?}"
+        );
+        assert_eq!(clipboard, None);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_contact_value_copies_all_of_it(cx: &mut TestAppContext) {
+        let (selected, clipboard) = drag(cx, (20., 10.), (21., 11.));
+        assert_eq!(selected, "");
+        assert_eq!(clipboard.as_deref(), Some(VALUE));
+    }
+
+    #[gpui_kit::test]
+    fn a_press_beside_short_text_selects_nothing(cx: &mut TestAppContext) {
+        let (selected, _) = drag(cx, (280., 10.), (200., 68.));
+        assert_eq!(selected, "");
+    }
+
+    #[test]
+    fn only_a_press_that_barely_moved_is_a_click() {
+        let down = point(px(10.), px(10.));
+        assert!(within_click_slop(down, down));
+        assert!(within_click_slop(down, point(px(12.), px(12.))));
+        assert!(!within_click_slop(down, point(px(14.), px(10.))));
+        assert!(!within_click_slop(down, point(px(10.), px(4.))));
+    }
 
     #[test]
     fn call_tooltips_use_the_teams_wording() {
