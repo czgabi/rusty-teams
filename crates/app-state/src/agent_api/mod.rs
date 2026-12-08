@@ -177,6 +177,14 @@ pub fn engine_ready(engine: Arc<Engine>, cx: &mut App) {
     }
 }
 
+/// Starts the MCP server again when it is wanted but not running, e.g. because the process an
+/// org switch replaced still held its port when this one started.
+pub fn retry_server(cx: &mut App) {
+    if let Some(api) = handle(cx) {
+        api.update(cx, |api, cx| api.reconcile(cx));
+    }
+}
+
 pub fn handle(cx: &App) -> Option<Entity<AgentApi>> {
     cx.try_global::<AgentApiHandle>()
         .map(|handle| handle.0.clone())

@@ -76,6 +76,9 @@ struct Arguments {
     demo_sync: Option<Duration>,
     remote_command: Option<RemoteCommand>,
     refused_org: Option<String>,
+    window_placement: Option<String>,
+    /// Id of the process an org switch replaces (`HANDOVER_FLAG`).
+    handover: Option<u32>,
 }
 
 fn parse_arguments(input: impl IntoIterator<Item = String>) -> Result<Arguments, String> {
@@ -130,6 +133,10 @@ fn parse_arguments(input: impl IntoIterator<Item = String>) -> Result<Arguments,
                 arguments.open_target = input.next().map(OpenTarget::Conversation)
             }
             app_base::orgs::REFUSED_ORG_FLAG => arguments.refused_org = input.next(),
+            app_base::orgs::WINDOW_PLACEMENT_FLAG => arguments.window_placement = input.next(),
+            app_base::orgs::HANDOVER_FLAG => {
+                arguments.handover = input.next().and_then(|value| value.parse().ok())
+            }
             "--open-channel" => {
                 arguments.open_target = input
                     .next()
@@ -180,6 +187,30 @@ fn transport(
     Arc::new(session::CdpTransport::new(
         endpoint.unwrap_or(session::DEFAULT_ENDPOINT),
     ))
+}
+
+/// The second half of a handover (`HANDOVER_FLAG`): once `previous` has exited, this process
+/// claims the single instance, starts the browser, sign-in and sync, and the MCP server, whose port
+/// `previous` held. Until then the window shows the cache. `previous` quits once this window painted.
+fn take_over_after(previous: u32, start_backend: Option<impl FnOnce() + 'static>, cx: &mut App) {
+    app_base::orgs::expect_handover(previous);
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .spawn(async move {
+                updater::wait_for_previous_exit(&previous.to_string());
+                // Waits for the socket or pipe of `previous`, also where the exit wait is not
+                // available; the restart carries no command for it.
+                single_instance::claim(&store::account::scoped(SINGLE_INSTANCE_NAME), true, "");
+            })
+            .await;
+        cx.update(|cx| {
+            if let Some(start_backend) = start_backend {
+                start_backend();
+            }
+            agent_api::retry_server(cx);
+        })
+    })
+    .detach();
 }
 
 fn main_window_options(store: &Store, cx: &App) -> WindowOptions {
@@ -254,7 +285,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     app_base::linux_fonts::hide_system_color_emoji();
     let mut sign_out_notice = None;
+    // An org switch hands its window over: this process paints from its cache while the previous
+    // one still shows, and claims the per-user services once that one has exited.
+    let mut handover = None;
     if !arguments.demo && arguments.database.is_none() {
+        handover = arguments.handover;
         let relaunch_value = std::env::var(updater::RELAUNCH_ENV).ok();
         if let Some(value) = &relaunch_value {
             updater::wait_for_previous_exit(value);
@@ -265,11 +300,12 @@ fn main() {
             .as_ref()
             .map(RemoteCommand::encode)
             .unwrap_or_default();
-        if single_instance::claim(
-            &store::account::scoped(SINGLE_INSTANCE_NAME),
-            relaunched,
-            &command,
-        ) == single_instance::Claim::Forwarded
+        if handover.is_none()
+            && single_instance::claim(
+                &store::account::scoped(SINGLE_INSTANCE_NAME),
+                relaunched,
+                &command,
+            ) == single_instance::Claim::Forwarded
         {
             return;
         }
@@ -312,6 +348,9 @@ fn main() {
     };
     diagnostics::milestone(format_args!("store opened"));
     let store = Arc::new(store);
+    if let Some(placement) = &arguments.window_placement {
+        window_placement::adopt(&store, placement);
+    }
     let stored_diag = store
         .meta(diagnostics::DIAGNOSTICS_SETTING_KEY)
         .ok()
@@ -333,51 +372,61 @@ fn main() {
         app_base::ui_locale::tr("auth.sign_in")
     );
     let user_input = user_activity::UserInput::new();
-    let receiver = (!arguments.demo).then(|| {
-        let (ui_events, ui_receiver) = tokio::sync::mpsc::unbounded_channel();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if orgs.active_guest().is_none() {
-            linux_browser::close_guest_logins_on_start(
+    let (mut start_backend, receiver) = (!arguments.demo)
+        .then(|| {
+            let (ui_events, ui_receiver) = tokio::sync::mpsc::unbounded_channel();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let guest_logins = orgs.active_guest().is_none().then(|| {
                 orgs.list
                     .iter()
                     .filter(|org| org.guest)
                     .map(|org| org.id.clone())
-                    .collect(),
-            );
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        linux_browser::attach_ui_events(ui_events.clone());
-        #[cfg(windows)]
-        let transport = transport(
-            arguments.endpoint.as_deref(),
-            arguments.database.as_deref(),
-            sign_in_title.clone(),
-        );
-        #[cfg(not(windows))]
-        let transport = transport(
-            arguments.endpoint.as_deref(),
-            arguments.database.as_deref(),
-            &store,
-        );
-        let activity = user_activity::track(user_input.clone());
-        let guest_tenant = orgs.active_guest().map(|org| org.id.clone());
-        let mut backend_events = backend::start(
-            store.clone(),
-            transport,
-            !arguments.read_only,
-            activity,
-            guest_tenant,
-            arguments.refused_org.clone(),
-        );
-        app_base::runtime::handle().spawn(async move {
-            while let Some(event) = backend_events.recv().await {
-                if ui_events.send(event).is_err() {
-                    break;
+                    .collect()
+            });
+            let endpoint = arguments.endpoint.clone();
+            let database = arguments.database.clone();
+            let store = store.clone();
+            let user_input = user_input.clone();
+            let send_allowed = !arguments.read_only;
+            let guest_tenant = orgs.active_guest().map(|org| org.id.clone());
+            let refused_org = arguments.refused_org.clone();
+            // The browser, sign-in and sync: started at once, or after a handover.
+            let start = move || {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(guest_logins) = guest_logins {
+                    linux_browser::close_guest_logins_on_start(guest_logins);
                 }
-            }
-        });
-        ui_receiver
-    });
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                linux_browser::attach_ui_events(ui_events.clone());
+                #[cfg(windows)]
+                let transport = transport(endpoint.as_deref(), database.as_deref(), sign_in_title);
+                #[cfg(not(windows))]
+                let transport = transport(endpoint.as_deref(), database.as_deref(), &store);
+                let activity = user_activity::track(user_input);
+                let mut backend_events = backend::start(
+                    store,
+                    transport,
+                    send_allowed,
+                    activity,
+                    guest_tenant,
+                    refused_org,
+                );
+                app_base::runtime::handle().spawn(async move {
+                    while let Some(event) = backend_events.recv().await {
+                        if ui_events.send(event).is_err() {
+                            break;
+                        }
+                    }
+                });
+            };
+            (start, ui_receiver)
+        })
+        .unzip();
+    if handover.is_none()
+        && let Some(start) = start_backend.take()
+    {
+        start();
+    }
 
     let startup_zoom = appearance::load(&store).zoom;
     let platform = zoom::wrap(gpui_kit::platform::current_platform(false), startup_zoom);
@@ -451,6 +500,9 @@ fn main() {
             agent_api::init(state.read(cx).store.clone(), arguments.demo, cx);
             agents::install(state.clone(), cx);
             agent_direct::install(state.clone(), cx);
+            if let Some(previous) = handover {
+                take_over_after(previous, start_backend, cx);
+            }
             if arguments.demo {
                 demo::start_session(&state, cx);
             }
@@ -622,12 +674,18 @@ mod tests {
             "1",
             app_base::orgs::OPEN_CONVERSATION_FLAG,
             "19:x@thread.v2",
+            app_base::orgs::WINDOW_PLACEMENT_FLAG,
+            "windowed 120 80 1400 900",
             "--open-channel",
             "1",
         ];
         let arguments = parse(&input).expect("parsed");
         assert!(arguments.demo && arguments.read_only && arguments.autostart);
         assert_eq!(arguments.remote_command, Some(RemoteCommand::EchoCall));
+        assert_eq!(
+            arguments.window_placement.as_deref(),
+            Some("windowed 120 80 1400 900")
+        );
         assert!(parse(&[]).is_ok());
     }
 }

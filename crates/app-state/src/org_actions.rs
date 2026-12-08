@@ -1,7 +1,15 @@
-use app_base::orgs::{OPEN_CONVERSATION_FLAG, Org, Orgs, REFUSED_ORG_FLAG};
+use std::time::Duration;
+
+use app_base::orgs::{
+    HANDOVER_FLAG, HANDOVER_TIMEOUT, MAIN_WINDOW_PLACEMENT_KEY, OPEN_CONVERSATION_FLAG, Org, Orgs,
+    REFUSED_ORG_FLAG, WINDOW_PLACEMENT_FLAG,
+};
 use gpui_kit::Context;
 
 use crate::app_state::AppState;
+
+/// How often the replaced process looks whether the new window painted.
+const HANDOVER_POLL: Duration = Duration::from_millis(50);
 
 impl AppState {
     pub(crate) fn take_org_list(&mut self, list: Vec<Org>) -> bool {
@@ -40,7 +48,7 @@ impl AppState {
         open_conversation: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        if self.orgs.is_active(org) {
+        if self.orgs.is_active(org) || self.refuse_restart_in_call(cx) {
             return;
         }
         // A switch the user asks for reports its own failure.
@@ -54,7 +62,7 @@ impl AppState {
 
     /// The banner's way out of a guest org that cannot connect, e.g. a sign-in the user cannot finish.
     pub fn leave_guest_org(&mut self, cx: &mut Context<Self>) {
-        if self.orgs.active_guest().is_none() {
+        if self.orgs.active_guest().is_none() || self.refuse_restart_in_call(cx) {
             return;
         }
         self.org_restart_failure_shown = false;
@@ -92,32 +100,102 @@ impl AppState {
         true
     }
 
+    /// The restart would end the call without hanging up, so a switch the user asks for waits for it.
+    fn refuse_restart_in_call(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.in_call() {
+            return false;
+        }
+        self.raise_notice(
+            app_base::ui_locale::tr("notice.switch_org_in_call"),
+            None,
+            cx,
+        );
+        true
+    }
+
+    /// Starts the app on `next` and hands the window over: this process keeps showing until the
+    /// new window painted (or [`HANDOVER_TIMEOUT`]) and quits then; drafts are saved on quit.
+    /// The new process starts sign-in and sync once this one has exited.
     fn restart_on(&mut self, next: Orgs, added: Option<(&str, &str)>, cx: &mut Context<Self>) {
+        if self.org_handover {
+            return;
+        }
         if !self.save_orgs(&next) {
             if !self.mode.demo {
                 self.raise_restart_failure(&format!("{} not saved", app_base::orgs::ORGS_FILE), cx);
             }
             return;
         }
-        match std::env::current_exe().and_then(|exe| {
+        let placement = self.store.meta(MAIN_WINDOW_PLACEMENT_KEY).ok().flatten();
+        let own_id = std::process::id().to_string();
+        let spawned = std::env::current_exe().and_then(|exe| {
             std::process::Command::new(exe)
-                .args(app_base::start_flags::current_restart_arguments(added))
-                .env(
-                    app_base::updater::RELAUNCH_ENV,
-                    std::process::id().to_string(),
-                )
+                .args(app_base::start_flags::current_restart_arguments(
+                    &restart_flags(placement.as_deref(), &own_id, added),
+                ))
+                // An inherited relaunch id would make the new process wait for this one's exit
+                // (or an older process) before it paints.
+                .env_remove(app_base::updater::RELAUNCH_ENV)
                 .spawn()
-        }) {
-            Ok(_) => {
-                self.orgs = next;
-                cx.quit()
+        });
+        match spawned {
+            Ok(child) => {
+                let previous = std::mem::replace(&mut self.orgs, next);
+                self.await_handover(child, previous, cx)
             }
-            // The window still shows the old org, so the in-memory state keeps it too.
+            // The window still shows the old org, so the in-memory state and orgs.json keep it.
             Err(error) => {
                 crate::diagnostics::record(format!("orgs: restart for the switch failed: {error}"));
+                self.save_orgs(&self.orgs);
                 self.raise_restart_failure(&crate::notice::short_error(&error), cx);
             }
         }
+    }
+
+    fn await_handover(
+        &mut self,
+        mut child: std::process::Child,
+        previous: Orgs,
+        cx: &mut Context<Self>,
+    ) {
+        self.org_handover = true;
+        let started = std::time::Instant::now();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(HANDOVER_POLL).await;
+                let exited = child.try_wait().ok().flatten();
+                let painted = app_base::orgs::take_painted();
+                // A new process that ended unseen leaves this window on its org; one that is
+                // still starting (or hidden in the tray) takes over after the timeout.
+                let outcome = match exited {
+                    _ if painted => Ok(()),
+                    Some(status) => Err(status),
+                    None if started.elapsed() >= HANDOVER_TIMEOUT => Ok(()),
+                    None => continue,
+                };
+                this.update(cx, |state, cx| match outcome {
+                    Ok(()) => cx.quit(),
+                    Err(status) => state.handover_failed(status, previous, cx),
+                })
+                .ok();
+                return;
+            }
+        })
+        .detach();
+    }
+
+    /// The new process ended before its window showed, so this one stays on its org.
+    fn handover_failed(
+        &mut self,
+        status: std::process::ExitStatus,
+        previous: Orgs,
+        cx: &mut Context<Self>,
+    ) {
+        crate::diagnostics::record(format!("orgs: the switched process ended early: {status}"));
+        self.org_handover = false;
+        self.orgs = previous;
+        self.save_orgs(&self.orgs);
+        self.raise_restart_failure(&status.to_string(), cx);
     }
 
     fn raise_restart_failure(&mut self, detail: &str, cx: &mut Context<Self>) {
@@ -140,5 +218,46 @@ impl AppState {
             ));
         }
         matches!(saved, Some(Ok(())))
+    }
+}
+
+/// The flags the restart adds: the window's placement, since the other org's cache has its own,
+/// this process's id for the handover, and `added`.
+fn restart_flags<'a>(
+    placement: Option<&'a str>,
+    own_id: &'a str,
+    added: Option<(&'a str, &'a str)>,
+) -> Vec<(&'a str, &'a str)> {
+    placement
+        .map(|placement| (WINDOW_PLACEMENT_FLAG, placement))
+        .into_iter()
+        .chain([(HANDOVER_FLAG, own_id)])
+        .chain(added)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_switch_carries_the_window_placement_and_the_chat_to_open() {
+        assert_eq!(
+            restart_flags(
+                Some("maximized 0 0 1300 850"),
+                "4242",
+                Some((OPEN_CONVERSATION_FLAG, "19:x"))
+            ),
+            [
+                (WINDOW_PLACEMENT_FLAG, "maximized 0 0 1300 850"),
+                (HANDOVER_FLAG, "4242"),
+                (OPEN_CONVERSATION_FLAG, "19:x"),
+            ]
+        );
+        assert_eq!(
+            restart_flags(None, "4242", Some((REFUSED_ORG_FLAG, "bbbb-02"))),
+            [(HANDOVER_FLAG, "4242"), (REFUSED_ORG_FLAG, "bbbb-02")]
+        );
+        assert_eq!(restart_flags(None, "4242", None), [(HANDOVER_FLAG, "4242")]);
     }
 }

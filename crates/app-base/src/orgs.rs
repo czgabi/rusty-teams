@@ -3,6 +3,8 @@
 //! Lives in its own file beside the caches, because it decides which cache to open.
 //! The home tenant keeps `cache.sqlite3`; a guest tenant gets `cache-<tenant id>.sqlite3`.
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +13,19 @@ pub const ORGS_FILE: &str = "orgs.json";
 pub const OPEN_CONVERSATION_FLAG: &str = "--open-conversation";
 /// Start flag that names the guest org whose sign-in Microsoft refused, so the home org can say so.
 pub const REFUSED_ORG_FLAG: &str = "--refused-org";
+/// Start flag that carries the main window's placement to the org a switch restarts on, so the
+/// window stays where it was instead of taking the placement saved in that org's cache.
+pub const WINDOW_PLACEMENT_FLAG: &str = "--window-placement";
+/// Cache key of the main window's placement. Like every local setting it is kept per org.
+pub const MAIN_WINDOW_PLACEMENT_KEY: &str = "main_window_bounds";
+/// Start flag of the process an org switch starts, with the id of the process it replaces. That
+/// process keeps its window until the new one painted ([`announce_painted`]), and the new one
+/// starts sign-in, sync and the other per-user services only once it has exited.
+pub const HANDOVER_FLAG: &str = "--handover";
+/// How long the replaced process waits for the new window before it quits anyway, e.g. when the
+/// new one starts hidden in the tray.
+pub const HANDOVER_TIMEOUT: Duration = Duration::from_secs(5);
+static HANDOVER_FROM: AtomicU32 = AtomicU32::new(0);
 const HOME_DATABASE: &str = "cache.sqlite3";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,9 +103,48 @@ fn is_tenant_id(id: &str) -> bool {
             .all(|character| character.is_ascii_hexdigit() || character == '-')
 }
 
+/// The new process of an org switch: `previous` waits for [`announce_painted`].
+pub fn expect_handover(previous: u32) {
+    HANDOVER_FROM.store(previous, Ordering::Release);
+}
+
+/// Whether the process an org switch replaces still waits for this window to paint.
+pub fn handover_pending() -> bool {
+    HANDOVER_FROM.load(Ordering::Acquire) != 0
+}
+
+/// Tells the replaced process that this window is on screen, so it can quit. Once.
+pub fn announce_painted() {
+    let previous = HANDOVER_FROM.swap(0, Ordering::AcqRel);
+    if previous != 0 {
+        let _ = std::fs::write(handover_marker(previous), b"");
+    }
+}
+
+/// The replaced process: whether the new window painted. Removes the marker.
+pub fn take_painted() -> bool {
+    std::fs::remove_file(handover_marker(std::process::id())).is_ok()
+}
+
+fn handover_marker(previous: u32) -> PathBuf {
+    std::env::temp_dir().join(format!("rusty-teams-handover-{previous}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_painted_window_releases_the_replaced_process_once() {
+        assert!(!take_painted());
+        expect_handover(std::process::id());
+        assert!(handover_pending());
+        announce_painted();
+        assert!(!handover_pending());
+        announce_painted();
+        assert!(take_painted());
+        assert!(!take_painted());
+    }
 
     fn org(id: &str, guest: bool) -> Org {
         Org {

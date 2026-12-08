@@ -1055,6 +1055,7 @@ impl AppShell {
                 return self.reveal_warm_start(window, cx);
             }
             let phase = splash::phase(&facts);
+            announce_painted(window);
             // Poll only when the progress bar is not already driving repaints
             // (idle/stopped bar or reduced motion); otherwise the sweep animation
             // wakes the splash often enough for BrowserSignIn status updates.
@@ -1115,6 +1116,7 @@ impl AppShell {
         if self.splash.elapsed() >= splash::WARM_REVEAL_WAIT || photos_ready == Some(true) {
             note_splash_ready();
             self.splash.skip();
+            announce_painted(window);
             return None;
         }
         if photos_ready.is_none() {
@@ -1674,6 +1676,14 @@ fn start_target_cached(open_target: Option<&OpenTarget>, state: &AppState) -> bo
         .store
         .messages(selection.conversation_id(), None, 1)
         .is_ok_and(|messages| !messages.is_empty())
+}
+
+/// After an org switch, tells the process this one replaces that the window shows (the content of
+/// a warm start, or the splash), once that frame is on screen. That process then quits.
+fn announce_painted(window: &Window) {
+    if app_base::orgs::handover_pending() {
+        window.on_next_frame(|_, _| app_base::orgs::announce_painted());
+    }
 }
 
 fn note_splash_ready() {
