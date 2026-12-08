@@ -42,7 +42,8 @@ pub use models::{
     ChannelRecord, ChannelTabRecord, ChatPreview, ChatRecord, ConversationHit, DraftRecord,
     FolderRecord, ImageRecord, MemberRecord, MessageImportance, MessageRecord, OutboxRecord,
     OutboxState, OutboxTarget, ReadHorizonRecord, RecentScope, SearchHit, Sidebar, SidebarTeam,
-    SyncState, TeamLayoutRecord, TeamRecord, TeamRights, UNKNOWN_USER_NAME, is_bot_id,
+    SyncState, TeamLayoutRecord, TeamRecord, TeamRights, UNKNOWN_USER_NAME, UnreadSummary,
+    is_bot_id,
 };
 pub use search::{HIGHLIGHT_END, HIGHLIGHT_START};
 pub use store::{DATA_DIR_NAME, Store, default_database_path, report_slow_locks_to};

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use gpui_kit::{Image, ImageFormat};
 use store::{ChatRecord, MessageImportance, Store, is_bot_id};
 
@@ -689,30 +690,36 @@ pub fn unread_count(directory: &Directory, chat: &ChatRecord) -> Option<u32> {
 }
 
 /// Cached messages from others after each unread chat's last read time, at least 1 per unread
-/// chat, plus the importance of the unread chats whose last message is marked. Store reads only,
-/// from the chats already loaded, so the first frame can show numbers before any sync.
+/// chat, plus the importance of the unread chats whose last message is marked. One store query
+/// for all of them, from the chats already loaded, so the first frame can show numbers before any
+/// sync. On a read error the counts stay unknown and the rows show a dot.
 pub fn unread_from_store(
     store: &Store,
     chats: &[ChatRecord],
 ) -> (HashMap<String, u32>, HashMap<String, MessageImportance>) {
     let mut counts = HashMap::new();
     let mut importance = HashMap::new();
-    let unread: Vec<&ChatRecord> = chats.iter().filter(|chat| chat.unread).collect();
+    let unread: Vec<(&str, Option<DateTime<Utc>>)> = chats
+        .iter()
+        .filter(|chat| chat.unread)
+        .map(|chat| (chat.id.as_str(), chat.last_read_at))
+        .collect();
     if unread.is_empty() {
         return (counts, importance);
     }
     let my_user_id = store.meta("me_user_id").ok().flatten().unwrap_or_default();
-    for chat in unread {
-        let cached = store
-            .count_messages_after(&chat.id, chat.last_read_at, &my_user_id)
-            .map_or(0, |count| count.max(1));
-        counts.insert(chat.id.clone(), u32::try_from(cached).unwrap_or(u32::MAX));
-        let marked = store
-            .unread_last_message_importance(&chat.id, chat.last_read_at, &my_user_id)
-            .unwrap_or_default();
-        if marked.is_marked() {
-            importance.insert(chat.id.clone(), marked);
+    let summaries = match store.unread_summaries(&unread, &my_user_id) {
+        Ok(summaries) => summaries,
+        Err(error) => {
+            log::warn!("unread counts not read: {error}");
+            return (counts, importance);
         }
+    };
+    for (chat_id, summary) in summaries {
+        if summary.importance.is_marked() {
+            importance.insert(chat_id.clone(), summary.importance);
+        }
+        counts.insert(chat_id, u32::try_from(summary.count).unwrap_or(u32::MAX));
     }
     (counts, importance)
 }
