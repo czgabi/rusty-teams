@@ -739,6 +739,7 @@ impl ConversationView {
         // (`keep_from`), never by itself on each rebuild.
         let limit = current.loaded_limit;
         let keep_from = current.oldest_loaded.filter(|_| !reset);
+        let scrolled_up = keep_from.is_some() && self.scroller.read(cx).is_scrolled_up();
         let thread_root = match &current.mode {
             ViewMode::Thread(root_id) => Some(root_id.clone()),
             ViewMode::Flat | ViewMode::ThreadList => None,
@@ -762,7 +763,7 @@ impl ConversationView {
             can_load_older: self.app.read(cx).engine.is_some(),
             start: self.start_info(cx),
             keep_from,
-            more_cached: current.more_cached,
+            scrolled_up,
         })
     }
     pub(super) fn complete_context(&self, records: &[MessageRecord], cx: &App) -> RowContext {
@@ -1114,7 +1115,8 @@ impl ConversationView {
             Ok(Err(error)) => self.fail_sync(generation, short_error(&error), cx),
             Err(error) => self.fail_sync(generation, short_error(&error), cx),
         }
-        // Off the UI thread; a MessagesChanged rebuild for the same fetch replaces this one.
+        // Off the UI thread. Each rebuild bumps the generation, so of this one and the
+        // MessagesChanged rebuild of the same fetch, whichever starts later is applied.
         self.rebuild_in_background(cx);
         self.settle_progress(generation, cx);
     }
@@ -1172,11 +1174,15 @@ impl ConversationView {
         if current.first_unread.is_some() || current.mode != ViewMode::Flat {
             return;
         }
-        let limit = current
-            .loaded_limit
-            .max(current.loaded_count + GROWTH_HEADROOM);
+        // What arrived is the newest, so the newest `loaded_limit` rows hold it. Only when more
+        // than that arrived does the divider go to the oldest of them, where the window starts
+        // unless the user is scrolled up (see `window_load`).
         current.first_unread = store
-            .messages(current.selection.conversation_id(), None, limit)
+            .messages(
+                current.selection.conversation_id(),
+                None,
+                current.loaded_limit,
+            )
             .unwrap_or_default()
             .into_iter()
             .find(|record| {

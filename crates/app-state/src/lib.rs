@@ -22,6 +22,7 @@ pub mod chat_filter;
 pub mod chat_members;
 pub mod chat_settings_actions;
 pub mod connection_banner;
+pub mod conversation_refresh;
 pub mod data;
 pub mod default_reactions;
 pub mod delivery_options;

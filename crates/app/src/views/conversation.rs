@@ -74,6 +74,7 @@ use crate::app_state::{AppEvent, AppState, Selection, selection_title};
 use crate::backend::Engine;
 use crate::card_state::CardScope;
 use crate::channel_files::DownloadSource;
+use crate::conversation_refresh::{WindowLoad, presence_concerns, window_load};
 use crate::demo_library::DemoLibrary;
 use crate::downloads::{self, ClickAction, DownloadKey, Downloads, PartFile, RevealTarget};
 use crate::emoji;
@@ -352,8 +353,8 @@ struct RebuildPlan {
     start: Option<StartInfo>,
     /// Oldest loaded message of a non-reset rebuild: rows from here on stay loaded.
     keep_from: Option<DateTime<Utc>>,
-    /// Whether the store held older rows than the window starting at `keep_from`.
-    more_cached: bool,
+    /// The user reads older rows: they must not drop out however many new ones arrive.
+    scrolled_up: bool,
 }
 
 struct LoadedRecords {
@@ -371,6 +372,11 @@ struct BuiltRows {
 
 fn load_records(store: &store::Store, plan: &RebuildPlan) -> LoadedRecords {
     let sync_state = store.sync_state(&plan.conversation_id).ok().flatten();
+    // Chat rows older than the synced range are islands from jumps and stay out of the window.
+    let island_floor = plan
+        .is_chat
+        .then(|| sync_state.as_ref().and_then(|state| state.oldest_loaded))
+        .flatten();
     let mut kept_window = false;
     let records = match (&plan.thread_root, plan.window) {
         (Some(root_id), _) => store
@@ -383,24 +389,45 @@ fn load_records(store: &store::Store, plan: &RebuildPlan) -> LoadedRecords {
             let mut records = store
                 .messages(&plan.conversation_id, None, plan.limit)
                 .unwrap_or_default();
-            // New messages pushed loaded rows out of the newest `limit`: keep everything from the
-            // oldest loaded row, so the window grows only by what arrived.
+            // New messages pushed loaded rows out of the newest `limit`.
             if let Some(keep_from) = plan.keep_from
                 && records.len() >= plan.limit
                 && records
                     .first()
                     .is_some_and(|record| record.created_at > keep_from)
             {
-                kept_window = true;
-                records = store
-                    .messages_between(&plan.conversation_id, keep_from, DateTime::<Utc>::MAX_UTC)
+                let mut wider = store
+                    .messages(&plan.conversation_id, None, plan.limit + GROWTH_HEADROOM)
                     .unwrap_or_default();
+                let times: Vec<DateTime<Utc>> =
+                    wider.iter().map(|record| record.created_at).collect();
+                match window_load(
+                    &times,
+                    plan.limit,
+                    GROWTH_HEADROOM,
+                    keep_from,
+                    plan.scrolled_up,
+                ) {
+                    WindowLoad::Newest => {}
+                    WindowLoad::KeepFrom(start) => {
+                        kept_window = true;
+                        wider.drain(..start);
+                        records = wider;
+                    }
+                    WindowLoad::KeepAll => {
+                        kept_window = true;
+                        records = store
+                            .messages_between(
+                                &plan.conversation_id,
+                                keep_from,
+                                DateTime::<Utc>::MAX_UTC,
+                            )
+                            .unwrap_or_default();
+                    }
+                }
             }
             if plan.is_chat {
-                without_islands(
-                    records,
-                    sync_state.as_ref().and_then(|state| state.oldest_loaded),
-                )
+                without_islands(records, island_floor)
             } else {
                 records
             }
@@ -408,7 +435,14 @@ fn load_records(store: &store::Store, plan: &RebuildPlan) -> LoadedRecords {
     };
     LoadedRecords {
         more_cached: if kept_window {
-            plan.more_cached
+            // The window is not a newest-`limit` query here, so ask the store directly.
+            records.first().is_some_and(|oldest| {
+                store
+                    .messages(&plan.conversation_id, Some(oldest.created_at), 1)
+                    .ok()
+                    .and_then(|older| older.into_iter().next())
+                    .is_some_and(|older| island_floor.is_none_or(|floor| older.created_at >= floor))
+            })
         } else {
             plan.thread_root.is_none() && plan.window.is_none() && records.len() >= plan.limit
         },
@@ -1133,33 +1167,25 @@ impl ConversationView {
         let Some(current) = self.current.as_ref() else {
             return false;
         };
-        let changed = |user_id: &str| user_ids.iter().any(|changed| changed == user_id);
         let app = self.app.read(cx);
-        let member = match &current.selection {
-            Selection::Chat(chat_id) => app
-                .sidebar
-                .chats
-                .iter()
-                .find(|chat| &chat.id == chat_id)
-                .is_some_and(|chat| {
-                    chat.members
-                        .iter()
-                        .any(|member| member.user_id.as_deref().is_some_and(changed))
-                }),
-            Selection::Channel(_) => false,
-        };
-        member
-            || app
-                .directory
-                .me
-                .as_ref()
-                .is_some_and(|me| changed(&me.user_id))
-            || self
-                .rows
-                .borrow()
-                .iter()
-                .flat_map(Row::messages)
-                .any(|message| message.sender_id.as_deref().is_some_and(changed))
+        let members = match &current.selection {
+            Selection::Chat(chat_id) => app.sidebar.chats.iter().find(|chat| &chat.id == chat_id),
+            Selection::Channel(_) => None,
+        }
+        .into_iter()
+        .flat_map(|chat| chat.members.iter())
+        .filter_map(|member| member.user_id.as_deref());
+        let rows = self.rows.borrow();
+        let authors = rows
+            .iter()
+            .flat_map(Row::messages)
+            .filter_map(|message| message.sender_id.as_deref());
+        presence_concerns(
+            user_ids,
+            app.directory.me.as_ref().map(|me| me.user_id.as_str()),
+            members,
+            authors,
+        )
     }
 
     fn render_typing_line(&self, cx: &App) -> Option<AnyElement> {
