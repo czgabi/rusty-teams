@@ -647,14 +647,17 @@ impl AppState {
         };
         let previous = teams_core::skin_tone(&self.store);
         let _ = teams_core::store_account_skin_tone(&self.store, tone);
+        // Views that keep the skin tone read it again on this.
+        self.changed(cx);
         let Some(engine) = engine_or_demo else {
             return;
         };
         self.run_chat_action(
             "Skin tone",
             async move { engine.set_skin_tone(tone).await },
-            move |state, _| {
+            move |state, cx| {
                 let _ = teams_core::store_account_skin_tone(&state.store, previous);
+                state.changed(cx);
             },
             |_, _| {},
             cx,

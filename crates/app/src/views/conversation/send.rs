@@ -151,7 +151,7 @@ impl ConversationView {
         let Ok(records) = state.store.outbox_for_conversation(&conversation_id) else {
             return;
         };
-        let my_user_id = state.store.meta(META_USER_ID).ok().flatten();
+        let my_user_id = self.my_user_id(cx);
         let mut pending = Vec::new();
         for record in records {
             if !shown_in_view(&current.mode, &record) {
@@ -321,7 +321,7 @@ impl ConversationView {
         reply_root: Option<String>,
         cx: &App,
     ) {
-        let my_user_id = self.row_context(cx).my_user_id;
+        let my_user_id = self.my_user_id(cx);
         let conversation_id = self
             .current
             .as_ref()

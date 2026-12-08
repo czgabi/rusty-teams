@@ -7,7 +7,7 @@ use crate::app_state::{Selection, selection_title};
 use crate::chat_settings_actions::shown_receipt;
 use crate::data::{existing_one_on_one, is_one_on_one, others};
 use crate::notice::short_error;
-use crate::people::{local_names, resolve_names};
+use crate::people::{local_names, stored_names};
 use crate::read_state::{ReadTrigger, missed_before_fetch, plan_read};
 use crate::rows::{
     Delivery, MessageRow, Receipt, Row, RowContext, StartInfo, assign_series, changed_indices,
@@ -528,10 +528,35 @@ impl ConversationView {
         }
         state.engine.as_ref()?.first_unread_message_id(chat_id)
     }
+    pub(super) fn my_user_id(&self, cx: &App) -> Option<String> {
+        let mut constants = self.row_constants.borrow_mut();
+        if constants.my_user_id.is_none() {
+            // Not kept while unknown: it appears once sign-in finishes.
+            constants.my_user_id = self.app.read(cx).store.meta(META_USER_ID).ok().flatten();
+        }
+        constants.my_user_id.clone()
+    }
+    pub(super) fn skin_tone(&self, cx: &App) -> u8 {
+        *self
+            .row_constants
+            .borrow_mut()
+            .skin_tone
+            .get_or_insert_with(|| teams_core::skin_tone(&self.app.read(cx).store))
+    }
+    fn known_names(&self, cx: &App) -> HashMap<String, String> {
+        self.row_constants
+            .borrow_mut()
+            .names
+            .get_or_insert_with(|| local_names(self.app.read(cx)))
+            .clone()
+    }
+    pub(super) fn forget_row_constants(&self) {
+        *self.row_constants.borrow_mut() = RowConstants::default();
+    }
     pub(super) fn row_context(&self, cx: &App) -> RowContext {
         let now = Local::now();
+        let names = self.known_names(cx);
         let app = self.app.read(cx);
-        let names = local_names(app);
         let card_overrides = self
             .current
             .as_ref()
@@ -548,12 +573,12 @@ impl ConversationView {
         RowContext {
             offset: app_base::format::Zone::Local,
             today: now.date_naive(),
-            my_user_id: app.store.meta(META_USER_ID).ok().flatten(),
+            my_user_id: self.my_user_id(cx),
             names,
             pending_reactions: self.pending_reactions.clone(),
             card_overrides,
             translation,
-            skin_tone: teams_core::skin_tone(&app.store),
+            skin_tone: self.skin_tone(cx),
             meeting: self.meeting_info(app),
         }
     }
@@ -750,7 +775,8 @@ impl ConversationView {
             .chain(forward_sender_ids(records))
             .filter(|user_id| !context.names.contains_key(user_id))
             .collect();
-        for (user_id, name) in resolve_names(self.app.read(cx), &unnamed_ids) {
+        // `context.names` already holds every locally known name, so only the store is left.
+        for (user_id, name) in stored_names(&self.app.read(cx).store, &unnamed_ids) {
             context.names.entry(user_id).or_insert(name);
         }
         for record in records {
@@ -1136,7 +1162,7 @@ impl ConversationView {
         let Some(newest_cached) = newest_cached else {
             return;
         };
-        let Some(my_user_id) = self.row_context(cx).my_user_id else {
+        let Some(my_user_id) = self.my_user_id(cx) else {
             return;
         };
         let store = self.app.read(cx).store.clone();

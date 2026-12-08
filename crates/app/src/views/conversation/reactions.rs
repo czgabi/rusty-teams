@@ -152,7 +152,7 @@ impl ConversationView {
             self.show_notice("Read-only mode: reaction not sent", cx);
             return ReactionAttempt::Blocked;
         }
-        let my_user_id = self.row_context(cx).my_user_id;
+        let my_user_id = self.my_user_id(cx);
         let Some(mut record) = store
             .messages_by_id(&conversation_id, &[message_id.to_owned()])
             .ok()
@@ -172,7 +172,7 @@ impl ConversationView {
         if only_add && !added {
             return ReactionAttempt::AlreadyThere;
         }
-        let skin_tone = teams_core::skin_tone(&store);
+        let skin_tone = self.skin_tone(cx);
         let wanted = if added {
             wanted
         } else {
@@ -271,7 +271,7 @@ impl ConversationView {
             );
         }
         if outcome.is_ok() {
-            let my_user_id = self.row_context(cx).my_user_id;
+            let my_user_id = self.my_user_id(cx);
             if let Some(mut record) = store
                 .messages_by_id(conversation_id, &[message_id.to_owned()])
                 .ok()

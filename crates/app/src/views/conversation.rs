@@ -225,6 +225,15 @@ struct Current {
     window_request: Option<String>,
 }
 
+/// Read once instead of on every rebuild, send and reaction. Cleared when the chat list, the
+/// directory or account settings change (see `on_app_event`).
+#[derive(Default)]
+struct RowConstants {
+    my_user_id: Option<String>,
+    skin_tone: Option<u8>,
+    names: Option<HashMap<String, String>>,
+}
+
 struct ReactionDetails {
     message_key: String,
     anchor_glyph: String,
@@ -269,6 +278,7 @@ pub struct ConversationView {
     pending_outgoing: HashMap<String, Outgoing>,
     sent_previews: VecDeque<(String, Vec<LocalImage>)>,
     pending_reactions: PendingReactions,
+    row_constants: RefCell<RowConstants>,
     downloads: Downloads,
     hovered_message: Option<String>,
     hover_leave_serial: u64,
@@ -823,6 +833,7 @@ impl ConversationView {
             pending_outgoing: HashMap::new(),
             sent_previews: VecDeque::new(),
             pending_reactions: HashMap::new(),
+            row_constants: RefCell::default(),
             downloads: Downloads::default(),
             hovered_message: None,
             hover_leave_serial: 0,
@@ -979,6 +990,8 @@ impl ConversationView {
                 self.start_fetch(cx)
             }
             AppEvent::Directory => {
+                // `me` comes from the directory.
+                self.forget_row_constants();
                 self.refresh_reactor_names(cx);
                 cx.notify();
             }
@@ -1002,7 +1015,12 @@ impl ConversationView {
             | AppEvent::FollowedStatus { .. }
             | AppEvent::OrgMessage(_)
             | AppEvent::Call => {}
-            AppEvent::Refresh | AppEvent::LiveMeeting => cx.notify(),
+            AppEvent::Refresh => {
+                // A skin tone change arrives as a plain refresh.
+                self.forget_row_constants();
+                cx.notify();
+            }
+            AppEvent::LiveMeeting => cx.notify(),
             AppEvent::Saved => cx.notify(),
             AppEvent::Translation | AppEvent::ChatSettings => self.rebuild(false, cx),
             AppEvent::Pins(conversation_id) => self.on_pins_changed(conversation_id, cx),
@@ -1023,6 +1041,8 @@ impl ConversationView {
                 }
             }
             AppEvent::Sidebar => {
+                // Members and names come from the chat list; a sync may also bring the skin tone.
+                self.forget_row_constants();
                 self.reload_channel_tabs(cx);
                 self.mark_read(ReadTrigger::Incoming, cx);
                 self.refresh_reactor_names(cx);
@@ -1164,7 +1184,7 @@ impl ConversationView {
 
     fn own_record(&self, message_id: &str, cx: &App) -> Option<MessageRecord> {
         let conversation_id = self.conversation_id()?;
-        let my_user_id = self.row_context(cx).my_user_id?;
+        let my_user_id = self.my_user_id(cx)?;
         self.app
             .read(cx)
             .store
