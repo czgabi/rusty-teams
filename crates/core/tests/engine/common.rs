@@ -83,6 +83,7 @@ pub(crate) struct Fake {
     pub(crate) failing_team: Mutex<Option<String>>,
     pub(crate) failing_cards: Mutex<bool>,
     pub(crate) chat_calls: Mutex<usize>,
+    pub(crate) chat_messages_fail: Mutex<bool>,
     pub(crate) chat_page_calls: Mutex<usize>,
     pub(crate) team_calls: Mutex<usize>,
     pub(crate) team_threads: Mutex<Vec<String>>,
@@ -315,6 +316,9 @@ impl Remote for Handle {
             self.chat_messages.lock().unwrap().push(message);
         }
         drop(lagging);
+        if *self.chat_messages_fail.lock().unwrap() {
+            return Err(Error::Unsupported("forced failure"));
+        }
         let mut matching: Vec<Message> = self
             .chat_messages
             .lock()

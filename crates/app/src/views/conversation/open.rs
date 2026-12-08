@@ -70,8 +70,10 @@ impl ConversationView {
             mode,
             loaded_count: 0,
             has_older: false,
+            more_cached: false,
             loading_older: false,
-            older_blocked: false,
+            older_failures: 0,
+            older_retry_at: None,
             fetched: false,
             quiet_retries: 0,
             first_unread,
@@ -706,7 +708,6 @@ impl ConversationView {
                 )
             }),
             syncing_messages: current.sync.messages,
-            older_blocked: current.older_blocked,
             can_load_older: self.app.read(cx).engine.is_some(),
             start: self.start_info(cx),
         })
@@ -752,6 +753,7 @@ impl ConversationView {
             current.loaded_count = records.len();
         }
         current.has_older = built.has_older;
+        current.more_cached = loaded.more_cached;
         let in_feed = current.mode == ViewMode::ThreadList;
         let appear_scope = format!("{}/{:?}", plan.conversation_id, current.mode);
         let appear_live =
@@ -1313,15 +1315,27 @@ impl ConversationView {
         if self.is_detached() {
             return self.request_window_page(WindowDirection::Backward, cx);
         }
-        let Some(engine) = self.app.read(cx).engine.clone() else {
-            return;
-        };
+        let engine = self.app.read(cx).engine.clone();
         let Some(current) = self.current.as_mut() else {
             return;
         };
-        if current.loading_older || current.older_blocked || !current.has_older {
+        if current.loading_older || !current.has_older {
             return;
         }
+        if current.more_cached {
+            current.loaded_limit = current.loaded_count + OLDER_CACHED_ROWS;
+            self.anchor_older();
+            return self.rebuild(false, cx);
+        }
+        if current
+            .older_retry_at
+            .is_some_and(|retry_at| Instant::now() < retry_at)
+        {
+            return;
+        }
+        let Some(engine) = engine else {
+            return;
+        };
         current.loading_older = true;
         let conversation_id = current.selection.conversation_id().to_owned();
         let task_id = conversation_id.clone();
@@ -1352,36 +1366,49 @@ impl ConversationView {
         }
         current.loading_older = false;
         match result {
-            Ok(Ok(records)) if !records.is_empty() => {
-                app_base::diagnostics::record(&format!(
-                    "chat: older page, {} messages",
-                    records.len()
-                ));
-                current.loaded_limit = current.loaded_count + records.len();
-                self.older_anchor = self
-                    .rows
-                    .borrow()
-                    .iter()
-                    .find(|row| matches!(row, Row::Message(_) | Row::Post(_)))
-                    .map(|row| row.key().to_owned());
+            Ok(Ok(records)) => {
+                current.older_failures = 0;
+                current.older_retry_at = None;
+                if records.is_empty() {
+                    app_base::diagnostics::record("chat: no older messages");
+                } else {
+                    app_base::diagnostics::record(&format!(
+                        "chat: older page, {} messages",
+                        records.len()
+                    ));
+                    current.loaded_limit = current.loaded_count + records.len();
+                    self.anchor_older();
+                }
             }
-            Ok(Ok(_)) => {
-                app_base::diagnostics::record("chat: no older messages");
-                current.older_blocked = true;
-            }
-            Ok(Err(error)) => {
-                app_base::diagnostics::record(&format!(
-                    "chat: older page failed: {}",
-                    short_error(&error)
-                ));
-                current.older_blocked = true;
-                self.notice = Some(format!(
-                    "Could not load older messages: {}",
-                    short_error(&error)
-                ));
-            }
-            Err(_) => current.older_blocked = true,
+            Ok(Err(error)) => self.fail_older(short_error(&error), cx),
+            Err(error) => self.fail_older(short_error(&error), cx),
         }
         self.rebuild(false, cx);
+    }
+    /// Keeps the loader row and tries again later, while it is still in view.
+    fn fail_older(&mut self, error: String, cx: &mut Context<Self>) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        let delay = older_retry_delay(current.older_failures);
+        current.older_failures += 1;
+        current.older_retry_at = Some(Instant::now() + delay);
+        app_base::diagnostics::record(&format!("chat: older page failed: {error}"));
+        if current.older_failures == 1 {
+            self.notice = Some(format!("Could not load older messages: {error}"));
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+    fn anchor_older(&mut self) {
+        self.older_anchor = self
+            .rows
+            .borrow()
+            .iter()
+            .find(|row| matches!(row, Row::Message(_) | Row::Post(_)))
+            .map(|row| row.key().to_owned());
     }
 }
