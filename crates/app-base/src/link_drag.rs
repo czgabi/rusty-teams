@@ -67,7 +67,8 @@ mod windows_drag {
     };
     use windows::Win32::UI::Shell::{SHCreateDataObject, SHDoDragDrop};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, SM_CXDRAG, SM_CYDRAG, SM_SWAPBUTTON,
+        GA_ROOT, GetAncestor, GetCursorPos, GetSystemMetrics, SM_CXDRAG, SM_CYDRAG, SM_SWAPBUTTON,
+        WindowFromPoint,
     };
     use windows::core::{Owned, PCWSTR, Result, w};
 
@@ -89,16 +90,21 @@ mod windows_drag {
         unsafe { GetAsyncKeyState(i32::from(button.0)) < 0 }
     }
 
-    /// Where the pointer is now, in `window`'s logical coordinates.
+    /// Where the pointer is now, in `window`'s logical coordinates, or `None` when it is not
+    /// over `window` (another window, or one on top of it, is under the pointer).
     pub fn cursor_position(window: &Window) -> Option<Point<Pixels>> {
         let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
         else {
             return None;
         };
+        let hwnd = HWND(handle.hwnd.get() as _);
         let mut cursor = POINT::default();
         unsafe {
             GetCursorPos(&mut cursor).ok()?;
-            if !ScreenToClient(HWND(handle.hwnd.get() as _), &mut cursor).as_bool() {
+            if GetAncestor(WindowFromPoint(cursor), GA_ROOT) != hwnd {
+                return None;
+            }
+            if !ScreenToClient(hwnd, &mut cursor).as_bool() {
                 return None;
             }
         }
@@ -110,9 +116,9 @@ mod windows_drag {
     }
 
     /// Runs the system drag loop with `url` until it is dropped or the drag is cancelled.
-    /// The loop is modal: call it from the UI thread, outside any window event. It pumps the
-    /// thread's messages, so window events and (with the gpui-pre-windows patch
-    /// `nested-foreground-tasks.patch`) foreground tasks keep running until the drop.
+    /// The loop is modal: call it from a foreground task, outside any window event and App
+    /// borrow. It pumps the thread's messages, so window events and (with the gpui-pre-windows
+    /// patch `nested-foreground-tasks.patch`) foreground tasks keep running until the drop.
     pub fn drag_url(url: &str) {
         if let Err(error) = unsafe { drag(url) } {
             log::warn!("link drag failed: {error}");
@@ -129,6 +135,8 @@ mod windows_drag {
             set_bytes(&data, registered(w!("UniformResourceLocator"))?, &ansi)?;
             let window = GetActiveWindow();
             let window = (!window.is_invalid()).then_some(window);
+            // Foreground tasks run nested in the loop. The caller holds no App borrow.
+            gpui_windows::allow_nested_dispatch();
             // No drop source of our own: the shell's default one ends the drag on button-up
             // and cancels it on Escape.
             SHDoDragDrop(

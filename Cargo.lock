@@ -321,6 +321,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "gpui-kit",
+ "gpui-pre-windows",
  "image",
  "ksni",
  "libc",

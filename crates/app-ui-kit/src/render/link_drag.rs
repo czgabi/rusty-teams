@@ -165,7 +165,8 @@ mod windows_drag {
                 }
                 cx.update(|window, cx| {
                     // GPUI still has the pointer where the release above put it: move it back
-                    // to where it is, so hover and the cursor follow it again.
+                    // to where it is, so hover and the cursor follow it again. Not when another
+                    // window is under it: GPUI's pointer stays outside, so nothing hovers.
                     if let Some(position) = app_base::link_drag::cursor_position(window) {
                         let moved = MouseMoveEvent {
                             position,

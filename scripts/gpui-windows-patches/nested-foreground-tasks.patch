@@ -1,3 +1,82 @@
+Foreground tasks keep running inside a task's modal loop (OLE drag and drop).
+The app calls gpui_windows::allow_nested_dispatch() right before the loop; see its doc comment.
+Wake-up coalescing (`wake_posted`) is unchanged otherwise. Rule: no message pumping inside an
+App borrow, nested tasks update the App themselves.
+
+diff -ruN a/src/dispatcher.rs b/src/dispatcher.rs
+--- a/src/dispatcher.rs
++++ b/src/dispatcher.rs
+@@ -1,7 +1,11 @@
+ use std::{
++    cell::RefCell,
+     ffi::c_void,
+     ptr::NonNull,
+-    sync::atomic::{AtomicBool, Ordering},
++    sync::{
++        Arc, Weak,
++        atomic::{AtomicBool, Ordering},
++    },
+     thread::{ThreadId, current},
+     time::Duration,
+ };
+@@ -98,6 +102,46 @@
+     }
+ }
+ 
++thread_local! {
++    static MAIN_THREAD_DISPATCHER: RefCell<Weak<WindowsDispatcher>> =
++        const { RefCell::new(Weak::new()) };
++}
++
++pub(crate) fn set_main_thread_dispatcher(dispatcher: &Arc<WindowsDispatcher>) {
++    MAIN_THREAD_DISPATCHER.set(Arc::downgrade(dispatcher));
++}
++
++/// Lets foreground tasks run nested inside a modal loop that the calling task is about to run
++/// (OLE drag and drop: `DoDragDrop`, `SHDoDragDrop`). Call it on the main thread from that
++/// task, right before the loop.
++///
++/// While a foreground task runs, `wake_posted` stays true, so tasks queued meanwhile post no
++/// wake-up message and would wait until the task returns. This posts that wake-up now: the
++/// modal loop dispatches it and `run_foreground_task` runs nested. Each nested turn ends with
++/// the flag cleared, so later dispatches keep posting (still one message at a time) until
++/// the loop returns. A nested turn leaves input messages to the modal loop.
++///
++/// Rule: never pump messages inside an App borrow (`update`, a window or entity callback).
++/// Nested tasks update the App themselves and would hit that borrow. Run the modal loop from
++/// a task between awaits, with nothing borrowed.
++pub fn allow_nested_dispatch() {
++    let Some(dispatcher) = MAIN_THREAD_DISPATCHER.with_borrow(Weak::upgrade) else {
++        return;
++    };
++    dispatcher.wake_posted.store(true, Ordering::Release);
++    let posted = unsafe {
++        PostMessageW(
++            Some(dispatcher.platform_window_handle.as_raw()),
++            WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
++            WPARAM(dispatcher.validation_number),
++            LPARAM(0),
++        )
++    };
++    if posted.log_err().is_none() {
++        dispatcher.wake_posted.store(false, Ordering::Release);
++    }
++}
++
+ impl PlatformDispatcher for WindowsDispatcher {
+     fn is_main_thread(&self) -> bool {
+         current().id() == self.main_thread_id
+diff -ruN a/src/gpui_windows.rs b/src/gpui_windows.rs
+--- a/src/gpui_windows.rs
++++ b/src/gpui_windows.rs
+@@ -38,6 +38,7 @@
+ pub(crate) use window::*;
+ pub(crate) use wrapper::*;
+ 
++pub use dispatcher::allow_nested_dispatch;
+ pub use platform::WindowsPlatform;
+ 
+ pub(crate) use windows::Win32::Foundation::HWND;
 diff -ruN a/src/platform.rs b/src/platform.rs
 --- a/src/platform.rs
 +++ b/src/platform.rs
@@ -14,46 +93,39 @@ diff -ruN a/src/platform.rs b/src/platform.rs
                          process_message(&msg);
                      }
 -                    while peek_msg(&mut msg, PM_QS_INPUT) {
-+                    // A nested run is inside a task's modal loop (OLE drag and drop): the input
-+                    // is that loop's, it must not be dispatched from here.
++                    // A nested turn runs inside a task's modal loop (OLE drag and drop, see
++                    // `allow_nested_dispatch`): the input is that loop's, do not dispatch it here.
 +                    while !turn.nested && peek_msg(&mut msg, PM_QS_INPUT) {
                          process_message(&msg);
                      }
                      // Allow the main loop to process other gpui events before going back into `run_foreground_task`
-@@ -1288,7 +1291,13 @@
-                 }
-                 let mut main_receiver = self.main_receiver.clone();
-                 match main_receiver.try_pop() {
--                    Ok(Some(runnable)) => WindowsDispatcher::execute_runnable(runnable),
-+                    Ok(Some(runnable)) => {
-+                        // Cleared while a task runs, so a task that runs a modal loop (OLE drag
-+                        // and drop) does not hold back the wake-up for tasks queued meanwhile:
-+                        // that loop dispatches the posted message and they run nested.
-+                        self.dispatcher.wake_posted.store(false, Ordering::Release);
-+                        WindowsDispatcher::execute_runnable(runnable)
-+                    }
-                     _ => break 'timeout_loop,
+@@ -1293,7 +1296,9 @@
                  }
              }
-@@ -1298,15 +1307,13 @@
+ 
+-            // Someone could enqueue a Runnable here. The flag is still true, so they will not PostMessage.
++            // Someone could enqueue a Runnable here. The flag is usually still true, so they will
++            // not PostMessage (after a nested turn, see `allow_nested_dispatch`, it is already
++            // false, which costs at most one extra wake-up).
+             // We need to check for those Runnables after we clear the flag.
              self.dispatcher.wake_posted.store(false, Ordering::Release);
              let mut main_receiver = self.main_receiver.clone();
-             match main_receiver.try_pop() {
--                Ok(Some(runnable)) => {
--                    self.dispatcher.wake_posted.store(true, Ordering::Release);
--
--                    WindowsDispatcher::execute_runnable(runnable);
--                }
-+                // The flag stays cleared while the task runs, see above.
-+                Ok(Some(runnable)) => WindowsDispatcher::execute_runnable(runnable),
-                 _ => break 'tasks,
-             }
-         }
+@@ -1749,11 +1754,13 @@
+             creation_context.inner = Some(Err(anyhow!("missing main sender")));
+             return LRESULT(0);
+         };
+-        creation_context.dispatcher = Some(Arc::new(WindowsDispatcher::new(
++        let dispatcher = Arc::new(WindowsDispatcher::new(
+             main_sender,
+             hwnd,
+             creation_context.validation_number,
+-        )));
++        ));
++        set_main_thread_dispatcher(&dispatcher);
++        creation_context.dispatcher = Some(dispatcher);
  
-+        drop(turn);
-         Some(0)
-     }
- 
+         return match WindowsPlatformInner::new(creation_context) {
+             Ok(inner) => {
 @@ -1828,6 +1835,29 @@
      Ok((username, password))
  }

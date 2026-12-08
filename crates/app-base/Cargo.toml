@@ -57,6 +57,8 @@ libpulse-simple-binding = "2.29.0"
 tray-icon = { version = "0.21", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+# The local patch (scripts/gpui-windows-patches) adds allow_nested_dispatch for the link drag.
+gpui-pre-windows = "=0.3.8"
 libc = "0.2"
 rodio = { version = "0.22", default-features = false, features = ["playback", "mp3"] }
 windows = { version = "0.62", features = [
