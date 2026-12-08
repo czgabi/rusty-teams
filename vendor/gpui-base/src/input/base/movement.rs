@@ -1,5 +1,5 @@
 use crate::input::InputModeKind;
-use gpui::{Context, Pixels, Point, Window};
+use gpui::{Action, App, Context, Pixels, Point, Window};
 use sum_tree::Bias;
 
 use crate::input::{
@@ -174,16 +174,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         (new_offset, new_affinity)
     }
 
-    /// Extend to the document edge when there is no further visual row. Plain
-    /// movement retains its column there, but selection must still reach the
-    /// remaining text on the first or last row.
-    pub(super) fn vertical_selection_target(
+    /// Like [`Self::vertical_target`], but go to the start (up) or end (down) of
+    /// the text when there is no further visual row, as browsers and most
+    /// editors do. Used by Up / Down and Shift+Up / Shift+Down; page moves keep
+    /// their column.
+    pub(super) fn vertical_edge_target(
         &self,
         offset: usize,
         column_anchor: Option<(Pixels, usize)>,
         line_end_affinity: bool,
         move_lines: isize,
     ) -> (usize, bool) {
+        if self.is_single_line() {
+            return (if move_lines < 0 { 0 } else { self.text.len() }, false);
+        }
         let target = self.vertical_target(offset, column_anchor, line_end_affinity, move_lines);
         if self.last_layout.is_some() {
             let row = |offset, affinity| {
@@ -240,15 +244,18 @@ impl<M: InputModeKind> InputBaseState<M> {
     ///
     /// When `collapse` is set, a non-empty selection first collapses to just
     /// outside its start (up) or end (down) before moving, otherwise the cursor
-    /// offset is used.
+    /// offset is used. With `to_edge`, a cursor on the first (up) or last (down)
+    /// visual row goes to the start or end of the text, see
+    /// [`Self::vertical_edge_target`]; single-line inputs only move that way.
     fn move_vertical(
         &mut self,
         move_lines: isize,
         collapse: bool,
+        to_edge: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_single_line() {
+        if self.is_single_line() && !to_edge {
             return;
         }
         self.pause_blink_cursor(cx);
@@ -281,7 +288,11 @@ impl<M: InputModeKind> InputBaseState<M> {
                 };
                 let anchor =
                     anchor.or_else(|| s.preferred_column_for_with_affinity(effective, affinity));
-                let (offset, affinity) = s.vertical_target(effective, anchor, affinity, move_lines);
+                let (offset, affinity) = if to_edge {
+                    s.vertical_edge_target(effective, anchor, affinity, move_lines)
+                } else {
+                    s.vertical_target(effective, anchor, affinity, move_lines)
+                };
                 (offset, anchor, affinity)
             },
             Some(direction),
@@ -346,16 +357,66 @@ impl<M: InputModeKind> InputBaseState<M> {
         if M::handle_context_menu_action(self, Box::new(action.clone()), window, cx) {
             return;
         }
+        if self.vertical_key_passes_through(action, -1, window, cx) {
+            cx.propagate();
+            return;
+        }
 
-        self.move_vertical(-1, true, window, cx);
+        let to_edge = self.ime_marked_range.is_none();
+        self.move_vertical(-1, true, to_edge, window, cx);
     }
 
     pub(super) fn down(&mut self, action: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
         if M::handle_context_menu_action(self, Box::new(action.clone()), window, cx) {
             return;
         }
+        if self.vertical_key_passes_through(action, 1, window, cx) {
+            cx.propagate();
+            return;
+        }
 
-        self.move_vertical(1, true, window, cx);
+        let to_edge = self.ime_marked_range.is_none();
+        self.move_vertical(1, true, to_edge, window, cx);
+    }
+
+    /// Whether an Up / Down key (`action`, moving by `move_lines`) should
+    /// bubble to an ancestor instead of moving the caret here.
+    ///
+    /// - A lone caret already at the start (up) or end (down) has nowhere to
+    ///   go, so the key bubbles like it does in [`Self::left`].
+    /// - Single-line inputs had no Up / Down handler before, so lists, pickers
+    ///   and number inputs around them got every press. They still do when
+    ///   another binding in the focused context stack claims the keystroke,
+    ///   and while IME text is marked.
+    pub(super) fn vertical_key_passes_through(
+        &self,
+        action: &dyn Action,
+        move_lines: isize,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        if self.ime_marked_range.is_some() {
+            return self.is_single_line();
+        }
+        let edge = if move_lines < 0 { 0 } else { self.text.len() };
+        if self.selections.is_single()
+            && self.active_selection().is_empty()
+            && self.cursor() == edge
+        {
+            return true;
+        }
+        if !self.is_single_line() {
+            return false;
+        }
+        let context_stack = window.context_stack();
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        keymap.bindings_for_action(action).any(|own| {
+            let (bindings, _) = keymap.bindings_for_input(own.keystrokes(), &context_stack);
+            bindings
+                .iter()
+                .any(|binding| !binding.action().partial_eq(action))
+        })
     }
 
     pub(super) fn page_up(&mut self, _: &MovePageUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,7 +429,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
 
         let display_lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
-        self.move_vertical(-display_lines, false, window, cx);
+        self.move_vertical(-display_lines, false, false, window, cx);
     }
 
     pub(super) fn page_down(
@@ -386,7 +447,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
 
         let display_lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
-        self.move_vertical(display_lines, false, window, cx);
+        self.move_vertical(display_lines, false, false, window, cx);
     }
 
     pub(super) fn home(&mut self, _: &MoveHome, window: &mut Window, cx: &mut Context<Self>) {

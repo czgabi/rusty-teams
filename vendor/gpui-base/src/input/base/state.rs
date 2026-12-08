@@ -1364,13 +1364,19 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_all_cursors_to(|s, sel| s.next_boundary(sel.cursor_offset()), cx);
     }
 
-    pub(super) fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_single_line() {
+    pub(super) fn select_up(
+        &mut self,
+        action: &SelectUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vertical_key_passes_through(action, -1, window, cx) {
+            cx.propagate();
             return;
         }
         self.select_all_cursors_to_with_affinity(
             |s, sel| {
-                s.vertical_selection_target(
+                s.vertical_edge_target(
                     sel.cursor_offset(),
                     sel.column_anchor,
                     s.line_end_affinity_for(sel),
@@ -1382,13 +1388,19 @@ impl<M: InputModeKind> InputBaseState<M> {
         );
     }
 
-    pub(super) fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_single_line() {
+    pub(super) fn select_down(
+        &mut self,
+        action: &SelectDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vertical_key_passes_through(action, 1, window, cx) {
+            cx.propagate();
             return;
         }
         self.select_all_cursors_to_with_affinity(
             |s, sel| {
-                s.vertical_selection_target(
+                s.vertical_edge_target(
                     sel.cursor_offset(),
                     sel.column_anchor,
                     s.line_end_affinity_for(sel),
@@ -4518,12 +4530,12 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             .on_action(window.listener_for(&entity, InputBaseState::right))
             .on_action(window.listener_for(&entity, InputBaseState::select_left))
             .on_action(window.listener_for(&entity, InputBaseState::select_right))
+            .on_action(window.listener_for(&entity, InputBaseState::up))
+            .on_action(window.listener_for(&entity, InputBaseState::down))
+            .on_action(window.listener_for(&entity, InputBaseState::select_up))
+            .on_action(window.listener_for(&entity, InputBaseState::select_down))
             .when(self.is_multi_line(), |this| {
-                this.on_action(window.listener_for(&entity, InputBaseState::up))
-                    .on_action(window.listener_for(&entity, InputBaseState::down))
-                    .on_action(window.listener_for(&entity, InputBaseState::select_up))
-                    .on_action(window.listener_for(&entity, InputBaseState::select_down))
-                    .on_action(window.listener_for(&entity, InputBaseState::page_up))
+                this.on_action(window.listener_for(&entity, InputBaseState::page_up))
                     .on_action(window.listener_for(&entity, InputBaseState::page_down))
                     .on_action(window.listener_for(&entity, InputBaseState::add_cursor_above))
                     .on_action(window.listener_for(&entity, InputBaseState::add_cursor_below))
@@ -9103,6 +9115,129 @@ mod tests {
                 assert_eq!(state.cursor(), 4);
             });
         });
+    }
+
+    #[gpui::test]
+    fn test_up_down_on_the_first_and_last_row_jump_to_the_text_edges(cx: &mut TestAppContext) {
+        let text = format!(
+            "top
+{}",
+            "a ".repeat(300)
+        );
+        let len = text.len();
+        let view = InputView::build_textarea(cx, move |state| state.rows(4).default_value(text));
+        let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                let rows = state.last_layout.as_ref().unwrap().lines[1]
+                    .wrapped_lines
+                    .iter()
+                    .map(|row| row.len)
+                    .collect::<Vec<_>>();
+                assert!(rows.len() > 2, "{rows:?}");
+
+                state.set_selected_range(2..2, cx);
+                state.up(&MoveUp, window, cx);
+                assert_eq!(state.cursor(), 0);
+                // At the start already: nothing to move.
+                state.up(&MoveUp, window, cx);
+                assert_eq!(state.cursor(), 0);
+
+                // A soft-wrapped row is a row: Down from the first row of the long
+                // line stays on that line instead of jumping to the end.
+                state.set_selected_range(6..6, cx);
+                state.down(&MoveDown, window, cx);
+                assert!(state.cursor() < 4 + rows[0] + rows[1], "{}", state.cursor());
+
+                let last_row_start = len - rows.last().unwrap();
+                state.set_selected_range(last_row_start + 1..last_row_start + 1, cx);
+                state.down(&MoveDown, window, cx);
+                assert_eq!(state.cursor(), len);
+
+                state.set_selected_range(1..1, cx);
+                state.select_up(&SelectUp, window, cx);
+                assert_eq!(state.selected_range(), 0..1);
+                state.set_selected_range(last_row_start..last_row_start, cx);
+                state.select_down(&SelectDown, window, cx);
+                assert_eq!(state.selected_range(), last_row_start..len);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_single_line_up_down_jump_to_the_text_edges(cx: &mut TestAppContext) {
+        let view = InputView::build(cx, |state| state.default_value("hello"));
+        let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
+        visual.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.focus_handle(cx).focus(window, cx);
+                state.set_selected_range(2..2, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        visual.simulate_keystrokes("up");
+        view.input
+            .read_with(&visual, |state, _| assert_eq!(state.cursor(), 0));
+        visual.simulate_keystrokes("down");
+        view.input
+            .read_with(&visual, |state, _| assert_eq!(state.cursor(), 5));
+        visual.simulate_keystrokes("shift-up");
+        view.input
+            .read_with(&visual, |state, _| assert_eq!(state.selected_range(), 0..5));
+    }
+
+    /// A list or picker that binds Up / Down around a single-line input keeps
+    /// getting the keys, as before the input handled them.
+    #[gpui::test]
+    fn test_single_line_up_down_leave_an_ancestor_binding_alone(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        struct Picker(Entity<InputBaseState<InputMode>>, Rc<Cell<usize>>);
+        impl Render for Picker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let hits = self.1.clone();
+                div()
+                    .key_context("TestPicker")
+                    .on_action(move |_: &crate::actions::SelectUp, _, _| hits.set(hits.get() + 1))
+                    .child(self.0.clone())
+            }
+        }
+
+        let hits = Rc::new(Cell::new(0));
+        let mut input = None;
+        let window = cx.update(|cx| {
+            cx.set_global(Theme::default());
+            super::super::init(cx);
+            cx.bind_keys([gpui::KeyBinding::new(
+                "up",
+                crate::actions::SelectUp,
+                Some("TestPicker"),
+            )]);
+            let hits = hits.clone();
+            cx.open_window(Default::default(), |window, cx| {
+                let state =
+                    cx.new(|cx| crate::input::InputState::new(window, cx).default_value("hello"));
+                input = Some(state.clone());
+                cx.new(|_| Picker(state, hits))
+            })
+            .unwrap()
+        });
+        let input = input.unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.focus_handle(cx).focus(window, cx);
+                state.set_selected_range(2..2, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        visual.simulate_keystrokes("up");
+        assert_eq!(hits.get(), 1);
+        input.read_with(&visual, |state, _| assert_eq!(state.cursor(), 2));
+        // Down has no ancestor binding here, so the input still jumps.
+        visual.simulate_keystrokes("down");
+        input.read_with(&visual, |state, _| assert_eq!(state.cursor(), 5));
     }
 
     #[gpui::test]

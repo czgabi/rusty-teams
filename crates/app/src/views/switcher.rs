@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, MoveDown, MoveUp},
     v_flex,
 };
 use std::collections::{HashMap, HashSet};
@@ -434,11 +434,24 @@ impl Switcher {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "down" => self.highlighted = clamp_highlight(self.highlighted, 1, self.result_count()),
-            "up" => self.highlighted = clamp_highlight(self.highlighted, -1, self.result_count()),
+            "down" => self.step(1, cx),
+            "up" => self.step(-1, cx),
             "escape" => cx.emit(SwitcherEvent::Close),
-            _ => return,
+            _ => {}
         }
+    }
+
+    /// Up / Down in the query field move the highlight. The field moves its
+    /// caret on Up / Down, so this runs in the capture phase.
+    fn on_vertical_action(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
+        if self.input.focus_handle(cx).is_focused(window) {
+            self.step(delta, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.highlighted = clamp_highlight(self.highlighted, delta, self.result_count());
         self.rows_scroll.scroll_to_item(row_position(
             &self.results,
             self.people.len(),
@@ -710,6 +723,12 @@ impl Render for Switcher {
                     .overflow_hidden()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .on_key_down(cx.listener(Self::on_key_down))
+                    .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                        this.on_vertical_action(-1, window, cx)
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        this.on_vertical_action(1, window, cx)
+                    }))
                     .child(
                         h_flex()
                             .p(px(8.))

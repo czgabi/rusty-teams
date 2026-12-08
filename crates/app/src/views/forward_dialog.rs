@@ -3,7 +3,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, MoveDown, MoveUp},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -156,16 +156,24 @@ impl ForwardDialog {
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(ForwardDialogEvent::Close),
-            "down" if self.target.is_none() => {
-                self.highlighted = clamp_highlight(self.highlighted, 1, self.results.len());
-                cx.notify();
-            }
-            "up" if self.target.is_none() => {
-                self.highlighted = clamp_highlight(self.highlighted, -1, self.results.len());
-                cx.notify();
-            }
+            "down" if self.target.is_none() => self.step(1, cx),
+            "up" if self.target.is_none() => self.step(-1, cx),
             _ => {}
         }
+    }
+
+    /// Up / Down in the search field move the highlight. The field moves its
+    /// caret on Up / Down, so this runs in the capture phase.
+    fn on_vertical_action(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
+        if self.target.is_none() && self.search.focus_handle(cx).is_focused(window) {
+            self.step(delta, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.highlighted = clamp_highlight(self.highlighted, delta, self.results.len());
+        cx.notify();
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
@@ -509,6 +517,12 @@ impl Render for ForwardDialog {
                     .text_color(theme::text())
                     .occlude()
                     .on_key_down(cx.listener(Self::on_key_down))
+                    .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                        this.on_vertical_action(-1, window, cx)
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        this.on_vertical_action(1, window, cx)
+                    }))
                     .child(self.header(cx))
                     .child(self.target_field(cx))
                     .child(self.list(cx))
