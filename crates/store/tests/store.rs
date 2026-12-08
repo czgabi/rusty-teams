@@ -1043,7 +1043,10 @@ fn seeded_page(store: &Store) -> Vec<MessageRecord> {
         linked,
         html_message("c1", "m3", 3, "Ada Example", "<p>see you</p>"),
     ];
-    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(3, 3));
+    assert_eq!(
+        store.upsert_changed_messages(&page).unwrap().counts,
+        counts(3, 3)
+    );
     page
 }
 
@@ -1051,7 +1054,10 @@ fn seeded_page(store: &Store) -> Vec<MessageRecord> {
 fn an_unchanged_page_writes_nothing() {
     let store = Store::open_in_memory().unwrap();
     let mut page = seeded_page(&store);
-    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(0, 0));
+    assert_eq!(
+        store.upsert_changed_messages(&page).unwrap().counts,
+        counts(0, 0)
+    );
 
     // A listing without links, subject or importance, and with sub-millisecond times, leaves
     // the same row behind, so it is not a change either.
@@ -1059,7 +1065,10 @@ fn an_unchanged_page_writes_nothing() {
     page[1].subject = None;
     page[1].importance = MessageImportance::Normal;
     page[0].created_at += chrono::Duration::nanoseconds(400);
-    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(0, 0));
+    assert_eq!(
+        store.upsert_changed_messages(&page).unwrap().counts,
+        counts(0, 0)
+    );
     assert_eq!(
         stored_message(&store, "c1", "m2").links_json,
         r#"[{"url":"https://example.com"}]"#
@@ -1072,7 +1081,10 @@ fn an_edited_message_is_updated_and_reindexed() {
     let mut page = seeded_page(&store);
     page[0].body_html = "<p>forecast final</p>".to_owned();
     page[0].edited_at = Some(at(9));
-    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(1, 1));
+    assert_eq!(
+        store.upsert_changed_messages(&page).unwrap().counts,
+        counts(1, 1)
+    );
     let stored = stored_message(&store, "c1", "m1");
     assert_eq!(stored.body_html, "<p>forecast final</p>");
     assert_eq!(stored.edited_at, Some(at(9)));
@@ -1094,7 +1106,10 @@ fn a_reaction_only_change_is_updated_but_not_reindexed() {
     let mut page = seeded_page(&store);
     page[2].reactions_json = r#"[{"key":"like","users":["user-bob"]}]"#.to_owned();
     page[2].attachments_json = r#"[{"id":"file"}]"#.to_owned();
-    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(1, 0));
+    assert_eq!(
+        store.upsert_changed_messages(&page).unwrap().counts,
+        counts(1, 0)
+    );
     let stored = stored_message(&store, "c1", "m3");
     assert_eq!(stored.reactions_json, page[2].reactions_json);
     assert_eq!(stored.attachments_json, page[2].attachments_json);
@@ -1110,7 +1125,10 @@ fn a_deleted_message_is_updated_and_leaves_search() {
     let mut page = seeded_page(&store);
     page[1].deleted = true;
     page[1].body_html = String::new();
-    assert_eq!(store.upsert_changed_messages(&page).unwrap(), counts(1, 1));
+    assert_eq!(
+        store.upsert_changed_messages(&page).unwrap().counts,
+        counts(1, 1)
+    );
     assert!(stored_message(&store, "c1", "m2").deleted);
     assert!(store.search_messages("lunch", None, 10).unwrap().is_empty());
 }
@@ -1123,7 +1141,8 @@ fn a_repeated_message_in_one_page_compares_against_the_earlier_copy() {
     assert_eq!(
         store
             .upsert_changed_messages(&[first, second.clone(), second])
-            .unwrap(),
+            .unwrap()
+            .counts,
         counts(2, 2)
     );
     assert_eq!(

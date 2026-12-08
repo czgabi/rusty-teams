@@ -43,7 +43,7 @@ pub use models::{
     FolderRecord, ImageRecord, MemberRecord, MessageImportance, MessageRecord, OutboxRecord,
     OutboxState, OutboxTarget, ReadHorizonRecord, RecentScope, SearchHit, Sidebar, SidebarTeam,
     SyncState, TeamLayoutRecord, TeamRecord, TeamRights, UNKNOWN_USER_NAME, UnreadSummary,
-    UpsertCounts, is_bot_id,
+    UpsertCounts, Upserted, is_bot_id,
 };
 pub use search::{HIGHLIGHT_END, HIGHLIGHT_START};
 pub use store::{DATA_DIR_NAME, Store, default_database_path, report_slow_locks_to};

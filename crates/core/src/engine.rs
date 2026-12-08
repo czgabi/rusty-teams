@@ -12,7 +12,7 @@ use crate::chat_paging::ChatPaging;
 use crate::error::{Error, Result};
 use crate::events::CoreEvent;
 use crate::folders::FolderSource;
-use crate::links::{LinkPreview, has_stored_links};
+use crate::links::LinkPreview;
 use crate::mapping::{flatten_thread, message_record};
 use crate::people::{DirectoryCache, TagCache};
 use crate::presence::Presence;
@@ -574,44 +574,33 @@ impl<R: Remote> SyncEngine<R> {
             .collect()
     }
 
+    /// Stores `records` of one conversation. The delta holds the rows the store really
+    /// changed, as stored (an empty listing keeps the stored links, subject and importance).
     pub(crate) fn ingest(
         &self,
         conversation_id: &str,
-        mut records: Vec<MessageRecord>,
+        records: Vec<MessageRecord>,
     ) -> Result<Delta> {
+        debug_assert!(
+            records
+                .iter()
+                .all(|record| record.conversation_id == conversation_id)
+        );
         let started = std::time::Instant::now();
-        let ids: Vec<String> = records
-            .iter()
-            .map(|record| record.message_id.clone())
-            .collect();
-        let existing = self.store.messages_by_id(conversation_id, &ids)?;
-        for record in &mut records {
-            if let Some(cached) = existing.get(&record.message_id)
-                && !has_stored_links(&record.links_json)
-            {
-                record.links_json.clone_from(&cached.links_json);
-            }
-        }
-        let upsert_started = std::time::Instant::now();
-        let written = self.store.upsert_changed_messages(&records)?;
-        let upsert = upsert_started.elapsed();
+        let upserted = self.store.upsert_changed_messages(&records)?;
+        let upsert = started.elapsed();
         self.update_chat_preview(&records)?;
-        let received = records.len();
-        let mut delta = Delta::default();
-        for record in sorted(records) {
-            match existing.get(&record.message_id) {
-                None => delta.added.push(record),
-                Some(cached) if *cached != record => delta.updated.push(record),
-                Some(_) => {}
-            }
-        }
+        let delta = Delta {
+            added: sorted(upserted.added),
+            updated: sorted(upserted.updated),
+        };
         let elapsed = started.elapsed();
         if elapsed >= slow_threshold() {
             log::info!(
-                "slow engine ingest: rows={received} changed={} written={} reindexed={} upsert {} ms took {} ms",
-                delta.added.len() + delta.updated.len(),
-                written.written,
-                written.reindexed,
+                "slow engine ingest: rows={} written={} reindexed={} upsert {} ms took {} ms",
+                records.len(),
+                upserted.counts.written,
+                upserted.counts.reindexed,
                 upsert.as_millis(),
                 elapsed.as_millis()
             );

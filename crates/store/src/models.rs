@@ -166,6 +166,16 @@ pub struct UpsertCounts {
     pub reindexed: usize,
 }
 
+/// The rows [`crate::Store::upsert_changed_messages`] wrote, as stored (times in whole
+/// milliseconds, kept subject, importance and links). A row repeated in one call is listed
+/// once, as new when it was not stored before.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Upserted {
+    pub counts: UpsertCounts,
+    pub added: Vec<MessageRecord>,
+    pub updated: Vec<MessageRecord>,
+}
+
 /// An unread chat as the chat list shows it: see [`crate::Store::unread_summaries`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnreadSummary {
