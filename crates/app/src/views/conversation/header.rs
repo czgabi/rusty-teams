@@ -13,7 +13,8 @@ use crate::app_state::Selection;
 use crate::data::{is_one_on_one, one_on_one_bot, others};
 use crate::sidebar_model::{AvatarSpec, Face, group_picture};
 use crate::theme;
-use app_ui_kit::layout::{ISLAND_GAP, RAIL_WIDTH, SIDEBAR_WIDTH};
+use app_ui_kit::layout::{ISLAND_GAP, RAIL_WIDTH};
+use app_ui_kit::sidebar_width;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{button::Button, h_flex, v_flex};
 use teams_core::is_notes_chat;
@@ -69,7 +70,7 @@ impl ConversationView {
             _ => {
                 f32::from(window.viewport_size().width)
                     - RAIL_WIDTH
-                    - SIDEBAR_WIDTH
+                    - sidebar_width::current()
                     - 2. * ISLAND_GAP
             }
         }

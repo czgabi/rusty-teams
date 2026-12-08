@@ -46,7 +46,6 @@ use crate::sidebar_model::{
     team_name_style, visible_channel_ids, wants_older_chats,
 };
 use crate::theme;
-use app_ui_kit::layout::SIDEBAR_WIDTH;
 use gpui_kit::component::input::InputState;
 
 pub(crate) mod channel_filter_bar;
@@ -2298,9 +2297,7 @@ impl Render for SidebarView {
         };
         v_flex()
             .debug_selector(|| "shell/islands/sidebar".into())
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .flex_none()
+            .size_full()
             .bg(theme::surface())
             .rounded(px(10.))
             .overflow_hidden()
