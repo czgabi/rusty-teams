@@ -418,13 +418,16 @@ impl ProfileCard {
     }
 
     fn contact_row(&self, index: usize, row: ContactRow, cx: &mut Context<Self>) -> Stateful<Div> {
-        let copied = self.copied.shows(index);
-        let glyph = match row.kind {
-            _ if copied => IconName::Check,
-            ContactKind::Email => IconName::Mail,
-            ContactKind::WorkPhone => IconName::Phone,
-            ContactKind::MobilePhone => IconName::Smartphone,
-            ContactKind::Office => IconName::MapPin,
+        let copied = self.copied.shows(&row);
+        let glyph = if copied {
+            IconName::Check
+        } else {
+            match row.kind {
+                ContactKind::Email => IconName::Mail,
+                ContactKind::WorkPhone => IconName::Phone,
+                ContactKind::MobilePhone => IconName::Smartphone,
+                ContactKind::Office => IconName::MapPin,
+            }
         };
         let glyph_color = if copied {
             theme::green()
@@ -432,11 +435,12 @@ impl ProfileCard {
             theme::text_muted()
         };
         let copyable = row.kind.copyable();
-        let value = row.value.clone();
+        let copy = row.clone();
         h_flex()
             .id(ElementId::Name(format!("profile-contact-{index}").into()))
             .gap(px(8.))
             .px(px(4.))
+            .py(px(3.))
             .items_center()
             .rounded(px(6.))
             .child(icon(glyph, 14., glyph_color))
@@ -452,19 +456,19 @@ impl ProfileCard {
             .when(copyable, |row| {
                 row.cursor_pointer()
                     .hover(|row| row.bg(theme::row_hover()))
-                    .tooltip(|window, cx| Tooltip::new(tr("common.copy")).build(window, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_contact(index, value.clone(), cx)
-                    }))
+                    .tooltip(|window, cx| Tooltip::new(tr("app_menu.copy")).build(window, cx))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.copy_contact(copy.clone(), cx)),
+                    )
             })
     }
 
     /// Copies a contact value as shown and swaps the row's icon for a check
     /// mark for `COPIED_SHOWN`. The timer holds only a weak handle, so a card
     /// closed meanwhile just ends it.
-    fn copy_contact(&mut self, index: usize, value: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(value));
-        let token = self.copied.mark(index);
+    fn copy_contact(&mut self, row: ContactRow, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(row.value.clone()));
+        let token = self.copied.mark(row);
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED_SHOWN).await;
