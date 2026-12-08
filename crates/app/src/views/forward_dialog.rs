@@ -154,10 +154,13 @@ impl ForwardDialog {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Only bare Up / Down: Shift+Up / Down (and other modified arrows)
+        // belong to the query field, e.g. to select its text.
+        let plain = !event.keystroke.modifiers.modified();
         match event.keystroke.key.as_str() {
             "escape" => cx.emit(ForwardDialogEvent::Close),
-            "down" if self.target.is_none() => self.step(1, cx),
-            "up" if self.target.is_none() => self.step(-1, cx),
+            "down" if plain && self.target.is_none() => self.step(1, cx),
+            "up" if plain && self.target.is_none() => self.step(-1, cx),
             _ => {}
         }
     }

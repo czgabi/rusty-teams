@@ -385,9 +385,14 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// - A lone caret already at the start (up) or end (down) has nowhere to
     ///   go, so the key bubbles like it does in [`Self::left`].
     /// - Single-line inputs had no Up / Down handler before, so lists, pickers
-    ///   and number inputs around them got every press. They still do when
-    ///   another binding in the focused context stack claims the keystroke,
-    ///   and while IME text is marked.
+    ///   and number inputs around them got every press. They still do while IME
+    ///   text is marked, and when a keystroke bound to `action` that is live
+    ///   in the focused context stack (`bindings_for_input` there includes
+    ///   `action`) is also bound to another action in that stack. Bindings of
+    ///   `action` whose context is not in the stack (the `up` -> `SelectUp` of
+    ///   a Select, List or Tree that is not around this input) are skipped.
+    ///   The handler does not know which keystroke fired, so with an ancestor
+    ///   that binds `up` to `SelectUp`, Shift+Up also bubbles to it.
     pub(super) fn vertical_key_passes_through(
         &self,
         action: &dyn Action,
@@ -413,9 +418,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         let keymap = keymap.borrow();
         keymap.bindings_for_action(action).any(|own| {
             let (bindings, _) = keymap.bindings_for_input(own.keystrokes(), &context_stack);
-            bindings
+            let resolves_here = bindings
                 .iter()
-                .any(|binding| !binding.action().partial_eq(action))
+                .any(|binding| binding.action().partial_eq(action));
+            resolves_here
+                && bindings
+                    .iter()
+                    .any(|binding| !binding.action().partial_eq(action))
         })
     }
 

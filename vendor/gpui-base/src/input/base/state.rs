@@ -9187,8 +9187,43 @@ mod tests {
             .read_with(&visual, |state, _| assert_eq!(state.selected_range(), 0..5));
     }
 
+    /// With every gpui-base binding loaded (Select, List, Tree, Combobox bind
+    /// `up` to `SelectUp` in their own contexts), Shift+Up in a plain
+    /// single-line input still selects to the start instead of bubbling.
+    #[gpui::test]
+    fn test_single_line_shift_up_selects_with_all_bindings_loaded(cx: &mut TestAppContext) {
+        let mut input = None;
+        let window = cx.update(|cx| {
+            crate::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let state =
+                    cx.new(|cx| crate::input::InputState::new(window, cx).default_value("hello"));
+                input = Some(state.clone());
+                cx.new(|_| TestRoot(state))
+            })
+            .unwrap()
+        });
+        let input = input.unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.focus_handle(cx).focus(window, cx);
+                state.set_selected_range(2..2, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        visual.simulate_keystrokes("shift-up");
+        input.read_with(&visual, |state, _| assert_eq!(state.selected_range(), 0..2));
+        // The anchor stays at 2.
+        visual.simulate_keystrokes("shift-down");
+        input.read_with(&visual, |state, _| assert_eq!(state.selected_range(), 2..5));
+        visual.simulate_keystrokes("up");
+        input.read_with(&visual, |state, _| assert_eq!(state.cursor(), 0));
+    }
+
     /// A list or picker that binds Up / Down around a single-line input keeps
-    /// getting the keys, as before the input handled them.
+    /// getting the keys, as before the input handled them, with every
+    /// gpui-base binding loaded.
     #[gpui::test]
     fn test_single_line_up_down_leave_an_ancestor_binding_alone(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
@@ -9207,8 +9242,7 @@ mod tests {
         let hits = Rc::new(Cell::new(0));
         let mut input = None;
         let window = cx.update(|cx| {
-            cx.set_global(Theme::default());
-            super::super::init(cx);
+            crate::init(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "up",
                 crate::actions::SelectUp,
