@@ -175,6 +175,8 @@ pub struct AppState {
     pub manage_team: Option<crate::manage_team::ManageTeam>,
     pub scheduled: Vec<ScheduledDraft>,
     pub scheduled_polling: bool,
+    /// Local date of the last scheduled poll: rows say "today" or "tomorrow".
+    pub scheduled_day: chrono::NaiveDate,
     pub saved: SavedSet,
     pub call_history: Vec<teams_core::CallLogEntry>,
     pub calendar_events: Vec<chatsvc::CalendarEvent>,
@@ -377,6 +379,7 @@ impl AppState {
             manage_team: None,
             scheduled: Vec::new(),
             scheduled_polling: false,
+            scheduled_day: chrono::Local::now().date_naive(),
             saved: SavedSet::default(),
             call_history: Vec::new(),
             calendar_events: Vec::new(),

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use gpui_kit::Context;
 use teams_core::ScheduledDraft;
 
@@ -53,6 +53,19 @@ pub fn pending_drafts(drafts: Vec<ScheduledDraft>, now: DateTime<Utc>) -> Vec<Sc
         .collect()
 }
 
+/// Whether a change of the scheduled list can change the rows of `conversation_id`: it shows
+/// scheduled rows now, or it has drafts in the list.
+pub fn scheduled_concerns(
+    conversation_id: &str,
+    shows_scheduled: bool,
+    drafts: &[ScheduledDraft],
+) -> bool {
+    shows_scheduled
+        || drafts
+            .iter()
+            .any(|draft| conversation_of(&draft.inner_thread_id) == conversation_id)
+}
+
 pub fn due_conversations(drafts: &[ScheduledDraft], now: DateTime<Utc>) -> Vec<String> {
     let mut seen = HashSet::new();
     drafts
@@ -83,6 +96,14 @@ impl AppState {
     }
 
     pub fn apply_scheduled(&mut self, drafts: Vec<ScheduledDraft>, cx: &mut Context<Self>) {
+        // The poll and every chat open refresh the list; most of the time nothing changed.
+        if self.set_scheduled(drafts, cx) {
+            self.announce_scheduled(cx);
+        }
+    }
+
+    /// Stores the list, fetches the chats of drafts that came due, and says whether it changed.
+    fn set_scheduled(&mut self, drafts: Vec<ScheduledDraft>, cx: &mut Context<Self>) -> bool {
         let now = Utc::now();
         let delivered = due_conversations(&self.scheduled, now);
         let scheduled = pending_drafts(keep_unconfirmed(drafts, &self.scheduled), now);
@@ -90,11 +111,12 @@ impl AppState {
         self.scheduled = scheduled;
         self.fetch_delivered(delivered);
         self.poll_scheduled(cx);
-        // The poll and every chat open refresh the list; most of the time nothing changed.
-        if changed {
-            cx.emit(AppEvent::Scheduled);
-            cx.notify();
-        }
+        changed
+    }
+
+    fn announce_scheduled(&self, cx: &mut Context<Self>) {
+        cx.emit(AppEvent::Scheduled);
+        cx.notify();
     }
 
     pub fn scheduled_upserted(&mut self, draft: ScheduledDraft, cx: &mut Context<Self>) {
@@ -156,8 +178,13 @@ impl AppState {
     fn tick_scheduled(&mut self, cx: &mut Context<Self>) -> bool {
         let keep_going = !self.scheduled.is_empty();
         self.scheduled_polling = keep_going;
+        let today = Local::now().date_naive();
+        let new_day = std::mem::replace(&mut self.scheduled_day, today) != today;
         let current = self.scheduled.clone();
-        self.apply_scheduled(current, cx);
+        // After midnight "tomorrow" on a scheduled row becomes "today" with the list unchanged.
+        if self.set_scheduled(current, cx) || new_day && !self.scheduled.is_empty() {
+            self.announce_scheduled(cx);
+        }
         self.refresh_scheduled(cx);
         keep_going
     }
@@ -182,6 +209,23 @@ mod tests {
             html: String::new(),
             delivery_state: failed.then(|| "failed".to_owned()),
         }
+    }
+
+    #[test]
+    fn scheduled_changes_concern_a_conversation_with_drafts_or_scheduled_rows() {
+        let drafts = vec![
+            draft("1", "19:chat@thread.v2", 5, false),
+            draft("2", "19:channel@thread.tacv2;messageid=1791", 5, false),
+        ];
+        assert!(scheduled_concerns("19:chat@thread.v2", false, &drafts));
+        assert!(scheduled_concerns(
+            "19:channel@thread.tacv2",
+            false,
+            &drafts
+        ));
+        assert!(!scheduled_concerns("19:other@thread.v2", false, &drafts));
+        // The last draft was sent or deleted: its rows still have to go.
+        assert!(scheduled_concerns("19:other@thread.v2", true, &[]));
     }
 
     #[test]
