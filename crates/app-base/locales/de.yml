@@ -28,6 +28,7 @@ common:
   settings: Einstellungen
   open: Öffnen
   quit: Beenden
+  copy: Kopieren
 notice:
   generic_detail: "Etwas ist schiefgelaufen: %{detail}"
   refused_org_no_sign_in: "%{name} verlangt eine Anmeldung, die Rusty Teams hier noch nicht anzeigen kann, darum ist deine Stammorganisation geöffnet"

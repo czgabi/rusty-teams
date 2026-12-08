@@ -15,11 +15,12 @@ use super::new_meeting_dialog::open_new_meeting_with;
 use super::widgets::icon;
 use crate::app_state::{AppHandle, AppState};
 use crate::data::{Presence, PresenceKind, presence_kind_of};
+use crate::i18n::tr;
 use crate::people::resolve_names;
 use crate::presence_follow::{NOTIFY_WHEN_AVAILABLE, TURN_OFF_NOTIFICATIONS};
 use crate::profile_model::{
-    ContactKind, ContactRow, StatusBox, contact_rows, has_organization, local_time_label,
-    mailto_url, status_box, status_line, work_location_label,
+    COPIED_SHOWN, ContactKind, ContactRow, CopiedMark, StatusBox, contact_rows, has_organization,
+    local_time_label, mailto_url, status_box, status_line, work_location_label,
 };
 use crate::theme::{self, ElevatedSurface as _};
 
@@ -37,7 +38,6 @@ const ACTION_HEIGHT: f32 = 30.;
 const SKELETON_HEIGHT: f32 = 10.;
 const SCHEDULE_MEETING: &str = "Schedule meeting";
 const EMAIL: &str = "Email";
-const COPY_EMAIL: &str = "Copy email";
 
 pub enum ProfileCardEvent {
     Close,
@@ -51,6 +51,7 @@ pub struct ProfileCard {
     contact_open: bool,
     organization_open: bool,
     reports_open: bool,
+    copied: CopiedMark,
     focus_handle: FocusHandle,
     _observation: Subscription,
 }
@@ -110,6 +111,7 @@ impl ProfileCard {
             contact_open: true,
             organization_open: true,
             reports_open: false,
+            copied: CopiedMark::default(),
             focus_handle,
             _observation: observation,
         }
@@ -129,6 +131,7 @@ impl ProfileCard {
             self.user_id = user_id;
         }
         self.reports_open = false;
+        self.copied.clear();
         let id = self.user_id.clone();
         self.app.update(cx, |state, cx| {
             state.request_profile(&id, false, cx);
@@ -270,7 +273,7 @@ impl ProfileCard {
             .and_then(|entry| entry.profile.clone());
         let name = self.display_name(profile.as_deref(), cx);
         let user_id = self.user_id.clone();
-        let (mail_email, copy_email) = (email.clone(), email.clone());
+        let mail_email = email.clone();
         let invitee = Pick {
             user_id: user_id.clone(),
             name: name.clone(),
@@ -364,16 +367,6 @@ impl ProfileCard {
                     ),
                 )
             })
-            .when_some(copy_email, |row, address| {
-                row.child(
-                    icon_action("profile-copy-email", IconName::Copy, COPY_EMAIL.to_owned())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.app
-                                .update(cx, |state, cx| state.copy_profile_email(&address, cx));
-                            cx.emit(ProfileCardEvent::Close);
-                        })),
-                )
-            })
     }
 
     fn section_header(
@@ -416,8 +409,73 @@ impl ProfileCard {
             .gap(px(6.))
             .child(self.section_header("profile-contact-header", "Contact", open, cx))
             .when(open, |section| {
-                section.children(rows.into_iter().map(contact_row))
+                section.children(
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(index, row)| self.contact_row(index, row, cx)),
+                )
             })
+    }
+
+    fn contact_row(&self, index: usize, row: ContactRow, cx: &mut Context<Self>) -> Stateful<Div> {
+        let copied = self.copied.shows(index);
+        let glyph = match row.kind {
+            _ if copied => IconName::Check,
+            ContactKind::Email => IconName::Mail,
+            ContactKind::WorkPhone => IconName::Phone,
+            ContactKind::MobilePhone => IconName::Smartphone,
+            ContactKind::Office => IconName::MapPin,
+        };
+        let glyph_color = if copied {
+            theme::green()
+        } else {
+            theme::text_muted()
+        };
+        let copyable = row.kind.copyable();
+        let value = row.value.clone();
+        h_flex()
+            .id(ElementId::Name(format!("profile-contact-{index}").into()))
+            .gap(px(8.))
+            .px(px(4.))
+            .items_center()
+            .rounded(px(6.))
+            .child(icon(glyph, 14., glyph_color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(theme::text())
+                    .child(row.value),
+            )
+            .when(copyable, |row| {
+                row.cursor_pointer()
+                    .hover(|row| row.bg(theme::row_hover()))
+                    .tooltip(|window, cx| Tooltip::new(tr("common.copy")).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_contact(index, value.clone(), cx)
+                    }))
+            })
+    }
+
+    /// Copies a contact value as shown and swaps the row's icon for a check
+    /// mark for `COPIED_SHOWN`. The timer holds only a weak handle, so a card
+    /// closed meanwhile just ends it.
+    fn copy_contact(&mut self, index: usize, value: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(value));
+        let token = self.copied.mark(index);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_SHOWN).await;
+            this.update(cx, |card, cx| {
+                if card.copied.expire(token) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn person_row(
@@ -615,29 +673,6 @@ fn skeleton(width_ratio: f32) -> Div {
         .w(relative(width_ratio))
         .rounded(px(4.))
         .bg(theme::popup_hover())
-}
-
-fn contact_row(row: ContactRow) -> Div {
-    let glyph = match row.kind {
-        ContactKind::Email => IconName::Mail,
-        ContactKind::WorkPhone => IconName::Phone,
-        ContactKind::MobilePhone => IconName::Smartphone,
-        ContactKind::Office => IconName::MapPin,
-    };
-    h_flex()
-        .gap(px(8.))
-        .px(px(4.))
-        .items_center()
-        .child(icon(glyph, 14., theme::text_muted()))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .text_color(theme::text())
-                .child(row.value),
-        )
 }
 
 pub fn video_call_tooltip(name: &str) -> String {

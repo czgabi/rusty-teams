@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use teams_core::{PersonProfile, WorkLocation, local_time};
 
 pub const PROFILE_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+/// How long a contact row shows its check mark after its value was copied.
+pub const COPIED_SHOWN: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContactKind {
@@ -11,6 +13,13 @@ pub enum ContactKind {
     WorkPhone,
     MobilePhone,
     Office,
+}
+
+impl ContactKind {
+    /// Rows whose value is copied to the clipboard on click.
+    pub fn copyable(&self) -> bool {
+        !matches!(self, ContactKind::Office)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +88,37 @@ pub fn contact_rows(profile: &PersonProfile) -> Vec<ContactRow> {
     push(ContactKind::MobilePhone, present(&profile.mobile_phone));
     push(ContactKind::Office, present(&profile.office_location));
     rows
+}
+
+/// Which contact row shows the "copied" check mark. One slot per card: a new
+/// copy moves or restarts the mark, and only the timer of the latest copy may
+/// clear it, so fast repeated clicks never stack or flicker.
+#[derive(Debug, Default)]
+pub struct CopiedMark {
+    shown: Option<(usize, u64)>,
+    copies: u64,
+}
+
+impl CopiedMark {
+    /// Shows the mark on `row` and returns the token its timer passes to `expire`.
+    pub fn mark(&mut self, row: usize) -> u64 {
+        self.copies += 1;
+        self.shown = Some((row, self.copies));
+        self.copies
+    }
+
+    /// Clears the mark if `token` is from the latest copy. `true` when it was cleared.
+    pub fn expire(&mut self, token: u64) -> bool {
+        self.shown.take_if(|(_, shown)| *shown == token).is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.shown = None;
+    }
+
+    pub fn shows(&self, row: usize) -> bool {
+        self.shown.is_some_and(|(shown, _)| shown == row)
+    }
 }
 
 pub fn has_organization(profile: &PersonProfile) -> bool {
@@ -226,5 +266,62 @@ mod tests {
         let start = Instant::now();
         assert!(!is_stale(start, start + Duration::from_secs(599)));
         assert!(is_stale(start, start + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn only_email_and_phones_are_copyable() {
+        assert!(ContactKind::Email.copyable());
+        assert!(ContactKind::WorkPhone.copyable());
+        assert!(ContactKind::MobilePhone.copyable());
+        assert!(!ContactKind::Office.copyable());
+    }
+
+    #[test]
+    fn copied_mark_shows_on_the_copied_row_only() {
+        let mut mark = CopiedMark::default();
+        assert!(!mark.shows(0));
+        mark.mark(1);
+        assert!(mark.shows(1));
+        assert!(!mark.shows(0));
+    }
+
+    #[test]
+    fn copied_mark_expires_with_its_own_timer() {
+        let mut mark = CopiedMark::default();
+        let token = mark.mark(0);
+        assert!(mark.expire(token));
+        assert!(!mark.shows(0));
+        assert!(!mark.expire(token));
+    }
+
+    #[test]
+    fn repeated_copies_restart_the_mark_instead_of_stacking() {
+        let mut mark = CopiedMark::default();
+        let first = mark.mark(0);
+        let second = mark.mark(0);
+        assert!(!mark.expire(first));
+        assert!(mark.shows(0));
+        assert!(mark.expire(second));
+        assert!(!mark.shows(0));
+    }
+
+    #[test]
+    fn copying_another_row_moves_the_mark() {
+        let mut mark = CopiedMark::default();
+        let first = mark.mark(0);
+        let second = mark.mark(2);
+        assert!(!mark.shows(0));
+        assert!(!mark.expire(first));
+        assert!(mark.shows(2));
+        assert!(mark.expire(second));
+    }
+
+    #[test]
+    fn clearing_the_mark_leaves_pending_timers_harmless() {
+        let mut mark = CopiedMark::default();
+        let token = mark.mark(1);
+        mark.clear();
+        assert!(!mark.shows(1));
+        assert!(!mark.expire(token));
     }
 }
