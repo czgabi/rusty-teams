@@ -80,3 +80,29 @@ opt-level = 1
 
 [profile.release.package.app-state]
 opt-level = 1
+
+# Optimized build for daily use: `cargo build --profile dist -p app`.
+# `release` keeps opt-level 1 for the app crates so iteration builds stay fast.
+[profile.dist]
+inherits = "release"
+incremental = false
+codegen-units = 16
+lto = "thin"
+
+[profile.dist.package."*"]
+codegen-units = 16
+
+[profile.dist.package.app]
+opt-level = 3
+
+[profile.dist.package.app-base]
+opt-level = 3
+
+[profile.dist.package.app-call-model]
+opt-level = 3
+
+[profile.dist.package.app-ui-kit]
+opt-level = 3
+
+[profile.dist.package.app-state]
+opt-level = 3
