@@ -1,0 +1,86 @@
+diff -ruN a/src/platform.rs b/src/platform.rs
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1247,6 +1247,7 @@
+     fn run_foreground_task(&self) -> Option<isize> {
+         const MAIN_TASK_TIMEOUT: u128 = 10;
+ 
++        let turn = ForegroundTurn::enter();
+         let start = std::time::Instant::now();
+         'tasks: loop {
+             'timeout_loop: loop {
+@@ -1270,7 +1271,9 @@
+                     if peek_msg(&mut msg, PM_QS_PAINT) {
+                         process_message(&msg);
+                     }
+-                    while peek_msg(&mut msg, PM_QS_INPUT) {
++                    // A nested run is inside a task's modal loop (OLE drag and drop): the input
++                    // is that loop's, it must not be dispatched from here.
++                    while !turn.nested && peek_msg(&mut msg, PM_QS_INPUT) {
+                         process_message(&msg);
+                     }
+                     // Allow the main loop to process other gpui events before going back into `run_foreground_task`
+@@ -1288,7 +1291,13 @@
+                 }
+                 let mut main_receiver = self.main_receiver.clone();
+                 match main_receiver.try_pop() {
+-                    Ok(Some(runnable)) => WindowsDispatcher::execute_runnable(runnable),
++                    Ok(Some(runnable)) => {
++                        // Cleared while a task runs, so a task that runs a modal loop (OLE drag
++                        // and drop) does not hold back the wake-up for tasks queued meanwhile:
++                        // that loop dispatches the posted message and they run nested.
++                        self.dispatcher.wake_posted.store(false, Ordering::Release);
++                        WindowsDispatcher::execute_runnable(runnable)
++                    }
+                     _ => break 'timeout_loop,
+                 }
+             }
+@@ -1298,15 +1307,13 @@
+             self.dispatcher.wake_posted.store(false, Ordering::Release);
+             let mut main_receiver = self.main_receiver.clone();
+             match main_receiver.try_pop() {
+-                Ok(Some(runnable)) => {
+-                    self.dispatcher.wake_posted.store(true, Ordering::Release);
+-
+-                    WindowsDispatcher::execute_runnable(runnable);
+-                }
++                // The flag stays cleared while the task runs, see above.
++                Ok(Some(runnable)) => WindowsDispatcher::execute_runnable(runnable),
+                 _ => break 'tasks,
+             }
+         }
+ 
++        drop(turn);
+         Some(0)
+     }
+ 
+@@ -1828,6 +1835,29 @@
+     Ok((username, password))
+ }
+ 
++thread_local! {
++    static FOREGROUND_TURNS: Cell<usize> = const { Cell::new(0) };
++}
++
++/// One `run_foreground_task` on the stack; `nested` when a task's modal loop re-entered it.
++struct ForegroundTurn {
++    nested: bool,
++}
++
++impl ForegroundTurn {
++    fn enter() -> Self {
++        let depth = FOREGROUND_TURNS.get();
++        FOREGROUND_TURNS.set(depth + 1);
++        Self { nested: depth > 0 }
++    }
++}
++
++impl Drop for ForegroundTurn {
++    fn drop(&mut self) {
++        FOREGROUND_TURNS.set(FOREGROUND_TURNS.get() - 1);
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use std::ffi::{OsStr, OsString};
