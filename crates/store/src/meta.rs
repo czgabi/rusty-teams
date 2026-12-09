@@ -6,6 +6,8 @@ use crate::store::Store;
 use crate::time::{from_millis, to_millis};
 
 impl Store {
+    // The store lock-wait report names the caller of these, not this file.
+    #[track_caller]
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         let connection = self.read()?;
         Ok(connection
@@ -15,6 +17,7 @@ impl Store {
             .optional()?)
     }
 
+    #[track_caller]
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         let connection = self.lock()?;
         connection.execute(
@@ -24,6 +27,7 @@ impl Store {
         Ok(())
     }
 
+    #[track_caller]
     pub fn meta_time(&self, key: &str) -> Result<Option<DateTime<Utc>>> {
         Ok(self
             .meta(key)?
@@ -31,6 +35,7 @@ impl Store {
             .map(from_millis))
     }
 
+    #[track_caller]
     pub fn set_meta_time(&self, key: &str, time: DateTime<Utc>) -> Result<()> {
         self.set_meta(key, &to_millis(time).to_string())
     }

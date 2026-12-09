@@ -84,8 +84,8 @@ impl AppState {
         }
     }
 
+    /// The cached settings were read when the state was created, so this only asks the account.
     pub fn refresh_translation_settings(&mut self, cx: &mut Context<Self>) {
-        self.load_cached_translation_settings();
         let Some(engine) = self.engine.clone() else {
             return;
         };
