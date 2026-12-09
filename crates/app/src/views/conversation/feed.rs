@@ -410,6 +410,47 @@ impl ConversationView {
         }
         current.mode = ViewMode::Thread(root_id);
         self.reply_root = None;
+        self.note_shown_thread(cx);
+    }
+
+    /// Keeps the thread the main window shows for the next start of this org (`last_view`).
+    pub(super) fn note_shown_thread(&self, cx: &mut Context<Self>) {
+        if self.pinned {
+            return;
+        }
+        let thread = self
+            .current
+            .as_ref()
+            .and_then(|current| match &current.mode {
+                ViewMode::Thread(root_id) => Some((
+                    current.selection.conversation_id().to_owned(),
+                    root_id.clone(),
+                )),
+                _ => None,
+            });
+        if self.app.read(cx).shown_view.thread != thread {
+            self.app
+                .update(cx, |state, _| state.shown_view.thread = thread);
+        }
+    }
+
+    /// Opens the thread a start returned to (`AppShell::restore_last_view`) once its channel is
+    /// open in the main window. One for another conversation is dropped.
+    pub(super) fn apply_pending_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pinned || self.app.read(cx).pending_thread.is_none() {
+            return;
+        }
+        let conversation_id = self.conversation_id();
+        let root_id = self.app.update(cx, |state, _| {
+            state
+                .pending_thread
+                .take()
+                .filter(|(target, _)| Some(target) == conversation_id.as_ref())
+                .map(|(_, root_id)| root_id)
+        });
+        if let Some(root_id) = root_id {
+            self.open_thread(root_id, window, cx);
+        }
     }
 
     pub(super) fn enter_feed_mode(&mut self) -> bool {
@@ -447,6 +488,7 @@ impl ConversationView {
     pub(super) fn back_to_threads(&mut self, cx: &mut Context<Self>) {
         self.stop_typing(cx);
         let restored = self.enter_feed_mode();
+        self.note_shown_thread(cx);
         self.reload_pending(cx);
         self.rebuild(!restored, cx);
     }

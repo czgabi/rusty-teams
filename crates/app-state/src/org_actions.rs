@@ -147,6 +147,8 @@ impl AppState {
             }
             return false;
         }
+        // Also saved on quit, but a switch straight back can start before this process quits.
+        self.save_last_view();
         let live = cx.try_global::<LiveWindowPlacement>().map(|live| live.0);
         let placement = live
             .and_then(|read| read(cx))

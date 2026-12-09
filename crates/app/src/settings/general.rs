@@ -85,6 +85,7 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
             ))
         })
         .child(confirm_quit_row(app, cx))
+        .child(last_view_row(app, cx))
         .child(ask_where_row(app, cx))
         .children(external_browser_rows(app, cx))
         .children(install_rows(cx))
@@ -138,6 +139,32 @@ fn confirm_quit_row(app: &Entity<AppState>, cx: &App) -> Stateful<Div> {
         crate::quit::save_confirm(&store, !enabled);
         window.refresh();
     })
+}
+
+/// Our own setting, app-wide (ADR 0034): what the start of an org shows (`last_view`).
+fn last_view_row(app: &Entity<AppState>, cx: &App) -> Div {
+    let current = app.read(cx).return_to_last_view;
+    let label = |returns: bool| {
+        if returns {
+            tr("settings.general.org_view_return")
+        } else {
+            tr("settings.general.org_view_fresh")
+        }
+    };
+    let choices = [true, false]
+        .into_iter()
+        .map(|returns| {
+            let app = app.clone();
+            Choice::new(label(returns), returns == current, move |cx| {
+                app.update(cx, |state, cx| state.set_return_to_last_view(returns, cx))
+            })
+        })
+        .collect();
+    control_row(
+        tr("settings.general.org_view"),
+        tr("settings.general.org_view_detail"),
+        select("settings-org-view", label(current), false, choices),
+    )
 }
 
 /// Local database, like the quit question. Teams has it under Files and links.

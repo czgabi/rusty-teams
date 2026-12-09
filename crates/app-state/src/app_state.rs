@@ -245,6 +245,13 @@ pub struct AppState {
     pub actions_on_right_click: bool,
     /// Our own opt-in: the chat list leaves out meeting chats without recent activity.
     pub hide_quiet_meeting_chats: bool,
+    /// "When switching organizations": return to where the user left off (the default) or start
+    /// fresh. App-wide (ADR 0034).
+    pub return_to_last_view: bool,
+    /// What the main window shows, saved for the next start of this org (`last_view`).
+    pub shown_view: crate::last_view::ShownView,
+    /// Channel and root message of a thread the main window opens once that channel is open.
+    pub pending_thread: Option<(String, String)>,
     /// The user revealed the hidden meeting chats for this session.
     pub quiet_meeting_chats_shown: bool,
     /// Chats opened this session, in the main window or a pop-out; they stay in the list even
@@ -366,6 +373,10 @@ impl AppState {
                 &store,
                 app_base::app_settings::path().as_deref(),
             );
+        let return_to_last_view = crate::last_view::stored_return_to_last_view(
+            &store,
+            app_base::app_settings::path().as_deref(),
+        );
         let calendar_prefs = crate::call::calendar_prefs::load_calendar_prefs(&store);
         let regional_prefs = crate::regional_format::load_regional_prefs(&store);
         let mut state = AppState {
@@ -462,6 +473,9 @@ impl AppState {
             markdown_mode,
             actions_on_right_click,
             hide_quiet_meeting_chats,
+            return_to_last_view,
+            shown_view: Default::default(),
+            pending_thread: None,
             quiet_meeting_chats_shown: false,
             opened_chats: HashSet::new(),
             demo_chat_desktop: HashMap::new(),
@@ -1567,6 +1581,7 @@ impl AppState {
         if let Selection::Chat(chat_id) = &selection {
             self.opened_chats.insert(chat_id.clone());
         }
+        self.shown_view.remember(&selection);
         self.selection = Some(selection);
         self.keep_unread = None;
         self.forward_selection = None;

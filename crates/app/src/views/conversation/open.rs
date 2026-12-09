@@ -124,7 +124,9 @@ impl ConversationView {
         }
         self.hovered_message = None;
         self.pointer_on = PointerOn::default();
+        self.note_shown_thread(cx);
         self.apply_pending_jump(cx);
+        self.apply_pending_thread(window, cx);
     }
     pub(super) fn enter_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.draft_active {

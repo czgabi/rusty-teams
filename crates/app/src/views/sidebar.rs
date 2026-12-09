@@ -36,6 +36,7 @@ use crate::chat_filter::{ChatFilter, filtered_sections, has_no_matches};
 use crate::data::{AvatarState, Directory, is_pending_folder};
 use crate::format;
 use crate::i18n::{tr, tr_args};
+use crate::last_view::ViewTab;
 use crate::local_previews::LocalPreview;
 use crate::notice::truncated;
 use crate::sidebar_model::{
@@ -106,6 +107,32 @@ pub enum SidebarTab {
     Calendar,
     Calls,
     Agents,
+}
+
+impl From<SidebarTab> for ViewTab {
+    fn from(tab: SidebarTab) -> ViewTab {
+        match tab {
+            SidebarTab::Activity => ViewTab::Activity,
+            SidebarTab::Chats => ViewTab::Chats,
+            SidebarTab::Channels => ViewTab::Channels,
+            SidebarTab::Calendar => ViewTab::Calendar,
+            SidebarTab::Calls => ViewTab::Calls,
+            SidebarTab::Agents => ViewTab::Agents,
+        }
+    }
+}
+
+impl From<ViewTab> for SidebarTab {
+    fn from(tab: ViewTab) -> SidebarTab {
+        match tab {
+            ViewTab::Activity => SidebarTab::Activity,
+            ViewTab::Chats => SidebarTab::Chats,
+            ViewTab::Channels => SidebarTab::Channels,
+            ViewTab::Calendar => SidebarTab::Calendar,
+            ViewTab::Calls => SidebarTab::Calls,
+            ViewTab::Agents => SidebarTab::Agents,
+        }
+    }
 }
 
 impl SidebarTab {
@@ -435,6 +462,7 @@ impl SidebarView {
                 }
                 if state.read(cx).new_chat {
                     this.tab = SidebarTab::Chats;
+                    state.update(cx, |state, _| state.shown_view.tab = ViewTab::Chats);
                 }
                 this.expand_team_of_selection(cx);
             }
@@ -470,6 +498,7 @@ impl SidebarView {
         } else {
             SidebarTab::Chats
         };
+        state.update(cx, |state, _| state.shown_view.tab = tab.into());
         let collapsed_teams = load_collapsed_teams(&state.read(cx).store);
         let activity = activity_panel.read(cx).activity();
         let activity_observation = cx.observe(&activity, |view, _, cx| {
@@ -545,6 +574,29 @@ impl SidebarView {
     }
 
     pub fn open_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
+        self.show_tab(tab, true, cx);
+    }
+
+    /// Starts where the last run of this org left off (`AppShell::restore_last_view`): the chat and
+    /// the channel each list showed, and `tab` without changing the open conversation.
+    pub fn restore(
+        &mut self,
+        tab: SidebarTab,
+        chat: Option<String>,
+        channel: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chat) = chat {
+            self.last_views.remember(&Selection::Chat(chat));
+        }
+        if let Some(channel) = channel {
+            self.last_views.remember(&Selection::Channel(channel));
+        }
+        self.show_tab(tab, false, cx);
+    }
+
+    /// `restore_conversation`: the tab opens the conversation it showed last (or its first one).
+    fn show_tab(&mut self, tab: SidebarTab, restore_conversation: bool, cx: &mut Context<Self>) {
         if tab == SidebarTab::Agents && !crate::agents::agents_enabled(cx) {
             return;
         }
@@ -560,10 +612,15 @@ impl SidebarView {
         let changed = self.tab != tab;
         self.tab = tab;
         if changed {
-            if tab != SidebarTab::Calendar {
-                self.state.update(cx, |state, _| state.close_calendar());
+            self.state.update(cx, |state, _| {
+                state.shown_view.tab = tab.into();
+                if tab != SidebarTab::Calendar {
+                    state.close_calendar();
+                }
+            });
+            if restore_conversation {
+                self.restore_last_view(tab, cx);
             }
-            self.restore_last_view(tab, cx);
             cx.emit(SidebarEvent::TabChanged);
         }
         match tab {

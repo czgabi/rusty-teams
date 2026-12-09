@@ -561,6 +561,10 @@ impl AppShell {
             _activation_observation: activation_observation,
             _appearance_observation: appearance_observation,
         };
+        // A start target (a toast's `--open-conversation`, `--open`) wins over the last view.
+        if !reopened && shell.open_target.is_none() {
+            shell.restore_last_view(cx);
+        }
         shell.apply_open_target(cx);
         shell
             .state
@@ -698,6 +702,28 @@ impl AppShell {
             });
         })
         .detach();
+    }
+
+    /// Returns to where the last run of this org left off (an org switch restarts the app, ADR
+    /// 0017), before the first frame, so a warm start already shows that conversation.
+    fn restore_last_view(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.state.read(cx).restorable_view() else {
+            return;
+        };
+        let (chat, channel) = (view.chat.clone(), view.channel.clone());
+        self.state.update(cx, |state, cx| {
+            state.shown_view.chat = view.chat;
+            state.shown_view.channel = view.channel;
+            if let Some(selection) = view.selection {
+                state.pending_thread = view
+                    .thread
+                    .map(|root| (selection.conversation_id().to_owned(), root));
+                state.select(selection, cx);
+            }
+        });
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.restore(view.tab.into(), chat, channel, cx)
+        });
     }
 
     fn apply_open_target(&mut self, cx: &mut Context<Self>) {

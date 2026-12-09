@@ -553,7 +553,11 @@ fn main() {
                 // diagnostics or for the writer task is written now, or it is lost.
                 if let Some(state) = cx.try_global::<crate::app_state::AppHandle>() {
                     let state = state.0.clone();
-                    state.update(cx, |state, _| state.write_call_reports_on_quit());
+                    state.update(cx, |state, _| {
+                        state.write_call_reports_on_quit();
+                        // The next start of this org returns here (also after an org switch).
+                        state.save_last_view();
+                    });
                 }
                 // On macOS `run` never returns (NSApp terminates the process), so the
                 // cleanup after it never runs. Stop the managed Chrome here instead.
