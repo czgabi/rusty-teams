@@ -882,9 +882,6 @@ impl Render for Composer {
                 } else if this.editing.is_some() {
                     this.cancel_edit(window, cx);
                     cx.stop_propagation();
-                } else if this.reply.is_some() {
-                    this.set_reply(None, cx);
-                    cx.stop_propagation();
                 }
             }))
             .children(notice)

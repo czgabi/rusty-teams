@@ -908,7 +908,8 @@ sidebar:
     saved_empty: Keine gespeicherten Nachrichten. Nutzen Sie «Nachricht speichern» im …-Menü einer Nachricht.
 read_by:
   title: Gelesen von
-  not_read: Noch nicht gelesen
+  read_count: "Gelesen von (%{count})"
+  not_read_count: "Noch nicht gelesen (%{count})"
 shortcuts:
   title: Tastenkürzel
   group:

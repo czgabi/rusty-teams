@@ -2225,7 +2225,7 @@ impl Render for ConversationView {
                         this.draft.update(cx, |draft, cx| draft.escape(cx));
                     }
                 } else if this.cancel_forward_selection(cx) {
-                } else if !this.on_escape(window, cx) {
+                } else if !this.on_escape(window, cx) && !this.drop_reply_on_escape(window, cx) {
                     cx.propagate();
                 }
             }));

@@ -908,7 +908,8 @@ sidebar:
     saved_empty: No saved messages. Use Save message in the ... menu of a message.
 read_by:
   title: Read by
-  not_read: Not read yet
+  read_count: "Read by (%{count})"
+  not_read_count: "Not read yet (%{count})"
 shortcuts:
   title: Keyboard shortcuts
   group:

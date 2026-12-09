@@ -1008,12 +1008,12 @@ impl Composer {
     /// The draft's images follow the user into this chat; any other switch clears the tray.
 
     pub fn set_reply(&mut self, reply: Option<ReplyPreview>, cx: &mut Context<Self>) {
-        if reply.is_some()
-            && reply.as_ref().map(|reply| &reply.message_id)
-                != self.reply.as_ref().map(|reply| &reply.message_id)
-        {
-            self.reply_flash = (self.reply_flash.0 + 1, Some(Instant::now()));
-        }
+        self.reply_flash = next_reply_flash(
+            self.reply_flash,
+            self.reply_target_id(),
+            reply.as_ref().map(|reply| reply.message_id.as_str()),
+            Instant::now(),
+        );
         self.reply = reply;
         if self.reply.is_some() {
             self.editing = None;
@@ -1338,6 +1338,11 @@ impl Composer {
         self.input.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    /// Whether the text box, or a table cell in it, has the keyboard.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).contains_focused(window, cx) || self.cell_has_focus(window, cx)
+    }
+
     fn render_emoji_popup(
         &self,
         window: &mut Window,
@@ -1368,5 +1373,20 @@ impl Composer {
                     .ok();
             },
         ))
+    }
+}
+
+/// The reply strip flashes once each time the quote moves to another message: the serial counts the changes and
+/// keys the animation, the instant is when the last one began. Dropping the quote or quoting the same message again
+/// leaves both alone.
+fn next_reply_flash(
+    flash: (u64, Option<Instant>),
+    quoted: Option<&str>,
+    next: Option<&str>,
+    now: Instant,
+) -> (u64, Option<Instant>) {
+    match next {
+        Some(next) if quoted != Some(next) => (flash.0 + 1, Some(now)),
+        _ => flash,
     }
 }

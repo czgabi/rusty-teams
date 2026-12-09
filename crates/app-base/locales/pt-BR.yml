@@ -908,7 +908,8 @@ sidebar:
     saved_empty: Nenhuma mensagem salva. Use Salvar mensagem no menu ... de uma mensagem.
 read_by:
   title: "Lido por"
-  not_read: "Ainda não lido"
+  read_count: "Lido por (%{count})"
+  not_read_count: "Ainda não lido (%{count})"
 shortcuts:
   title: Atalhos de teclado
   group:

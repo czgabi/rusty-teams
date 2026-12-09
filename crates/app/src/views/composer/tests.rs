@@ -1,6 +1,6 @@
 use super::{
     ComposerEvent, EnterKeyBehavior, UpArrowBehavior, active_mention, enter_behavior,
-    enter_starts_line, submitted_text, up_arrow_event,
+    enter_starts_line, next_reply_flash, submitted_text, up_arrow_event,
 };
 
 #[test]
@@ -2110,4 +2110,20 @@ two https://c.d"
             assert!(!composer.files_allowed());
         });
     }
+}
+
+#[test]
+fn reply_flash_counts_only_changes_of_the_quoted_message() {
+    let (start, later) = (std::time::Instant::now(), std::time::Instant::now());
+    let first = next_reply_flash((0, None), None, Some("a"), start);
+    assert_eq!(first, (1, Some(start)));
+    // Quoting the same message again, or dropping the quote, does not flash.
+    assert_eq!(next_reply_flash(first, Some("a"), Some("a"), later), first);
+    assert_eq!(next_reply_flash(first, Some("a"), None, later), first);
+    assert_eq!(next_reply_flash((0, None), None, None, later), (0, None));
+    // Another message flashes with a new serial, so the animation starts over.
+    assert_eq!(
+        next_reply_flash(first, Some("a"), Some("b"), later),
+        (2, Some(later))
+    );
 }
