@@ -200,6 +200,10 @@ Dock:
     zh-TW: 展開
     it: Espandi
 ColorPicker:
+  Gradient:
+    en: Gradient
+  Grid:
+    en: Grid
   Palette:
     en: Palette
     zh-CN: 调色板

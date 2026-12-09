@@ -5,6 +5,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
 mod custom;
+mod presets;
 mod scale;
 mod schemes;
 
@@ -12,6 +13,10 @@ pub use custom::{
     CONTRAST_MAX, CONTRAST_MIN, ColorField, ColorGroup, Customization, MIN_TEXT_CONTRAST,
     ShadeOverrides, contrast_ratio, format_hex, parse_hex, resolve as resolve_palette,
     text_contrast,
+};
+pub use presets::{
+    PRESETS, Preset, SAVED_THEMES_MAX, SavedTheme, THEME_NAME_MAX, ThemeRef, clean_theme_name,
+    find_saved, themes_from_json, themes_to_json,
 };
 pub use scale::{
     icon_scale, icon_size, radius, radius_scale, scaled_radius, set_icon_scale, set_radius_scale,

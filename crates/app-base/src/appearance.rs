@@ -1,10 +1,16 @@
 use store::Store;
 
-use crate::theme::{self, ColorScheme, Customization, Shade};
+use crate::theme::{self, ColorScheme, Customization, SavedTheme, Shade, ThemeRef};
 
 const META_KEY: &str = "appearance.settings";
 /// Own colours, stored next to the other appearance settings as JSON.
 const COLORS_META_KEY: &str = "appearance.colors";
+/// Themes the user saved, a JSON list.
+const THEMES_META_KEY: &str = "appearance.themes";
+/// The theme applied last, see [`ThemeRef::key`].
+const SELECTED_THEME_META_KEY: &str = "appearance.theme_selected";
+/// The panel every colour picker opens with.
+const PICKER_TAB_META_KEY: &str = "appearance.color_picker_tab";
 const CORNER_RADIUS_KEY: &str = "corner_radius";
 const ICON_SIZE_KEY: &str = "icon_size";
 const COLOR_SCHEME_KEY: &str = "color_scheme";
@@ -255,6 +261,56 @@ pub fn save_colors(store: &Store, colors: &Customization) {
     let _ = store.set_meta(COLORS_META_KEY, &colors.to_json());
 }
 
+/// Saved themes, validated: bad entries are skipped and roundness and icon
+/// size snap to their steps.
+pub fn load_themes(store: &Store) -> Vec<SavedTheme> {
+    let mut themes = store
+        .meta(THEMES_META_KEY)
+        .ok()
+        .flatten()
+        .map(|text| theme::themes_from_json(&text))
+        .unwrap_or_default();
+    for theme in &mut themes {
+        theme.corner_radius = theme
+            .corner_radius
+            .map(|scale| nearest_step(&CORNER_RADIUS_STEPS, scale, 1.));
+        theme.icon_size = theme
+            .icon_size
+            .map(|scale| nearest_step(&ICON_SIZE_STEPS, scale, 1.));
+    }
+    themes
+}
+
+pub fn save_themes(store: &Store, themes: &[SavedTheme]) {
+    let _ = store.set_meta(THEMES_META_KEY, &theme::themes_to_json(themes));
+}
+
+/// The theme applied last, if it still exists.
+pub fn load_selected_theme(store: &Store, themes: &[SavedTheme]) -> Option<ThemeRef> {
+    let key = store.meta(SELECTED_THEME_META_KEY).ok().flatten()?;
+    ThemeRef::from_key(&key, themes)
+}
+
+pub fn save_selected_theme(store: &Store, selected: Option<&ThemeRef>) {
+    let key = selected.map(ThemeRef::key).unwrap_or_default();
+    let _ = store.set_meta(SELECTED_THEME_META_KEY, &key);
+}
+
+/// The colour picker panel last chosen; 0 (the gradient) by default.
+pub fn load_picker_tab(store: &Store) -> usize {
+    store
+        .meta(PICKER_TAB_META_KEY)
+        .ok()
+        .flatten()
+        .and_then(|text| text.parse::<usize>().ok())
+        .filter(|tab| *tab <= 1)
+        .unwrap_or(0)
+}
+
+pub fn save_picker_tab(store: &Store, tab: usize) {
+    let _ = store.set_meta(PICKER_TAB_META_KEY, &tab.to_string());
+}
+
 fn serialize(settings: &AppearanceSettings) -> String {
     format!(
         "{COLOR_SCHEME_KEY}={}\n{APP_ICON_KEY}={}\n{THEME_KEY}={}\n{ZOOM_KEY}={}\n{CORNER_RADIUS_KEY}={}\n{ICON_SIZE_KEY}={}",
@@ -438,6 +494,39 @@ mod tests {
         assert_eq!(load_colors(&store), colors);
         store.set_meta(COLORS_META_KEY, "{broken").unwrap();
         assert_eq!(load_colors(&store), Customization::default());
+    }
+
+    #[test]
+    fn themes_selection_and_picker_tab_persist() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(load_themes(&store).is_empty());
+        assert_eq!(load_selected_theme(&store, &[]), None);
+        assert_eq!(load_picker_tab(&store), 0);
+        let mut overrides = theme::ShadeOverrides::default();
+        overrides.colors.insert(theme::ColorField::Accent, 0x336699);
+        let saved = SavedTheme {
+            name: "Mine".to_owned(),
+            shade: Shade::Light,
+            overrides,
+            corner_radius: Some(1.4),
+            icon_size: Some(1.15),
+        };
+        save_themes(&store, std::slice::from_ref(&saved));
+        let loaded = load_themes(&store);
+        assert_eq!(loaded[0].corner_radius, Some(1.5));
+        assert_eq!(loaded[0].overrides, saved.overrides);
+        let mine = ThemeRef::Saved("Mine".to_owned());
+        save_selected_theme(&store, Some(&mine));
+        assert_eq!(load_selected_theme(&store, &loaded), Some(mine));
+        assert_eq!(load_selected_theme(&store, &[]), None);
+        save_selected_theme(&store, None);
+        assert_eq!(load_selected_theme(&store, &loaded), None);
+        save_picker_tab(&store, 1);
+        assert_eq!(load_picker_tab(&store), 1);
+        store.set_meta(PICKER_TAB_META_KEY, "9").unwrap();
+        assert_eq!(load_picker_tab(&store), 0);
+        store.set_meta(THEMES_META_KEY, "{broken").unwrap();
+        assert!(load_themes(&store).is_empty());
     }
 
     #[test]

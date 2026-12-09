@@ -276,7 +276,12 @@ settings:
       customize: Anpassen
       done: Fertig
       reset: Farbe zurücksetzen
-      reset_all: Alle Farben zurücksetzen
+      reset_default: Auf Systemstandard zurücksetzen
+      reset_default_title: Alle Farben zurücksetzen?
+      reset_default_detail: "Eigene Farben und Kontrast für Dunkel und Hell kehren zum Farbschema zurück. Gespeicherte Designs bleiben"
+      reset_default_confirm: Zurücksetzen
+      picker_gradient: Verlauf
+      picker_grid: Raster
       custom: Eigene
       default: Standard
       contrast: Kontrast
@@ -320,6 +325,34 @@ settings:
         green: "Grün (verfügbar, Erfolg)"
         red: "Rot (beschäftigt, Fehler)"
         amber: "Gelb (abwesend, Warnungen)"
+    themes:
+      title: Designs
+      detail: "Ein eingebautes oder ein gespeichertes Aussehen. Die Auswahl wechselt zu seinem dunklen oder hellen Design"
+      choose: Design auswählen
+      edited: "%{name} (geändert)"
+      dark: Dunkel
+      light: Hell
+      save: Speichern
+      save_as: Als neues speichern
+      save_full: "Du kannst bis zu %{count} Designs behalten"
+      delete: Design löschen
+      name_title: Design speichern
+      name_placeholder: Name des Designs
+      copy_name: "%{name} Kopie"
+      name_replaces: "Ersetzt dein gespeichertes Design %{name}"
+      delete_title: "Design %{name} löschen?"
+      delete_detail: "Die Farben auf dem Bildschirm bleiben, wie sie sind. Das lässt sich nicht rückgängig machen"
+      preset:
+        crimson: Karmesin
+        forest: Wald
+        ocean: Ozean
+        amethyst: Amethyst
+        ember: Glut
+        midnight: Mitternacht
+        paper: Papier
+        sepia: Sepia
+        slate: Schiefer
+        sakura: Sakura
     language:
       title: Sprache
       detail: Sprache für Rusty Teams und Steuerelemente

@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::rows::{caption, control_row, row, text_button, titled};
+use super::saved_themes;
 use crate::active_appearance;
 use crate::app_state::AppState;
 use crate::i18n::tr;
@@ -80,19 +81,35 @@ impl ColorEditor {
             .cloned()
             .unwrap_or_default();
         let palette = chosen_palette(&overrides);
+        let tab = active_appearance::picker_tab(cx);
         for &field in ColorField::ALL {
             let color = theme::color(field.get(&palette));
-            let picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(color));
+            let picker = cx.new(|cx| {
+                let mut picker = ColorPickerState::new(window, cx).default_value(color);
+                picker.set_active_tab(tab, cx);
+                picker
+            });
             self._subscriptions.push(cx.subscribe_in(
                 &picker,
                 window,
-                move |editor, _, event: &ColorPickerEvent, _, cx| {
-                    if let ColorPickerEvent::Change(Some(color)) = event {
+                move |editor, _, event: &ColorPickerEvent, _, cx| match event {
+                    ColorPickerEvent::Change(Some(color)) => {
                         editor.set_color(field, Some(hex_of(*color)), true, cx);
                     }
+                    ColorPickerEvent::TabChange(tab) => editor.remember_tab(*tab, cx),
+                    ColorPickerEvent::Change(None) => {}
                 },
             ));
             self.pickers.push((field, picker));
+        }
+    }
+
+    /// The panel chosen in one picker becomes the one every picker opens with.
+    fn remember_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        let store = self.app.read(cx).store.clone();
+        active_appearance::set_picker_tab(tab, &store, cx);
+        for (_, picker) in &self.pickers {
+            picker.update(cx, |picker, cx| picker.set_active_tab(tab, cx));
         }
     }
 
@@ -275,7 +292,15 @@ impl ColorEditor {
                     })
                     .w(px(PICKER_WIDTH))
                     .flex_none()
-                    .child(ColorSelect::new(picker).small().accessibility_label(name)),
+                    .child(
+                        ColorSelect::new(picker)
+                            .small()
+                            .tab_labels(
+                                tr("settings.appearance.colors.picker_gradient"),
+                                tr("settings.appearance.colors.picker_grid"),
+                            )
+                            .accessibility_label(name),
+                    ),
             )
     }
 }
@@ -306,14 +331,24 @@ impl Render for ColorEditor {
             }
             cx.notify();
         }));
+        let customized = colors != theme::Customization::default();
         let header = control_row(
             tr("settings.appearance.colors.title"),
             detail,
-            div().flex_none().when(editable, |slot| slot.child(toggle)),
+            h_flex()
+                .flex_none()
+                .gap(px(8.))
+                .when(editable && customized, |slot| {
+                    slot.child(saved_themes::reset_button(&self.app))
+                })
+                .when(editable, |slot| slot.child(toggle)),
         );
         let editor = v_flex()
             .debug_selector(|| EDITOR_TAG.into())
             .w_full()
+            .when(editable, |editor| {
+                editor.child(saved_themes::themes_row(&self.app, cx))
+            })
             .child(header);
         if !(editable && self.open) {
             return editor;
@@ -353,21 +388,7 @@ impl Render for ColorEditor {
                     editor.child(self.field_row(*field, picker, &chosen, &palette, overridden, cx));
             }
         }
-        editor.when(!overrides.is_empty(), |editor| {
-            editor.child(
-                row().child(
-                    text_button(
-                        "settings-colors-reset-all",
-                        tr("settings.appearance.colors.reset_all"),
-                    )
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.edit(false, cx, |overrides| {
-                            *overrides = ShadeOverrides::default()
-                        })
-                    })),
-                ),
-            )
-        })
+        editor
     }
 }
 

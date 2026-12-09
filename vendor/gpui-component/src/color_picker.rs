@@ -1,13 +1,13 @@
 use gpui::{
-    Anchor, AnyElement, App, ElementId, Entity, FocusHandle, Focusable, Hsla,
+    Anchor, AnyElement, App, CursorStyle, ElementId, Entity, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TextAlign, Window, div, hsla,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, hsla, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder as _, px, relative,
 };
 use rust_i18n::t;
 
-use gpui_base::{ColorPicker as BaseColorPicker, ColorSwatch};
-pub use gpui_base::{ColorPickerEvent, ColorPickerState};
+use gpui_base::{ColorArea, ColorAreaTarget, ColorPicker as BaseColorPicker, ColorSwatch};
+pub use gpui_base::{ColorPickerEvent, ColorPickerState, Hsv};
 
 use crate::{
     ActiveTheme as _, Colorize as _, Icon, Selectable, Sizable, Size, StyleSized, StyledExt as _,
@@ -16,12 +16,22 @@ use crate::{
     popover::Popover,
     select::Caret,
     separator::Separator,
-    slider::Slider,
     tab::{Tab, TabBar},
     tooltip::{ManagedTooltipExt as _, Tooltip},
     v_flex,
 };
 
+/// The panel showing the saturation/value square and the hue strip.
+pub const GRADIENT_TAB: usize = 0;
+/// The panel showing the grid of tints and shades.
+pub const GRID_TAB: usize = 1;
+const SQUARE_HEIGHT: f32 = 156.;
+const HUE_STRIP_HEIGHT: f32 = 12.;
+const MARKER_SIZE: f32 = 16.;
+/// Steps of the grey row, white to black.
+const GREY_STEPS: usize = 11;
+
+/// Rows of the grid: a grey ramp, then hue families from tint to shade.
 fn color_palettes() -> Vec<Vec<Hsla>> {
     use crate::theme::DEFAULT_COLORS;
     use itertools::Itertools as _;
@@ -37,17 +47,44 @@ fn color_palettes() -> Vec<Vec<Hsla>> {
         };
     }
 
+    let greys = (0..GREY_STEPS)
+        .map(|step| hsla(0., 0., 1. - step as f32 / (GREY_STEPS - 1) as f32, 1.))
+        .collect();
     vec![
-        c!(stone),
+        greys,
         c!(red),
         c!(orange),
-        c!(yellow),
+        c!(amber),
         c!(green),
-        c!(cyan),
+        c!(teal),
         c!(blue),
+        c!(indigo),
         c!(purple),
         c!(pink),
     ]
+}
+
+/// The pure hues at the corners of the hue strip, red to red.
+fn hue_stops() -> [Hsla; 7] {
+    std::array::from_fn(|ix| hsla(ix as f32 / 6., 1., 0.5, 1.))
+}
+
+/// The ring that marks the picked point: a white circle with a dark edge, so
+/// it shows on light and dark colors alike.
+fn marker(color: Hsla) -> gpui::Div {
+    div()
+        .size(px(MARKER_SIZE))
+        .rounded_full()
+        .p(px(1.))
+        .bg(hsla(0., 0., 0., 0.45))
+        .child(
+            div()
+                .size_full()
+                .rounded_full()
+                .border_2()
+                .border_color(hsla(0., 0., 1., 1.))
+                .bg(color),
+        )
 }
 
 /// A color picker element.
@@ -66,6 +103,9 @@ pub struct ColorPicker {
     /// Draws the trigger as a framed field, see [`ColorSelect`].
     field: bool,
     placeholder: Option<SharedString>,
+    /// Labels of the gradient and grid toggle, for applications with their
+    /// own translations.
+    tab_labels: Option<(SharedString, SharedString)>,
 }
 
 impl ColorPicker {
@@ -83,7 +123,18 @@ impl ColorPicker {
             anchor: Anchor::TopLeft,
             field: false,
             placeholder: None,
+            tab_labels: None,
         }
+    }
+
+    /// Set the labels of the gradient and grid toggle.
+    pub fn tab_labels(
+        mut self,
+        gradient: impl Into<SharedString>,
+        grid: impl Into<SharedString>,
+    ) -> Self {
+        self.tab_labels = Some((gradient.into(), grid.into()));
+        self
     }
 
     /// Set the featured colors to be displayed in the color picker.
@@ -160,14 +211,14 @@ impl ColorPicker {
             .update(cx, |state, cx| state.sync_pending_value(window, cx));
 
         let active_tab = self.state.read(cx).active_tab();
-        let (slider_color, hovered_color) = {
-            let state = self.state.read(cx);
-            let slider_color = state
-                .displayed_color()
-                .unwrap_or_else(|| hsla(0., 0., 0., 1.));
-            (slider_color, state.preview())
-        };
+        let hovered_color = self.state.read(cx).preview();
         let tab_state = self.state.clone();
+        let (gradient_label, grid_label) = self.tab_labels.clone().unwrap_or_else(|| {
+            (
+                t!("ColorPicker.Gradient").to_string().into(),
+                t!("ColorPicker.Grid").to_string().into(),
+            )
+        });
 
         v_flex()
             .p_0p5()
@@ -177,16 +228,14 @@ impl ColorPicker {
                     .segmented()
                     .selected_index(active_tab)
                     .on_click(move |ix: &usize, _, cx| {
-                        tab_state.update(cx, |state, cx| state.set_active_tab(*ix, cx));
+                        tab_state.update(cx, |state, cx| state.select_tab(*ix, cx));
                     })
-                    .child(Tab::new().flex_1().label(t!("ColorPicker.Palette")))
-                    .child(Tab::new().flex_1().label(t!("ColorPicker.HSLA"))),
+                    .child(Tab::new().flex_1().label(gradient_label))
+                    .child(Tab::new().flex_1().label(grid_label)),
             )
             .child(match active_tab {
-                0 => self.render_palette_panel(cx).into_any_element(),
-                _ => self
-                    .render_slider_tab_panel(slider_color, cx)
-                    .into_any_element(),
+                GRID_TAB => self.render_palette_panel(cx).into_any_element(),
+                _ => self.render_gradient_panel(cx).into_any_element(),
             })
             .when_some(hovered_color, |this, hovered_color| {
                 this.child(Separator::horizontal()).child(
@@ -208,242 +257,118 @@ impl ColorPicker {
     }
 
     fn render_palette_panel(&self, cx: &mut App) -> impl IntoElement {
-        let featured_colors = self.featured_colors.clone().unwrap_or(vec![
-            cx.theme().red,
-            cx.theme().red_light,
-            cx.theme().blue,
-            cx.theme().blue_light,
-            cx.theme().green,
-            cx.theme().green_light,
-            cx.theme().yellow,
-            cx.theme().yellow_light,
-            cx.theme().cyan,
-            cx.theme().cyan_light,
-            cx.theme().magenta,
-            cx.theme().magenta_light,
-        ]);
+        let featured_colors = self.featured_colors.clone().unwrap_or_default();
 
         v_flex()
             .gap_3()
-            .child(
-                h_flex().gap_1().children(
-                    featured_colors
-                        .iter()
-                        // Featured slots may contain the same color more than once.
-                        .enumerate()
-                        .map(|(ix, color)| self.render_item(("featured-color", ix), *color, cx)),
-                ),
-            )
-            .child(Separator::horizontal())
+            .when(!featured_colors.is_empty(), |this| {
+                this.child(
+                    h_flex().gap_1().children(
+                        featured_colors
+                            .iter()
+                            // Featured slots may contain the same color more than once.
+                            .enumerate()
+                            .map(|(ix, color)| {
+                                self.render_item(("featured-color", ix), *color, cx)
+                            }),
+                    ),
+                )
+                .child(Separator::horizontal())
+            })
             .child(
                 v_flex()
                     .gap_1()
                     .children(color_palettes().iter().enumerate().map(|(ix, sub_colors)| {
-                        h_flex().id(("palette-row", ix)).gap_1().children(
-                            sub_colors.iter().rev().map(|color| {
+                        h_flex()
+                            .id(("palette-row", ix))
+                            .gap_1()
+                            .children(sub_colors.iter().map(|color| {
                                 self.render_item(
                                     SharedString::from(format!("color-{}", color.to_hex())),
                                     *color,
                                     cx,
                                 )
-                            }),
-                        )
+                            }))
                     })),
             )
     }
 
-    fn render_slider_tab_panel(&self, slider_color: Hsla, cx: &mut App) -> impl IntoElement {
-        let sliders = self.state.read(cx).sliders().clone();
-        let steps = 96usize;
-        let hue_colors = (0..steps)
-            .map(|ix| {
-                let h = ix as f32 / (steps.saturating_sub(1)) as f32;
-                hsla(h, 1.0, 0.5, 1.0)
-            })
-            .collect::<Vec<_>>();
-        let saturation_start = hsla(slider_color.h, 0.0, slider_color.l, 1.0);
-        let saturation_end = hsla(slider_color.h, 1.0, slider_color.l, 1.0);
-        let lightness_colors = (0..steps)
-            .map(|ix| {
-                let l = ix as f32 / (steps.saturating_sub(1)) as f32;
-                hsla(slider_color.h, 1.0, l, 1.0)
-            })
-            .collect::<Vec<_>>();
-        let alpha_start = hsla(slider_color.h, slider_color.s, slider_color.l, 0.0);
-        let alpha_end = hsla(slider_color.h, slider_color.s, slider_color.l, 1.0);
-
-        let label_color = cx.theme().foreground.opacity(0.7);
+    /// A saturation/value square over the current hue and a hue strip below
+    /// it; pressing or dragging anywhere on either picks the color there.
+    fn render_gradient_panel(&self, cx: &mut App) -> impl IntoElement {
+        let state = self.state.read(cx);
+        let hsv = state.hsv();
+        let color = state.displayed_color().unwrap_or_else(|| hsv.to_hsla());
+        let radius = cx.theme().radius;
+        let white = hsla(0., 0., 1., 1.);
+        let black = hsla(0., 0., 0., 1.);
+        let layer = || {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(radius)
+        };
+        let hue_stops = hue_stops();
+        let half_marker = px(-MARKER_SIZE / 2.);
 
         v_flex()
-            .gap_2()
+            .gap_3()
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
+                ColorAreaTarget::new(&self.state, ColorArea::SaturationValue)
+                    .relative()
+                    .w_full()
+                    .h(px(SQUARE_HEIGHT))
+                    .rounded(radius)
+                    .cursor(CursorStyle::Crosshair)
+                    .bg(hsla(hsv.h, 1., 0.5, 1.))
+                    .child(layer().bg(linear_gradient(
+                        90.,
+                        linear_color_stop(white, 0.),
+                        linear_color_stop(white.opacity(0.), 1.),
+                    )))
+                    .child(layer().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(black.opacity(0.), 0.),
+                        linear_color_stop(black, 1.),
+                    )))
                     .child(
-                        div()
-                            .min_w_16()
-                            .text_xs()
-                            .text_color(label_color)
-                            .child(t!("ColorPicker.Hue")),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .h_8()
-                            .child(self.render_slider_track(hue_colors, cx))
-                            .child(
-                                Slider::new(sliders.hue())
-                                    .flex_1()
-                                    .bg(cx.theme().transparent),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_10()
-                            .text_xs()
-                            .text_color(label_color)
-                            .text_align(TextAlign::Right)
-                            .child(format!("{:.0}", slider_color.h * 360.)),
+                        marker(color)
+                            .absolute()
+                            .left(relative(hsv.s))
+                            .top(relative(1. - hsv.v))
+                            .ml(half_marker)
+                            .mt(half_marker),
                     ),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
+                ColorAreaTarget::new(&self.state, ColorArea::Hue)
+                    .relative()
+                    .w_full()
+                    .h(px(HUE_STRIP_HEIGHT))
+                    .cursor(CursorStyle::PointingHand)
                     .child(
-                        div()
-                            .min_w_16()
-                            .text_xs()
-                            .text_color(label_color)
-                            .child(t!("ColorPicker.Saturation")),
+                        h_flex()
+                            .size_full()
+                            .rounded_full()
+                            .overflow_hidden()
+                            .children(hue_stops.windows(2).map(|pair| {
+                                div().flex_1().h_full().bg(linear_gradient(
+                                    90.,
+                                    linear_color_stop(pair[0], 0.),
+                                    linear_color_stop(pair[1], 1.),
+                                ))
+                            })),
                     )
                     .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .h_8()
-                            .child(self.render_slider_track_gradient(
-                                saturation_start,
-                                saturation_end,
-                                cx,
-                            ))
-                            .child(
-                                Slider::new(sliders.saturation())
-                                    .flex_1()
-                                    .bg(cx.theme().transparent),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_10()
-                            .text_xs()
-                            .text_color(label_color)
-                            .text_align(TextAlign::Right)
-                            .child(format!("{:.0}", slider_color.s * 100.)),
+                        marker(hsla(hsv.h, 1., 0.5, 1.))
+                            .absolute()
+                            .left(relative(hsv.h))
+                            .top(px((HUE_STRIP_HEIGHT - MARKER_SIZE) / 2.))
+                            .ml(half_marker),
                     ),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w_16()
-                            .text_xs()
-                            .text_color(label_color)
-                            .child(t!("ColorPicker.Lightness")),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .h_8()
-                            .child(self.render_slider_track(lightness_colors, cx))
-                            .child(
-                                Slider::new(sliders.lightness())
-                                    .flex_1()
-                                    .bg(cx.theme().transparent),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_10()
-                            .text_xs()
-                            .text_color(label_color)
-                            .text_align(TextAlign::Right)
-                            .child(format!("{:.0}", slider_color.l * 100.)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w_16()
-                            .text_xs()
-                            .text_color(label_color)
-                            .child(t!("ColorPicker.Alpha")),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .h_8()
-                            .child(self.render_slider_track_gradient(alpha_start, alpha_end, cx))
-                            .child(
-                                Slider::new(sliders.alpha())
-                                    .flex_1()
-                                    .bg(cx.theme().transparent),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_10()
-                            .text_xs()
-                            .text_color(label_color)
-                            .text_align(TextAlign::Right)
-                            .child(format!("{:.0}", slider_color.a * 100.)),
-                    ),
-            )
-    }
-
-    fn render_slider_track(&self, colors: Vec<Hsla>, _: &App) -> impl IntoElement {
-        h_flex()
-            .absolute()
-            .left_0()
-            .right_0()
-            .h_2_5()
-            .overflow_hidden()
-            .children(
-                colors
-                    .into_iter()
-                    .map(|color| div().flex_1().h_full().bg(color)),
-            )
-    }
-
-    fn render_slider_track_gradient(&self, start: Hsla, end: Hsla, _: &App) -> impl IntoElement {
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .h_2_5()
-            .overflow_hidden()
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(start, 0.),
-                linear_color_stop(end, 1.),
-            ))
     }
 }
 
@@ -553,6 +478,16 @@ impl ColorSelect {
     /// Set the featured colors shown at the top of the palette.
     pub fn featured_colors(mut self, colors: Vec<Hsla>) -> Self {
         self.picker = self.picker.featured_colors(colors);
+        self
+    }
+
+    /// Set the labels of the gradient and grid toggle.
+    pub fn tab_labels(
+        mut self,
+        gradient: impl Into<SharedString>,
+        grid: impl Into<SharedString>,
+    ) -> Self {
+        self.picker = self.picker.tab_labels(gradient, grid);
         self
     }
 

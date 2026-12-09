@@ -97,7 +97,9 @@ pub use checkbox::{
     Checkbox, CheckboxIndicator, CheckboxIndicatorStyles, CheckboxState, CheckboxStyles,
 };
 pub use collapsible::Collapsible;
-pub use color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState, ColorSwatch, HslaSliders};
+pub use color_picker::{
+    ColorArea, ColorAreaTarget, ColorPicker, ColorPickerEvent, ColorPickerState, ColorSwatch, Hsv,
+};
 pub use combobox::Combobox;
 pub use component_traits::FocusableExt;
 pub use component_traits::{Disableable, Selectable};

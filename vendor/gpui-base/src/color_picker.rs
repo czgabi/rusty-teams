@@ -2,25 +2,28 @@ use crate::input::InputState;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, InteractiveElement, Interactivity, IntoElement, KeyBinding,
-    ParentElement, Render, RenderOnce, Rgba, Role, SharedString, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Toggled, Window, div, hsla,
-    prelude::FluentBuilder as _,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, DragMoveEvent, ElementId,
+    Empty, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
+    Interactivity, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Point, Render, RenderOnce, Rgba, Role, SharedString, Stateful, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Toggled, Window, div, hsla, prelude::FluentBuilder as _,
 };
 use smallvec::SmallVec;
 
 use crate::{
     RoleOverride, StyledExt as _,
     actions::{Cancel, Confirm},
+    element_ext::ElementExt as _,
     input::InputEvent,
-    slider::{SliderEvent, SliderState},
 };
 
 const CONTEXT: &str = "ColorPicker";
 
-/// The hex values this picker's text field accepts while being typed.
-const HEX_PATTERN: &str = r"^#[0-9a-fA-F]{0,8}$";
+/// The hex values this picker's text field accepts while being typed. The
+/// picker is opaque, so there is no alpha pair.
+const HEX_PATTERN: &str = r"^#[0-9a-fA-F]{0,6}$";
+/// Typed digits that form a whole colour, applied while typing.
+const FULL_HEX_DIGITS: usize = 6;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -65,6 +68,11 @@ fn parse_hex(value: &str) -> Option<Hsla> {
     )
 }
 
+/// `color` with full alpha: the picker has no transparency.
+fn opaque(color: Hsla) -> Hsla {
+    Hsla { a: 1., ..color }
+}
+
 /// Formats a color as `#RRGGBB`, or `#RRGGBBAA` when it is translucent.
 fn hex_string(color: Hsla) -> String {
     let rgba = Rgba::from(color);
@@ -92,80 +100,64 @@ fn hex_string(color: Hsla) -> String {
 pub enum ColorPickerEvent {
     /// The committed color changed.
     Change(Option<Hsla>),
+    /// The user picked another panel with [`ColorPickerState::select_tab`].
+    TabChange(usize),
 }
 
-/// The four component sliders owned by a [`ColorPickerState`].
-///
-/// Applications render these with their own slider presentation; the picker
-/// keeps them in sync with the committed color.
-#[derive(Clone)]
-pub struct HslaSliders {
-    hue: Entity<SliderState>,
-    saturation: Entity<SliderState>,
-    lightness: Entity<SliderState>,
-    alpha: Entity<SliderState>,
+/// A color as hue, saturation and value, each in `0..=1`: the axes of the
+/// saturation/value square and the hue strip.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hsv {
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
 }
 
-impl HslaSliders {
-    fn new(cx: &mut App) -> Self {
-        let component = |cx: &mut App| {
-            cx.new(|_| {
-                SliderState::new()
-                    .min(0.)
-                    .max(1.)
-                    .step(0.01)
-                    .default_value(0.)
-            })
+impl Hsv {
+    /// The HSV form of `color`. Hue and saturation are not defined for every
+    /// color (greys have no hue, black has no saturation), so those come from
+    /// `previous`, which keeps the marker where the user left it.
+    pub fn from_hsla(color: Hsla, previous: Hsv) -> Hsv {
+        let (l, s) = (color.l.clamp(0., 1.), color.s.clamp(0., 1.));
+        let v = l + s * l.min(1. - l);
+        let saturation = if v <= f32::EPSILON {
+            previous.s
+        } else {
+            2. * (1. - l / v)
         };
-
-        Self {
-            hue: component(cx),
-            saturation: component(cx),
-            lightness: component(cx),
-            alpha: component(cx),
+        let hue = if saturation <= f32::EPSILON || v <= f32::EPSILON {
+            previous.h
+        } else {
+            color.h.rem_euclid(1.)
+        };
+        Hsv {
+            h: hue,
+            s: saturation.clamp(0., 1.),
+            v: v.clamp(0., 1.),
         }
     }
 
-    /// The hue slider, in `0..=1`.
-    pub fn hue(&self) -> &Entity<SliderState> {
-        &self.hue
+    /// The opaque color at this point.
+    pub fn to_hsla(self) -> Hsla {
+        let (s, v) = (self.s.clamp(0., 1.), self.v.clamp(0., 1.));
+        let l = v * (1. - s / 2.);
+        let saturation = if l <= f32::EPSILON || l >= 1. - f32::EPSILON {
+            0.
+        } else {
+            (v - l) / l.min(1. - l)
+        };
+        hsla(self.h.clamp(0., 1.), saturation.clamp(0., 1.), l, 1.)
     }
+}
 
-    /// The saturation slider, in `0..=1`.
-    pub fn saturation(&self) -> &Entity<SliderState> {
-        &self.saturation
-    }
-
-    /// The lightness slider, in `0..=1`.
-    pub fn lightness(&self) -> &Entity<SliderState> {
-        &self.lightness
-    }
-
-    /// The alpha slider, in `0..=1`.
-    pub fn alpha(&self) -> &Entity<SliderState> {
-        &self.alpha
-    }
-
-    fn read(&self, cx: &App) -> Hsla {
-        hsla(
-            self.hue.read(cx).value().start(),
-            self.saturation.read(cx).value().start(),
-            self.lightness.read(cx).value().start(),
-            self.alpha.read(cx).value().start(),
-        )
-    }
-
-    fn write(&self, color: Hsla, window: &mut Window, cx: &mut App) {
-        let components = [
-            (&self.hue, color.h),
-            (&self.saturation, color.s),
-            (&self.lightness, color.l),
-            (&self.alpha, color.a),
-        ];
-        for (slider, value) in components {
-            slider.update(cx, |slider, cx| slider.set_value(value, window, cx));
-        }
-    }
+/// The two pointer areas of a picker: the saturation/value square and the
+/// hue strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorArea {
+    /// Saturation grows to the right, value grows upwards.
+    SaturationValue,
+    /// Hue grows to the right.
+    Hue,
 }
 
 /// State and interaction model for a color picker.
@@ -181,9 +173,14 @@ pub struct ColorPickerState {
     open: bool,
     active_tab: usize,
     hex_input: Entity<InputState>,
-    sliders: HslaSliders,
-    /// A builder-supplied value cannot reach the sliders without a `Window`,
-    /// so the first render flushes it through [`Self::sync_pending_value`].
+    /// The committed color as hue, saturation and value, kept apart from
+    /// `value` so a grey or black does not lose the hue the user picked.
+    hsv: Hsv,
+    /// Where the pointer areas were painted, to map a pointer to a color.
+    area_bounds: [Bounds<Pixels>; 2],
+    /// A builder-supplied value cannot reach the hex field without a
+    /// `Window`, so the first render flushes it through
+    /// [`Self::sync_pending_value`].
     needs_slider_sync: bool,
     suppress_input_change: bool,
     _subscriptions: Vec<Subscription>,
@@ -194,9 +191,8 @@ impl ColorPickerState {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hex_input = cx
             .new(|cx| InputState::new(window, cx).pattern(regex::Regex::new(HEX_PATTERN).unwrap()));
-        let sliders = HslaSliders::new(cx);
 
-        let mut subscriptions = vec![cx.subscribe_in(
+        let subscriptions = vec![cx.subscribe_in(
             &hex_input,
             window,
             |this, input, event: &InputEvent, window, cx| match event {
@@ -206,10 +202,7 @@ impl ColorPickerState {
                         return;
                     }
                     let value = input.read(cx).value();
-                    if this.preview_hex(value.as_str(), window, cx) {
-                        let color = this.preview.expect("valid hex leaves a preview");
-                        this.sliders.write(color, window, cx);
-                    }
+                    this.type_hex(value.as_str(), window, cx);
                 }
                 InputEvent::PressEnter { .. } => {
                     let value = input.read(cx).value();
@@ -219,22 +212,6 @@ impl ColorPickerState {
             },
         )];
 
-        subscriptions.extend(
-            [
-                sliders.hue.clone(),
-                sliders.saturation.clone(),
-                sliders.lightness.clone(),
-                sliders.alpha.clone(),
-            ]
-            .iter()
-            .map(|slider| {
-                cx.subscribe_in(slider, window, |this, _, _: &SliderEvent, window, cx| {
-                    let color = this.sliders.read(cx);
-                    this.update_value_from_slider(color, window, cx);
-                })
-            }),
-        );
-
         Self {
             focus_handle: cx.focus_handle(),
             value: None,
@@ -242,7 +219,8 @@ impl ColorPickerState {
             open: false,
             active_tab: 0,
             hex_input,
-            sliders,
+            hsv: Hsv::default(),
+            area_bounds: [Bounds::default(); 2],
             needs_slider_sync: false,
             suppress_input_change: false,
             _subscriptions: subscriptions,
@@ -254,6 +232,7 @@ impl ColorPickerState {
         let value = value.into();
         self.value = Some(value);
         self.preview = Some(value);
+        self.hsv = Hsv::from_hsla(value, self.hsv);
         self.needs_slider_sync = true;
         self
     }
@@ -278,9 +257,61 @@ impl ColorPickerState {
         &self.hex_input
     }
 
-    /// The HSLA component sliders.
-    pub fn sliders(&self) -> &HslaSliders {
-        &self.sliders
+    /// The committed color as hue, saturation and value.
+    pub fn hsv(&self) -> Hsv {
+        self.hsv
+    }
+
+    /// Records where a pointer area was painted; [`ColorAreaTarget`] calls
+    /// this on every prepaint.
+    pub fn set_area_bounds(&mut self, area: ColorArea, bounds: Bounds<Pixels>) {
+        self.area_bounds[area as usize] = bounds;
+    }
+
+    /// Commits the color under `position` in `area`, keeping the picker open
+    /// as a drag goes on. Positions outside the area clamp to its edge, so a
+    /// drag may leave it.
+    pub fn pick_at(
+        &mut self,
+        area: ColorArea,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = self.area_bounds[area as usize];
+        let fraction = |offset: Pixels, length: Pixels| {
+            if length <= Pixels::ZERO {
+                0.
+            } else {
+                (offset / length).clamp(0., 1.)
+            }
+        };
+        let x = fraction(position.x - bounds.left(), bounds.size.width);
+        let y = fraction(position.y - bounds.top(), bounds.size.height);
+        let hsv = match area {
+            ColorArea::SaturationValue => Hsv {
+                s: x,
+                v: 1. - y,
+                ..self.hsv
+            },
+            ColorArea::Hue => Hsv { h: x, ..self.hsv },
+        };
+        self.pick_hsv(hsv, window, cx);
+    }
+
+    /// Commits a color given as hue, saturation and value without closing.
+    pub fn pick_hsv(&mut self, hsv: Hsv, window: &mut Window, cx: &mut Context<Self>) {
+        if hsv == self.hsv && self.value.is_some() {
+            return;
+        }
+        self.hsv = hsv;
+        let color = hsv.to_hsla();
+        self.needs_slider_sync = false;
+        self.value = Some(color);
+        self.preview = Some(color);
+        self.write_hex_input(Some(color), window, cx);
+        cx.emit(ColorPickerEvent::Change(Some(color)));
+        cx.notify();
     }
 
     /// Replaces the committed color without emitting a change.
@@ -306,6 +337,25 @@ impl ColorPickerState {
         }
     }
 
+    /// Follows the hex field as it is typed: a whole `#rrggbb` applies at
+    /// once without closing; anything shorter only previews until Enter.
+    fn type_hex(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.preview_hex(text, window, cx) {
+            return;
+        }
+        let Some(color) = self.preview else {
+            return;
+        };
+        self.hsv = Hsv::from_hsla(color, self.hsv);
+        let digits = text.trim_start_matches('#').len();
+        if digits == FULL_HEX_DIGITS && self.value != Some(color) {
+            // Not through `update_value`: rewriting the field would move the
+            // caret under the user's fingers.
+            self.value = Some(color);
+            cx.emit(ColorPickerEvent::Change(Some(color)));
+        }
+    }
+
     /// Updates the transient preview color and the hex field that shows it.
     pub fn preview_color(&mut self, value: Hsla, window: &mut Window, cx: &mut Context<Self>) {
         self.preview = Some(value);
@@ -328,7 +378,7 @@ impl ColorPickerState {
     /// Invalid or incomplete input leaves the current preview unchanged. This
     /// does not write the hex field, so it is safe to call while typing in it.
     pub fn preview_hex(&mut self, value: &str, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(value) = parse_hex(value) else {
+        let Some(value) = parse_hex(value).map(opaque) else {
             return false;
         };
         self.preview = Some(value);
@@ -343,7 +393,7 @@ impl ColorPickerState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Hsla> {
-        let value = parse_hex(value)?;
+        let value = parse_hex(value).map(opaque)?;
         self.select_color(value, window, cx);
         Some(value)
     }
@@ -354,7 +404,7 @@ impl ColorPickerState {
         self.update_value(Some(value), true, window, cx);
     }
 
-    /// Commits a color without changing the open state, as a slider drag does.
+    /// Commits a color without changing the open state.
     pub fn update_color(&mut self, value: Hsla, window: &mut Window, cx: &mut Context<Self>) {
         self.update_value(Some(value), true, window, cx);
     }
@@ -379,13 +429,24 @@ impl ColorPickerState {
         self.open
     }
 
-    /// Selects the application-defined picker panel.
+    /// Selects the application-defined picker panel without an event, as an
+    /// application restoring a remembered panel does.
     pub fn set_active_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         if self.active_tab == tab {
             return;
         }
         self.active_tab = tab;
         cx.notify();
+    }
+
+    /// Selects a panel for the user and reports it with
+    /// [`ColorPickerEvent::TabChange`], so the application can remember it.
+    pub fn select_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if self.active_tab == tab {
+            return;
+        }
+        self.set_active_tab(tab, cx);
+        cx.emit(ColorPickerEvent::TabChange(tab));
     }
 
     /// Returns the selected application-defined picker panel.
@@ -404,30 +465,12 @@ impl ColorPickerState {
         self.value = value;
         self.preview = value;
         self.write_hex_input(value, window, cx);
-        // Drive the sliders from the full-precision color rather than letting
-        // the hex round-trip do it.
         if let Some(value) = value {
-            self.sliders.write(value, window, cx);
+            self.hsv = Hsv::from_hsla(value, self.hsv);
         }
         if emit {
             cx.emit(ColorPickerEvent::Change(value));
         }
-        cx.notify();
-    }
-
-    fn update_value_from_slider(
-        &mut self,
-        value: Hsla,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.needs_slider_sync = false;
-        self.value = Some(value);
-        self.preview = Some(value);
-        // Write the hex field, but leave the sliders alone: they are the source
-        // of this change and rewriting them would fight the drag in progress.
-        self.write_hex_input(Some(value), window, cx);
-        cx.emit(ColorPickerEvent::Change(Some(value)));
         cx.notify();
     }
 
@@ -603,6 +646,90 @@ impl RenderOnce for ColorPicker {
             })
             .children(self.children)
             .refine_style(&self.style)
+    }
+}
+
+/// The drag payload of a pointer area; it draws nothing.
+#[derive(Clone)]
+struct DragColorArea(EntityId, ColorArea);
+
+impl Render for DragColorArea {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// An unstyled pointer area of a picker: a press anywhere in it picks the
+/// color under the pointer and a drag keeps picking, also outside it.
+///
+/// The application paints the gradient and the marker as children.
+#[derive(IntoElement)]
+pub struct ColorAreaTarget {
+    state: Entity<ColorPickerState>,
+    area: ColorArea,
+    base: Stateful<Div>,
+    children: SmallVec<[AnyElement; 2]>,
+}
+
+impl ColorAreaTarget {
+    pub fn new(state: &Entity<ColorPickerState>, area: ColorArea) -> Self {
+        let id = match area {
+            ColorArea::SaturationValue => "color-area-saturation-value",
+            ColorArea::Hue => "color-area-hue",
+        };
+        Self {
+            state: state.clone(),
+            area,
+            base: div().id(id),
+            children: SmallVec::new(),
+        }
+    }
+}
+
+impl Styled for ColorAreaTarget {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl ParentElement for ColorAreaTarget {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for ColorAreaTarget {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let area = self.area;
+        let entity_id = self.state.entity_id();
+        let bounds_state = self.state.clone();
+        self.base
+            .on_mouse_down(
+                MouseButton::Left,
+                window.listener_for(
+                    &self.state,
+                    move |state, event: &MouseDownEvent, window, cx| {
+                        state.pick_at(area, event.position, window, cx);
+                    },
+                ),
+            )
+            .on_drag(DragColorArea(entity_id, area), |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| drag.clone())
+            })
+            .on_drag_move(window.listener_for(
+                &self.state,
+                move |state, event: &DragMoveEvent<DragColorArea>, window, cx| {
+                    let DragColorArea(id, dragged) = event.drag(cx);
+                    if *id == entity_id && *dragged == area {
+                        state.pick_at(area, event.event.position, window, cx);
+                    }
+                },
+            ))
+            .children(self.children)
+            .on_prepaint(move |bounds, _, cx| {
+                bounds_state.update(cx, |state, _| state.set_area_bounds(area, bounds))
+            })
     }
 }
 
@@ -784,7 +911,7 @@ impl RenderOnce for ColorSwatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, hsla, px};
+    use gpui::{Bounds, TestAppContext, hsla, px};
     use std::{cell::RefCell, rc::Rc};
 
     #[test]
@@ -806,6 +933,43 @@ mod tests {
     }
 
     #[test]
+    fn hsv_round_trips_and_keeps_the_hue_of_greys() {
+        for color in [
+            hsla(0., 1., 0.5, 1.),
+            hsla(0.6, 0.4, 0.3, 1.),
+            hsla(0.33, 0.9, 0.8, 1.),
+        ] {
+            let (back, color) = (
+                Rgba::from(Hsv::from_hsla(color, Hsv::default()).to_hsla()),
+                Rgba::from(color),
+            );
+            for (back, color) in [(back.r, color.r), (back.g, color.g), (back.b, color.b)] {
+                assert!((back - color).abs() < 1e-4, "{back} vs {color}");
+            }
+        }
+        let picked = Hsv {
+            h: 0.6,
+            s: 0.8,
+            v: 0.7,
+        };
+        let black = Hsv::from_hsla(hsla(0., 0., 0., 1.), picked);
+        assert_eq!((black.h, black.s, black.v), (0.6, 0.8, 0.));
+        let grey = Hsv::from_hsla(hsla(0., 0., 0.5, 1.), picked);
+        assert_eq!((grey.h, grey.s), (0.6, 0.));
+        assert_eq!(
+            hex_string(
+                Hsv {
+                    s: 0.,
+                    v: 1.,
+                    h: 0.3
+                }
+                .to_hsla()
+            ),
+            "#FFFFFF"
+        );
+    }
+
+    #[test]
     fn formats_alpha_only_when_translucent() {
         assert_eq!(hex_string(hsla(0., 1., 0.5, 1.)), "#FF0000");
         assert_eq!(hex_string(hsla(0., 1., 0.5, 0.5)), "#FF00007F");
@@ -818,7 +982,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn default_value_reaches_the_hex_field_and_sliders(cx: &mut TestAppContext) {
+    fn default_value_reaches_the_hex_field_and_the_marker(cx: &mut TestAppContext) {
         let (state, cx) = cx.add_window_view(|window, cx| {
             ColorPickerState::new(window, cx).default_value(hsla(0., 1., 0.5, 1.))
         });
@@ -828,7 +992,8 @@ mod tests {
 
         state.read_with(cx, |state, cx| {
             assert_eq!(state.hex_input().read(cx).value().as_str(), "#FF0000");
-            assert_eq!(state.sliders().lightness().read(cx).value().start(), 0.5);
+            assert_eq!(state.hsv().v, 1.);
+            assert_eq!(state.hsv().s, 1.);
         });
     }
 
@@ -878,14 +1043,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn palette_selection_closes_but_a_slider_update_stays_open(cx: &mut TestAppContext) {
+    fn palette_selection_closes_but_a_drag_update_stays_open(cx: &mut TestAppContext) {
         let (state, cx) = state(cx);
         let changes = Rc::new(RefCell::new(Vec::new()));
         let _subscription = cx.update(|_, cx| {
             let changes = changes.clone();
             cx.subscribe(&state, move |_, event: &ColorPickerEvent, _| {
-                let ColorPickerEvent::Change(color) = event;
-                changes.borrow_mut().push(*color);
+                if let ColorPickerEvent::Change(color) = event {
+                    changes.borrow_mut().push(*color);
+                }
             })
         });
 
@@ -904,6 +1070,76 @@ mod tests {
         });
         assert!(!state.read_with(cx, |state, _| state.is_open()));
         assert_eq!(changes.borrow().len(), 2);
+    }
+
+    #[gpui::test]
+    fn picking_in_an_area_maps_the_pointer_and_clamps(cx: &mut TestAppContext) {
+        let (state, cx) = state(cx);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                let bounds =
+                    Bounds::new(gpui::point(px(10.), px(20.)), gpui::size(px(100.), px(50.)));
+                state.set_area_bounds(ColorArea::SaturationValue, bounds);
+                state.set_area_bounds(ColorArea::Hue, bounds);
+                state.pick_at(ColorArea::Hue, gpui::point(px(60.), px(0.)), window, cx);
+                state.pick_at(
+                    ColorArea::SaturationValue,
+                    gpui::point(px(500.), px(-40.)),
+                    window,
+                    cx,
+                );
+            });
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.hsv(),
+                Hsv {
+                    h: 0.5,
+                    s: 1.,
+                    v: 1.
+                }
+            );
+            assert_eq!(state.value().map(hex_string).as_deref(), Some("#00FFFF"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_typed_full_hex_applies_without_closing(cx: &mut TestAppContext) {
+        let (state, cx) = state(cx);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_open(true, cx);
+                state.type_hex("#12", window, cx);
+                assert_eq!(state.value(), None);
+                state.type_hex("#123456", window, cx);
+            });
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.value().map(hex_string).as_deref(), Some("#123456"));
+            assert!(state.is_open());
+        });
+    }
+
+    #[gpui::test]
+    fn only_a_user_tab_change_is_reported(cx: &mut TestAppContext) {
+        let (state, cx) = state(cx);
+        let tabs = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let tabs = tabs.clone();
+            cx.subscribe(&state, move |_, event: &ColorPickerEvent, _| {
+                if let ColorPickerEvent::TabChange(tab) = event {
+                    tabs.borrow_mut().push(*tab);
+                }
+            })
+        });
+        cx.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.set_active_tab(1, cx);
+                state.select_tab(0, cx);
+                state.select_tab(0, cx);
+            });
+        });
+        assert_eq!(&*tabs.borrow(), &[0]);
     }
 
     #[gpui::test]

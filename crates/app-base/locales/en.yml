@@ -276,7 +276,12 @@ settings:
       customize: Customize
       done: Done
       reset: Reset color
-      reset_all: Reset all colors
+      reset_default: Reset to system default
+      reset_default_title: Reset all colors?
+      reset_default_detail: "Your own colors and contrast for dark and light go back to the color scheme. Saved themes stay"
+      reset_default_confirm: Reset
+      picker_gradient: Gradient
+      picker_grid: Grid
       custom: Custom
       default: Default
       contrast: Contrast
@@ -320,6 +325,34 @@ settings:
         green: "Green (available, success)"
         red: "Red (busy, errors)"
         amber: "Amber (away, warnings)"
+    themes:
+      title: Themes
+      detail: "A built-in look or one you saved. Choosing one switches to its dark or light theme"
+      choose: Choose a theme
+      edited: "%{name} (edited)"
+      dark: Dark
+      light: Light
+      save: Save
+      save_as: Save as new
+      save_full: "You can keep up to %{count} themes"
+      delete: Delete theme
+      name_title: Save theme
+      name_placeholder: Theme name
+      copy_name: "%{name} copy"
+      name_replaces: "Replaces your saved theme %{name}"
+      delete_title: "Delete the theme %{name}?"
+      delete_detail: "The colors on screen stay as they are. This can't be undone"
+      preset:
+        crimson: Crimson
+        forest: Forest
+        ocean: Ocean
+        amethyst: Amethyst
+        ember: Ember
+        midnight: Midnight
+        paper: Paper
+        sepia: Sepia
+        slate: Slate
+        sakura: Sakura
     language:
       title: Language
       detail: Language for Rusty Teams and controls
