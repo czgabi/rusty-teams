@@ -740,7 +740,7 @@ impl AppState {
     pub fn reload_directory(&mut self) {
         let started = std::time::Instant::now();
         self.reload_directory_without_unread();
-        let unread = crate::sidebar_load::unread_of(self.engine.as_deref(), &self.sidebar.chats);
+        let unread = crate::sidebar_load::unread_of(&self.store, &self.sidebar.chats);
         self.directory.unread_counts = unread.counts;
         self.directory.unread_importance = unread.importance;
         app_base::diagnostics::record_if_slow_with(started.elapsed(), || {
@@ -1246,37 +1246,69 @@ impl AppState {
         if self.keeps_unread(conversation_id) {
             self.keep_unread = None;
         }
-        if self.mode.demo {
-            if let Some(chat) = self
+        // The unread badge is local state, so it clears on every non-read-only path. Only the
+        // server receipt needs a transport: the Graph engine on work, the consumer
+        // `consumptionhorizon` property on personal Teams Free.
+        let engine = match (self.mode.demo, self.mode.read_only) {
+            (true, _) => None,
+            (false, false) => self.engine.clone(),
+            (false, true) => return,
+        };
+        let read_at = chrono::Utc::now();
+        // Read before the in-memory patch below clears `unread`.
+        let (was_unread, last_message_at) = {
+            let sidebar_chat = self
                 .sidebar
                 .chats
                 .iter()
-                .find(|chat| chat.id == conversation_id)
-            {
-                let mut read = chat.clone();
-                read.unread = false;
-                let _ = self.store.upsert_chats(&[read]);
-                self.reload_sidebar(cx);
+                .find(|chat| chat.id == conversation_id);
+            match sidebar_chat {
+                Some(chat) => (
+                    Self::writes_read_horizon(Some(chat)),
+                    chat.last_message_at.unwrap_or(read_at),
+                ),
+                None if self.personal_session.is_some() && !self.mode.demo => {
+                    let chat = self.store.chat(conversation_id).ok().flatten();
+                    (
+                        Self::writes_read_horizon(chat.as_ref()),
+                        chat.and_then(|chat| chat.last_message_at)
+                            .unwrap_or(read_at),
+                    )
+                }
+                None => (false, read_at),
             }
+        };
+        let chat = self
+            .sidebar
+            .chats
+            .iter_mut()
+            .find(|chat| chat.id == conversation_id);
+        match chat {
+            Some(chat) => {
+                chat.unread = false;
+                chat.last_read_at = Some(read_at);
+            }
+            None if self.mode.demo => return,
+            None => {}
+        }
+        if !self.mode.demo {
+            self.directory.unread_counts.remove(conversation_id);
+            self.directory.unread_importance.remove(conversation_id);
+        }
+        let chat_id = conversation_id.to_owned();
+        self.save_read_state(
+            conversation_id,
+            move |store| store.mark_chat_read(&chat_id, read_at),
+            cx,
+        );
+        if self.mode.demo {
             return;
         }
-        if self.mode.read_only {
-            return;
-        }
-        // The unread badge is local state, so it clears on both paths. Only the server
-        // receipt needs a transport: the Graph engine on work, the consumer
-        // `consumptionhorizon` property on personal Teams Free.
-        let now = chrono::Utc::now();
-        let chat = self.store.chat(conversation_id).ok().flatten();
-        let was_unread = Self::writes_read_horizon(chat.as_ref());
-        let last_message_at = chat.and_then(|chat| chat.last_message_at).unwrap_or(now);
-        let _ = self.store.mark_chat_read(conversation_id, now);
-        self.reload_sidebar(cx);
         if let Some(session) = self.personal_session.clone() {
             // A chat that already looked read has no new receipt, but a receipt that failed on
             // an earlier open is still pending. Keep the server value untouched otherwise.
             let horizon = if was_unread {
-                Some(chatsvc::read_horizon::read_up_to(last_message_at, now))
+                Some(chatsvc::read_horizon::read_up_to(last_message_at, read_at))
             } else {
                 let mut pending = self
                     .pending_receipts
@@ -1316,13 +1348,12 @@ impl AppState {
             }));
             return;
         }
-        let Some(engine) = self.engine.clone() else {
-            return;
-        };
-        let conversation_id = conversation_id.to_owned();
-        drop(crate::runtime::spawn(async move {
-            engine.mark_read(&conversation_id).await
-        }));
+        if let Some(engine) = engine {
+            let conversation_id = conversation_id.to_owned();
+            drop(crate::runtime::spawn(async move {
+                engine.mark_read(&conversation_id).await
+            }));
+        }
     }
 
     /// Retry receipts that failed while the personal session was unavailable.
@@ -1365,8 +1396,21 @@ impl AppState {
         if self.mode.read_only {
             return;
         }
-        let _ = self.store.mark_channel_read(channel_id);
-        self.reload_sidebar(cx);
+        if let Some(channel) = self
+            .sidebar
+            .teams
+            .iter_mut()
+            .flat_map(|team| team.channels.iter_mut())
+            .find(|channel| channel.id == channel_id)
+        {
+            channel.unread = false;
+        }
+        let owned_id = channel_id.to_owned();
+        self.save_read_state(
+            channel_id,
+            move |store| store.mark_channel_read(&owned_id),
+            cx,
+        );
         if self.mode.demo {
             return;
         }
@@ -1376,6 +1420,35 @@ impl AppState {
                 engine.mark_read(&channel_id).await
             }));
         }
+    }
+
+    /// Shows a read state already patched in memory at once, writes it to the store off the UI
+    /// thread, then reloads the sidebar in the background to reconcile. Sidebar loads that overlap
+    /// the write are not adopted, so they cannot bring the old state back, and a later change for
+    /// the same conversation supersedes the write if it has not run yet (see
+    /// [`crate::sidebar_load::ReadWrites`]).
+    fn save_read_state(
+        &mut self,
+        conversation_id: &str,
+        write: impl FnOnce(&Store) -> store::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.sidebar_load.begin_read_write(conversation_id);
+        cx.emit(AppEvent::Sidebar);
+        cx.notify();
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_spawn(async move {
+                pending.run(|| {
+                    if let Err(error) = write(&store) {
+                        log::warn!("read state not saved: {error}");
+                    }
+                });
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| state.reload_sidebar_after_sync(cx));
+        })
+        .detach();
     }
 
     pub fn mark_all_channels_read(&mut self, cx: &mut Context<Self>) {
@@ -1739,12 +1812,12 @@ impl AppState {
                 self.apply_own_status(status, cx);
                 self.reload_directory();
             }
-            BackendEvent::Core(_) => {
-                if !self.mode.demo {
-                    self.reload_directory();
-                }
-                cx.emit(AppEvent::Directory);
+            BackendEvent::Core(CoreEvent::AvatarsChanged { user_ids }) => {
+                self.resolve_changed_avatars(user_ids, cx)
             }
+            BackendEvent::Core(CoreEvent::FoldersChanged) => self.reload_sidebar_after_sync(cx),
+            // The engine's own error text ("cannot ...: <error>"), no message content.
+            BackendEvent::Core(CoreEvent::Error { message }) => log::warn!("sync: {message}"),
             BackendEvent::Typing(event) => self.apply_typing(event, cx),
             BackendEvent::Live(live) => {
                 if self.live == live {

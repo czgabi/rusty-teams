@@ -180,8 +180,9 @@ fn unread_marker_follows_the_last_message_from_others() {
         .unwrap();
     let marker = |after: Option<u32>, me: &str| {
         store
-            .unread_last_message_importance("c1", after.map(at), me)
-            .unwrap()
+            .unread_summaries(&[("c1", after.map(at))], me)
+            .unwrap()["c1"]
+            .importance
     };
     assert_eq!(marker(None, "me"), MessageImportance::High);
     assert_eq!(marker(Some(1), "me"), MessageImportance::High);
@@ -926,13 +927,29 @@ fn counts_messages_after_a_time_from_others() {
     let mut mine = message("c", "m3", 3);
     mine.sender_id = Some("me".into());
     store
-        .upsert_messages(&[message("c", "m1", 1), message("c", "m2", 2), mine])
+        .upsert_messages(&[
+            message("c", "m1", 1),
+            message("c", "m2", 2),
+            mine,
+            message("other", "m1", 1),
+        ])
         .unwrap();
+    let summaries = store
+        .unread_summaries(
+            &[("c", Some(at(1))), ("other", None), ("empty", None)],
+            "me",
+        )
+        .unwrap();
+    assert_eq!(summaries["c"].count, 1);
+    assert_eq!(summaries["other"].count, 1);
     assert_eq!(
-        store.count_messages_after("c", Some(at(1)), "me").unwrap(),
-        1
+        summaries["empty"].count, 1,
+        "an unread chat counts at least 1"
     );
-    assert_eq!(store.count_messages_after("c", None, "me").unwrap(), 2);
+    assert_eq!(summaries["empty"].importance, MessageImportance::Normal);
+    let all = store.unread_summaries(&[("c", None)], "me").unwrap();
+    assert_eq!(all["c"].count, 2);
+    assert!(store.unread_summaries(&[], "me").unwrap().is_empty());
 }
 
 #[test]
@@ -1632,7 +1649,10 @@ fn call_event_round_trips_and_is_not_indexed_or_unread() {
         Some(r#"{"phase":"Ended"}"#)
     );
     assert_eq!(stored[1].call_event_json, None);
-    assert_eq!(store.count_messages_after("c", None, "me").unwrap(), 1);
+    assert_eq!(
+        store.unread_summaries(&[("c", None)], "me").unwrap()["c"].count,
+        1
+    );
     assert_eq!(
         store
             .first_message_after_from_others("c", None, "me")

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use gpui_kit::{Image, ImageFormat};
 use store::{ChatRecord, MessageImportance, Store, is_bot_id};
 
@@ -688,12 +689,39 @@ pub fn unread_count(directory: &Directory, chat: &ChatRecord) -> Option<u32> {
     directory.unread_counts.get(&chat.id).copied()
 }
 
-pub fn unread_counts(engine: &Engine, chats: &[ChatRecord]) -> HashMap<String, u32> {
-    chats
+/// Cached messages from others after each unread chat's last read time, at least 1 per unread
+/// chat, plus the importance of the unread chats whose last message is marked. One store query
+/// for all of them, from the chats already loaded, so the first frame can show numbers before any
+/// sync. On a read error the counts stay unknown and the rows show a dot.
+pub fn unread_from_store(
+    store: &Store,
+    chats: &[ChatRecord],
+) -> (HashMap<String, u32>, HashMap<String, MessageImportance>) {
+    let mut counts = HashMap::new();
+    let mut importance = HashMap::new();
+    let unread: Vec<(&str, Option<DateTime<Utc>>)> = chats
         .iter()
         .filter(|chat| chat.unread)
-        .map(|chat| (chat.id.clone(), engine.unread_count(&chat.id)))
-        .collect()
+        .map(|chat| (chat.id.as_str(), chat.last_read_at))
+        .collect();
+    if unread.is_empty() {
+        return (counts, importance);
+    }
+    let my_user_id = store.meta("me_user_id").ok().flatten().unwrap_or_default();
+    let summaries = match store.unread_summaries(&unread, &my_user_id) {
+        Ok(summaries) => summaries,
+        Err(error) => {
+            log::warn!("unread counts not read: {error}");
+            return (counts, importance);
+        }
+    };
+    for (chat_id, summary) in summaries {
+        if summary.importance.is_marked() {
+            importance.insert(chat_id.clone(), summary.importance);
+        }
+        counts.insert(chat_id, u32::try_from(summary.count).unwrap_or(u32::MAX));
+    }
+    (counts, importance)
 }
 
 pub fn unread_importance_of(directory: &Directory, chat: &ChatRecord) -> MessageImportance {
@@ -702,18 +730,6 @@ pub fn unread_importance_of(directory: &Directory, chat: &ChatRecord) -> Message
         .get(&chat.id)
         .copied()
         .unwrap_or_default()
-}
-
-pub fn unread_importance(
-    engine: &Engine,
-    chats: &[ChatRecord],
-) -> HashMap<String, MessageImportance> {
-    chats
-        .iter()
-        .filter(|chat| chat.unread)
-        .map(|chat| (chat.id.clone(), engine.unread_importance(&chat.id)))
-        .filter(|(_, importance)| importance.is_marked())
-        .collect()
 }
 
 pub fn presence_kind_of(availability: Availability) -> PresenceKind {

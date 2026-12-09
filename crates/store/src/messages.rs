@@ -4,7 +4,9 @@ use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Row, params, params_from_iter};
 
 use crate::error::Result;
-use crate::models::{MessageImportance, MessageRecord, RecentScope, UNKNOWN_USER_NAME};
+use crate::models::{
+    MessageImportance, MessageRecord, RecentScope, UNKNOWN_USER_NAME, UnreadSummary,
+};
 use crate::search::index_message;
 use crate::store::Store;
 use crate::time::{from_millis, optional_from_millis, optional_to_millis, to_millis};
@@ -82,55 +84,67 @@ impl Store {
         Ok(changed > 0)
     }
 
-    pub fn count_messages_after(
+    /// What the chat list shows for unread chats, read in one query: per chat (id, last read
+    /// time) the cached messages from others after that time, at least 1, and the importance of
+    /// the chat's last message while that one is unread and from someone else (Teams marks the row
+    /// by it). Every chat asked for gets an entry.
+    pub fn unread_summaries(
         &self,
-        conversation_id: &str,
-        after: Option<DateTime<Utc>>,
+        chats: &[(&str, Option<DateTime<Utc>>)],
         not_from_user_id: &str,
-    ) -> Result<usize> {
+    ) -> Result<HashMap<String, UnreadSummary>> {
+        if chats.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let scope_json = serde_json::to_string(
+            &chats
+                .iter()
+                .map(|(id, after)| {
+                    serde_json::json!({
+                        "id": id,
+                        "after": optional_to_millis(*after).unwrap_or(i64::MIN),
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_else(|_| "[]".to_owned());
         let connection = self.read()?;
-        let count: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM messages
-             WHERE conversation_id = ?1 AND deleted = 0 AND created_at > ?2
-               AND call_event_json IS NULL
-               AND (sender_id IS NULL OR sender_id != ?3)",
-            params![
-                conversation_id,
-                optional_to_millis(after).unwrap_or(i64::MIN),
-                not_from_user_id
-            ],
-            |row| row.get(0),
+        let mut statement = connection.prepare_cached(
+            "WITH scope AS (
+                SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.after') AS after
+                FROM json_each(?1)
+             )
+             SELECT scope.id,
+                (SELECT COUNT(*) FROM messages
+                  WHERE conversation_id = scope.id AND deleted = 0 AND created_at > scope.after
+                    AND call_event_json IS NULL
+                    AND (sender_id IS NULL OR sender_id != ?2)),
+                CASE WHEN last.created_at > scope.after
+                      AND (last.sender_id IS NULL OR last.sender_id != ?2)
+                     THEN last.importance END
+             FROM scope
+             LEFT JOIN messages AS last
+               ON last.conversation_id = scope.id
+              AND last.message_id = (
+                SELECT message_id FROM messages
+                 WHERE conversation_id = scope.id AND deleted = 0 AND call_event_json IS NULL
+                 ORDER BY created_at DESC, message_id DESC LIMIT 1)",
         )?;
-        Ok(count as usize)
-    }
-
-    /// Teams marks a chat in the list by the importance of its last message while it is unread and from someone else.
-    pub fn unread_last_message_importance(
-        &self,
-        conversation_id: &str,
-        after: Option<DateTime<Utc>>,
-        not_from_user_id: &str,
-    ) -> Result<MessageImportance> {
-        let connection = self.read()?;
-        let last: Option<(Option<String>, Option<String>, i64)> = connection
-            .query_row(
-                "SELECT importance, sender_id, created_at FROM messages
-                 WHERE conversation_id = ?1 AND deleted = 0 AND call_event_json IS NULL
-                 ORDER BY created_at DESC, message_id DESC LIMIT 1",
-                params![conversation_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        let Some((importance, sender_id, created_at)) = last else {
-            return Ok(MessageImportance::Normal);
-        };
-        let unread = created_at > optional_to_millis(after).unwrap_or(i64::MIN);
-        let from_others = sender_id.as_deref() != Some(not_from_user_id);
-        Ok(if unread && from_others {
-            MessageImportance::from_stored(importance.as_deref())
-        } else {
-            MessageImportance::Normal
-        })
+        let summaries = statement
+            .query_map(params![scope_json, not_from_user_id], |row| {
+                let id: String = row.get(0)?;
+                let count: i64 = row.get(1)?;
+                let importance: Option<String> = row.get(2)?;
+                Ok((
+                    id,
+                    UnreadSummary {
+                        count: usize::try_from(count).unwrap_or(0).max(1),
+                        importance: MessageImportance::from_stored(importance.as_deref()),
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        Ok(summaries)
     }
 
     pub fn first_message_after_from_others(

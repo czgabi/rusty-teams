@@ -159,6 +159,13 @@ impl MessageImportance {
     }
 }
 
+/// An unread chat as the chat list shows it: see [`crate::Store::unread_summaries`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadSummary {
+    pub count: usize,
+    pub importance: MessageImportance,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecentScope {
     pub conversation_id: String,
