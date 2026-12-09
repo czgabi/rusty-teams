@@ -472,10 +472,8 @@ async fn personal_resend_record(
     };
 }
 
-/// The resend cutoff for a resend that starts at `now`. The store keeps `created_at` in whole
-/// milliseconds, so a row saved later in the same millisecond reads back earlier than `now`: the
-/// cutoff is cut to the millisecond too. (A rowid cutoff would miss a retry: its upsert keeps the
-/// row's old rowid but saves a new `created_at`.)
+/// The store keeps `created_at` in whole milliseconds: a row saved later in the same millisecond
+/// reads back before `now`. (Not a rowid cutoff: a retry keeps its rowid with a new `created_at`.)
 fn resend_cutoff(now: DateTime<Utc>) -> DateTime<Utc> {
     now.trunc_subsecs(3)
 }
@@ -504,7 +502,7 @@ fn saved_before(
 
 impl AppState {
     pub fn resend_outbox(&mut self, cx: &mut Context<Self>) {
-        if self.mode.demo || self.mode.read_only {
+        if self.mode.demo || self.mode.read_only || self.outbox_resending {
             return;
         }
         if let Some(engine) = self.engine.clone() {
@@ -516,13 +514,13 @@ impl AppState {
         }
     }
 
-    /// The outbox is read off the UI thread: this runs when the engine comes up, while sync writes.
-    /// Only rows saved before this call are resent: a send that starts while the read waits
-    /// saves its row and delivers it itself.
+    /// Read off the UI thread, as sync holds the store at startup. A row saved after the cutoff
+    /// belongs to a send that delivers it itself.
     fn resend_outbox_via_engine(&mut self, engine: Arc<Engine>, cx: &mut Context<Self>) {
+        self.outbox_resending = true;
         let store = self.store.clone();
         let cutoff = resend_cutoff(Utc::now());
-        let (finished, mut finished_conversations) = tokio::sync::mpsc::unbounded_channel();
+        let (finished, finished_conversations) = tokio::sync::mpsc::unbounded_channel();
         runtime::handle().spawn(async move {
             let Ok(records) = store.sending_outbox() else {
                 return;
@@ -537,21 +535,15 @@ impl AppState {
                 });
             }
         });
-        cx.spawn(async move |this, cx| {
-            while let Some(conversation_id) = finished_conversations.recv().await {
-                this.update(cx, |state, cx| state.outbox_changed(conversation_id, cx))
-                    .ok();
-            }
-        })
-        .detach();
+        self.watch_outbox_resend(finished_conversations, cx);
     }
 
-    /// Personal path (ADR 0031): no Engine/SyncEngine, sends through the page-fetch session.
+    /// Personal path (ADR 0031): no Engine/SyncEngine, sends through the page-fetch session. Read
+    /// off the UI thread with the same cutoff as the engine path.
     fn resend_outbox_via_personal(&mut self, session: session::Session, cx: &mut Context<Self>) {
-        let Ok(records) = self.store.sending_outbox() else {
-            return;
-        };
+        self.outbox_resending = true;
         let store = self.store.clone();
+        let cutoff = resend_cutoff(Utc::now());
         let display_name = {
             let name = my_display_name(&store);
             // chatsvc still wants imdisplayname; sync may not have recorded it yet.
@@ -561,20 +553,35 @@ impl AppState {
                 name
             }
         };
-        let (finished, mut finished_conversations) = tokio::sync::mpsc::unbounded_channel();
+        let (finished, finished_conversations) = tokio::sync::mpsc::unbounded_channel();
         runtime::handle().spawn(async move {
+            let Ok(records) = store.sending_outbox() else {
+                return;
+            };
             let messages = chatsvc::personal::messages(&session);
-            for record in records {
-                let conversation_id = record.conversation_id.clone();
-                personal_resend_record(&messages, &store, record, &display_name).await;
-                let _ = finished.send(conversation_id);
+            for (conversation_id, records) in saved_before(records, cutoff) {
+                for record in records {
+                    personal_resend_record(&messages, &store, record, &display_name).await;
+                    let _ = finished.send(conversation_id.clone());
+                }
             }
         });
+        self.watch_outbox_resend(finished_conversations, cx);
+    }
+
+    /// Refreshes each conversation as its rows finish; the resend ends when every sender is done.
+    fn watch_outbox_resend(
+        &self,
+        mut finished_conversations: tokio::sync::mpsc::UnboundedReceiver<String>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             while let Some(conversation_id) = finished_conversations.recv().await {
                 this.update(cx, |state, cx| state.outbox_changed(conversation_id, cx))
                     .ok();
             }
+            this.update(cx, |state, _| state.outbox_resending = false)
+                .ok();
         })
         .detach();
     }
