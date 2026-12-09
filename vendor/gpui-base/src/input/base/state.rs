@@ -395,6 +395,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) selections: Selections,
     /// Range for save the selected word, use to keep word range when drag move.
     pub(super) selected_word_range: Option<CursorSelection>,
+    /// Whether a drag from `selected_word_range` grows by words or by lines.
+    pub(super) selected_unit: super::selection::SelectionUnit,
     /// The marked range is the temporary insert text on IME typing.
     pub(super) ime_marked_range: Option<CursorSelection>,
     pub(super) last_layout: Option<LastLayout>,
@@ -744,6 +746,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             pressed_token: None,
             selections: Selections::default(),
             selected_word_range: None,
+            selected_unit: Default::default(),
             ime_marked_range: None,
             input_bounds: Bounds::default(),
             selecting: false,
@@ -3262,6 +3265,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.cursor_line_end_affinity = line_end_affinity;
         let offset = self.cursor_boundary(offset, Bias::Left);
         let word_range = self.selected_word_range;
+        // After a double or triple click the moving end lands on whole words
+        // or lines, and the unit clicked first stays selected.
+        let offset =
+            word_range.map_or(offset, |anchor| self.snap_to_selected_unit(offset, &anchor));
         Self::extend_selection(self.active_selection_mut(), offset, word_range);
         let range = self.normalize_token_range(self.selected_range());
         self.set_selection(range.start, range.end);
