@@ -1,8 +1,9 @@
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::GlobalState;
+use gpui_kit::base::{ElementExt as _, GlobalState};
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
@@ -14,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::avatar::person_avatar;
-use super::profile_card::open_profile;
+use super::profile_card::open_profile_beside_menu;
 use super::reaction_picker::{DoneHandler, PickHandler, ReactionPicker};
 use super::toolbar_placement::{HoverChange, TOOLBAR_HEIGHT, toolbar_slot};
 use super::widgets::{icon, symbol};
@@ -383,7 +384,7 @@ impl MenuActions {
                         cx,
                         move |submenu, window, cx| {
                             follow_read_by(read_by.clone(), lists.clone(), window, cx);
-                            read_by_entries(submenu, &lists)
+                            read_by_entries(submenu, &lists, cx)
                         },
                     );
                 }
@@ -456,7 +457,7 @@ fn follow_read_by(
                 return;
             }
             shown = lists.clone();
-            menu.rebuild(window, cx, |menu, _, _| read_by_entries(menu, &lists));
+            menu.rebuild(window, cx, |menu, _, cx| read_by_entries(menu, &lists, cx));
         },
     )
     .detach();
@@ -478,8 +479,9 @@ fn read_by_sections(lists: &ReadBy) -> Vec<(String, &[ReadByPerson])> {
     .collect()
 }
 
-/// Who read the message, then who has not; a person opens their profile card.
-fn read_by_entries(submenu: PopupMenu, lists: &ReadBy) -> PopupMenu {
+/// Who read the message, then who has not; a person opens their profile card next to the menu, which stays open.
+fn read_by_entries(submenu: PopupMenu, lists: &ReadBy, cx: &App) -> PopupMenu {
+    let menu_focus = submenu.focus_handle(cx).downgrade();
     let mut submenu = submenu.max_h(px(READ_BY_MAX_HEIGHT)).scrollable(true);
     for (index, (heading, people)) in read_by_sections(lists).into_iter().enumerate() {
         if index > 0 {
@@ -487,19 +489,22 @@ fn read_by_entries(submenu: PopupMenu, lists: &ReadBy) -> PopupMenu {
         }
         submenu = submenu.label(heading);
         for person in people {
-            submenu = submenu.item(read_by_item(person));
+            submenu = submenu.item(read_by_item(person, menu_focus.clone()));
         }
     }
     submenu
 }
 
-fn read_by_item(person: &ReadByPerson) -> PopupMenuItem {
+fn read_by_item(person: &ReadByPerson, menu_focus: WeakFocusHandle) -> PopupMenuItem {
     let (user_id, face_id, name, at) = (
         person.user_id.clone(),
         person.user_id.clone(),
         person.name.clone(),
         person.at,
     );
+    // Where the row was drawn, so the card opens next to it.
+    let row: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+    let drawn = row.clone();
     PopupMenuItem::element(move |_, cx| {
         let avatar = cx.try_global::<AppHandle>().map(|handle| {
             person_avatar(
@@ -509,7 +514,9 @@ fn read_by_item(person: &ReadByPerson) -> PopupMenuItem {
                 READ_BY_AVATAR,
             )
         });
+        let drawn = drawn.clone();
         h_flex()
+            .on_prepaint(move |bounds, _, _| drawn.set(bounds))
             .w(px(READ_BY_ITEM_WIDTH))
             .gap(px(8.))
             .items_center()
@@ -529,10 +536,11 @@ fn read_by_item(person: &ReadByPerson) -> PopupMenuItem {
     })
     .map(|item| match user_id {
         // The menu confirms a pick with a default click event, whose position is the window's corner, so the card
-        // opens at the pointer instead. The card takes focus once the menu has closed and handed focus back.
-        Some(user_id) => {
-            item.on_click(move |_, window, cx| open_profile(&user_id, window.mouse_position(), cx))
-        }
+        // is placed by the row's drawn bounds. The menu stays open (keep_open); the card takes focus, and Escape
+        // hands it back to the menu.
+        Some(user_id) => item.keep_open(true).on_click(move |_, window, cx| {
+            open_profile_beside_menu(&user_id, row.get(), menu_focus.clone(), window, cx)
+        }),
         // Without a user id there is no profile: the row stays in the list but cannot be picked.
         None => item.disabled(true),
     })

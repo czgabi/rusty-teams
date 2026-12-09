@@ -5,7 +5,8 @@ use std::sync::Arc;
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
-    ElementExt as _, GlobalState, SelectableText, TextSelection, TextSelectionScopeId,
+    ElementExt as _, GlobalState, POPUP_PRIORITY, SelectableText, TextSelection,
+    TextSelectionScopeId,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{WindowExt as _, h_flex, tooltip::Tooltip, v_flex};
@@ -34,6 +35,10 @@ const CARD_PADDING: f32 = 16.;
 const CARD_GAP: f32 = 12.;
 const CARD_MARGIN: f32 = 8.;
 const CLICK_OFFSET: f32 = 4.;
+/// Space between a menu row and the card opened next to it.
+const BESIDE_MENU_GAP: f32 = 10.;
+/// Key context of the card, so keystroke observers can tell a key the card handled (Escape closing it).
+pub const PROFILE_CARD_CONTEXT: &str = "ProfileCard";
 const PHOTO_SIZE: f32 = 56.;
 const PERSON_ROW_AVATAR: f32 = 22.;
 const STATUS_LINES: usize = 3;
@@ -65,6 +70,10 @@ pub struct ProfileCard {
     /// closes when the card is released, however it closes.
     selection_scope: TextSelectionScopeId,
     focus_handle: FocusHandle,
+    /// The menu the card was opened next to (see [`open_profile_beside_menu`]); drawn above it.
+    over_menu: Option<WeakFocusHandle>,
+    /// Set when Escape closed the card, so focus goes back to the menu rather than the window.
+    closed_by_escape: bool,
     _observation: Subscription,
 }
 
@@ -78,6 +87,39 @@ pub fn open_profile(user_id: &str, position: Point<Pixels>, cx: &mut App) {
     app.update(cx, |state, cx| {
         state.open_profile_card(&user_id, position, cx)
     });
+}
+
+/// Opens the card next to a menu row and keeps the menu open: to the right of the row when the card fits there,
+/// otherwise to the left. Escape on the card returns focus to `menu`, the menu's focus handle.
+pub fn open_profile_beside_menu(
+    user_id: &str,
+    row: Bounds<Pixels>,
+    menu: WeakFocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(handle) = cx.try_global::<AppHandle>() else {
+        return;
+    };
+    let anchor = beside_menu_anchor(row, window.viewport_size().width);
+    let (app, user_id) = (handle.0.clone(), user_id.to_owned());
+    app.update(cx, |state, cx| {
+        state.open_profile_card_over(&user_id, anchor, Some(menu), cx)
+    });
+}
+
+/// The card's anchor beside `row`: right of it when the card fits, else left of it when it fits there, else right
+/// (the card then snaps into the window). The card adds `CLICK_OFFSET` to its anchor.
+fn beside_menu_anchor(row: Bounds<Pixels>, viewport_width: Pixels) -> Point<Pixels> {
+    let needed = px(BESIDE_MENU_GAP + CARD_WIDTH + CARD_MARGIN);
+    let fits_right = viewport_width - row.right() >= needed;
+    let fits_left = row.left() >= needed;
+    let x = if fits_right || !fits_left {
+        row.right() + px(BESIDE_MENU_GAP)
+    } else {
+        row.left() - px(BESIDE_MENU_GAP + CARD_WIDTH)
+    };
+    point(x - px(CLICK_OFFSET), row.top() - px(CLICK_OFFSET))
 }
 
 /// `true` when the link was a profile link and has been handled.
@@ -143,8 +185,29 @@ impl ProfileCard {
             text_press: Rc::default(),
             selection_scope,
             focus_handle,
+            over_menu: None,
+            closed_by_escape: false,
             _observation: observation,
         }
+    }
+
+    /// Marks the card as opened next to `menu` (or not, with `None`): it draws above menus, and Escape hands focus
+    /// back to the menu while it is still open.
+    pub fn set_over_menu(&mut self, menu: Option<WeakFocusHandle>, cx: &mut Context<Self>) {
+        self.over_menu = menu;
+        cx.notify();
+    }
+
+    /// Where focus goes once the card has closed: the menu it was opened next to, when Escape closed it and that
+    /// menu is still alive. `None` means the window's usual focus.
+    pub fn focus_after_close(&self) -> Option<FocusHandle> {
+        self.closed_by_escape
+            .then(|| self.over_menu.as_ref()?.upgrade())
+            .flatten()
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
     }
 
     pub fn move_to(&mut self, user_id: String, anchor: Point<Pixels>, cx: &mut Context<Self>) {
@@ -178,6 +241,7 @@ impl ProfileCard {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
+            self.closed_by_escape = true;
             cx.emit(ProfileCardEvent::Close);
         }
     }
@@ -887,6 +951,7 @@ impl Render for ProfileCard {
         });
         let card = v_flex()
             .id("profile-card")
+            .key_context(PROFILE_CARD_CONTEXT)
             .track_focus(&self.focus_handle)
             .w(px(CARD_WIDTH))
             .p(px(CARD_PADDING))
@@ -925,7 +990,12 @@ impl Render for ProfileCard {
                         .snap_to_window_with_margin(px(CARD_MARGIN))
                         .child(card.text_selection_scope(self.selection_scope)),
                 )
-                .with_priority(2),
+                // Next to an open menu the card draws above it (menus are popups).
+                .with_priority(if self.over_menu.is_some() {
+                    POPUP_PRIORITY + 10
+                } else {
+                    2
+                }),
             )
     }
 }
@@ -945,8 +1015,9 @@ mod tests {
     };
 
     use super::{
-        audio_call_tooltip, card_press, copies_on_click, open_card_selection, selectable_text,
-        video_call_tooltip, within_click_slop,
+        BESIDE_MENU_GAP, CARD_WIDTH, CLICK_OFFSET, audio_call_tooltip, beside_menu_anchor,
+        card_press, copies_on_click, open_card_selection, selectable_text, video_call_tooltip,
+        within_click_slop,
     };
 
     const VALUE: &str = "ann@example.com";
@@ -1120,5 +1191,24 @@ mod tests {
     fn call_tooltips_use_the_teams_wording() {
         assert_eq!(video_call_tooltip("Ann"), "Start a video call with Ann");
         assert_eq!(audio_call_tooltip("Ann"), "Start an audio call with Ann");
+    }
+
+    #[test]
+    fn card_beside_a_menu_row_goes_right_when_it_fits_else_left() {
+        let row = Bounds::new(point(px(300.), px(200.)), size(px(220.), px(40.)));
+        // Room on the right: the card starts right of the row, its top level with the row.
+        let right = beside_menu_anchor(row, px(1400.));
+        assert_eq!(right.x + px(CLICK_OFFSET), px(520. + BESIDE_MENU_GAP));
+        assert_eq!(right.y + px(CLICK_OFFSET), px(200.));
+        // No room on the right: the card ends left of the row.
+        let left = beside_menu_anchor(row, px(700.));
+        assert_eq!(
+            left.x + px(CLICK_OFFSET) + px(CARD_WIDTH),
+            px(300. - BESIDE_MENU_GAP)
+        );
+        // Room on neither side: right, and the card snaps into the window.
+        let narrow = Bounds::new(point(px(100.), px(200.)), size(px(220.), px(40.)));
+        let snapped = beside_menu_anchor(narrow, px(500.));
+        assert_eq!(snapped.x + px(CLICK_OFFSET), px(320. + BESIDE_MENU_GAP));
     }
 }

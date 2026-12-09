@@ -28,6 +28,8 @@ impl ProfileEntry {
 pub struct ProfileRequest {
     pub user_id: String,
     pub anchor: Point<Pixels>,
+    /// The menu the card opens next to: it stays open, and Escape on the card hands focus back to it.
+    pub over_menu: Option<WeakFocusHandle>,
 }
 
 pub type ProfileCache = HashMap<String, ProfileEntry>;
@@ -39,9 +41,21 @@ impl AppState {
         anchor: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.open_profile_card_over(user_id, anchor, None, cx);
+    }
+
+    /// Opens the card next to a menu that stays open; `menu` is the focus Escape on the card returns to.
+    pub fn open_profile_card_over(
+        &mut self,
+        user_id: &str,
+        anchor: Point<Pixels>,
+        menu: Option<WeakFocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
         self.profile_request = Some(ProfileRequest {
             user_id: user_id.to_owned(),
             anchor,
+            over_menu: menu,
         });
         self.request_profile(user_id, false, cx);
         self.request_avatars(vec![user_id.to_owned()], cx);

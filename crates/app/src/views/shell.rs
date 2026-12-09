@@ -968,13 +968,26 @@ impl AppShell {
         };
         self.close_image_viewer(window, cx);
         if let Some(card) = &self.profile_card {
-            card.update(cx, |card, cx| {
-                card.move_to(request.user_id, request.anchor, cx)
+            // Another person picked in the menu the card sits next to: the card follows and keeps the keys.
+            let over_menu = request.over_menu.is_some();
+            let focus = card.update(cx, |card, cx| {
+                card.move_to(request.user_id, request.anchor, cx);
+                if over_menu {
+                    card.set_over_menu(request.over_menu, cx);
+                }
+                card.focus_handle()
             });
+            if over_menu {
+                window.focus(&focus, cx);
+            }
             return;
         }
         let app = self.state.clone();
-        let card = cx.new(|cx| ProfileCard::new(app, request.user_id, request.anchor, window, cx));
+        let card = cx.new(|cx| {
+            let mut card = ProfileCard::new(app, request.user_id, request.anchor, window, cx);
+            card.set_over_menu(request.over_menu, cx);
+            card
+        });
         cx.subscribe_in(
             &card,
             window,
@@ -988,7 +1001,11 @@ impl AppShell {
                     return;
                 }
                 this.profile_card = None;
-                this.restore_focus(window, cx);
+                // Escape on a card next to an open menu goes back to that menu; the next Escape closes it.
+                match card.read(cx).focus_after_close() {
+                    Some(menu) => window.focus(&menu, cx),
+                    None => this.restore_focus(window, cx),
+                }
                 cx.notify();
             },
         )
