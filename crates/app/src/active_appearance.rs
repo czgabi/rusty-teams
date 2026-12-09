@@ -8,9 +8,7 @@ use store::Store;
 
 use crate::appearance::{self, AppIcon, AppearanceSettings, SystemTheme, ThemeChoice};
 use crate::i18n::tr;
-use crate::theme::{
-    self, BUILTIN_THEMES, BuiltinTheme, ColorField, CustomTheme, Customization, Look, ThemeRef,
-};
+use crate::theme::{self, BuiltinTheme, ColorField, CustomTheme, Customization, Look, ThemeRef};
 use crate::zoom;
 
 /// How long an edit must stay put before the themes are written to the
@@ -172,14 +170,17 @@ pub fn select_theme(selected: ThemeRef, store: &Store, cx: &mut App) {
     paint_look(&look, store, cx);
 }
 
-/// "Reset to system default": the Rusty Teams theme. Own themes stay.
+/// "Reset to default": the Rusty Teams theme with its roundness and icon
+/// size, and the default mode. Own themes stay.
 pub fn reset_to_default(store: &Store, cx: &mut App) {
     select_theme(ThemeRef::default(), store, cx);
+    set_theme(AppearanceSettings::default().theme, store, cx);
 }
 
-/// Whether "Reset to system default" has anything to reset.
+/// Whether "Reset to default" has anything to reset.
 pub fn differs_from_default(cx: &App) -> bool {
     selected_theme(cx) != ThemeRef::default()
+        || current(cx).theme != AppearanceSettings::default().theme
 }
 
 /// Changes the chosen own theme and paints it. `live` edits (a picker drag)
@@ -271,21 +272,13 @@ pub fn builtin_name(builtin: &BuiltinTheme) -> String {
         .map_or_else(|| tr(&builtin.locale_key()), str::to_owned)
 }
 
-/// A built-in theme's id or shown name, any case.
-fn is_builtin_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    BUILTIN_THEMES
-        .iter()
-        .any(|builtin| builtin.id == lower || builtin_name(builtin).to_lowercase() == lower)
-}
-
 /// The cleaned name `raw` would give the own theme called `own`.
 pub fn check_theme_name(raw: &str, own: &str, cx: &App) -> Result<String, ThemeNameError> {
     if raw.trim().is_empty() {
         return Err(ThemeNameError::Empty);
     }
     let name = theme::clean_theme_name(raw).ok_or(ThemeNameError::Invalid)?;
-    if is_builtin_name(&name) {
+    if appearance::is_builtin_theme_name(&name) {
         return Err(ThemeNameError::Builtin);
     }
     match theme::find_custom(&custom_themes(cx), &name) {
@@ -336,7 +329,8 @@ pub fn duplicate_theme(
     }
     flush_themes(cx);
     let look = source.look(&cx.global::<ActiveAppearance>().themes)?;
-    let name = theme::unique_theme_name(base, &custom_themes(cx), is_builtin_name);
+    let name =
+        theme::unique_theme_name(base, &custom_themes(cx), appearance::is_builtin_theme_name);
     cx.global_mut::<ActiveAppearance>()
         .themes
         .push(CustomTheme::new(name.clone(), look));

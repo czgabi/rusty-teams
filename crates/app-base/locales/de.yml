@@ -272,12 +272,15 @@ settings:
       larger: Grösser
     colors:
       title: Farben
-      detail: "Alle Farben der angezeigten Variante"
+      detail: "Alle Farben der Variante, die du bearbeitest"
       detail_high_contrast: Hoher Kontrast verwendet immer seine festen Farben
       customize: Anpassen
       done: Fertig
       reset: Farbe zurücksetzen
-      reset_default: Auf Systemstandard zurücksetzen
+      reset_default: Auf Standard zurücksetzen
+      reset_default_title: Darstellung zurücksetzen?
+      reset_default_detail: "Das Design Rusty Teams, der Modus Dunkel, Standard-Rundung und -Symbolgröße. Deine eigenen Designs bleiben"
+      reset_default_confirm: Zurücksetzen
       picker_gradient: Verlauf
       picker_grid: Raster
       custom: Eigene
@@ -336,8 +339,8 @@ settings:
       copy_name: "%{name} Kopie"
       migrated_name: Mein Design
       save_full: "Du kannst bis zu %{count} Designs behalten"
-      editing_dark: "Du bearbeitest die dunkle Variante. Wähle oben Hell, um die helle zu bearbeiten"
-      editing_light: "Du bearbeitest die helle Variante. Wähle oben Dunkel, um die dunkle zu bearbeiten"
+      editing: Bearbeiten
+      editing_detail: "Die Variante, die deine Änderungen erhält. Der Modus bleibt, wie er ist"
       name_empty: Gib einen Namen ein
       name_invalid: "Verwende bis zu %{count} Zeichen"
       name_builtin: Ein eingebautes Design hat diesen Namen

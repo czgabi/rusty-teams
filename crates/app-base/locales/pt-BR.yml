@@ -272,12 +272,15 @@ settings:
       larger: "Maior"
     colors:
       title: "Cores"
-      detail: "Todas as cores da variante na tela"
+      detail: "Todas as cores da variante que você edita"
       detail_high_contrast: "O alto contraste sempre usa suas próprias cores"
       customize: "Personalizar"
       done: "Concluído"
       reset: "Redefinir cor"
-      reset_default: "Redefinir para o padrão do sistema"
+      reset_default: "Redefinir para o padrão"
+      reset_default_title: Redefinir a aparência?
+      reset_default_detail: "O tema Rusty Teams, o modo Escuro, arredondamento e tamanho de ícones padrão. Seus próprios temas continuam"
+      reset_default_confirm: Redefinir
       picker_gradient: "Gradiente"
       picker_grid: "Grade"
       custom: "Personalizada"
@@ -336,8 +339,8 @@ settings:
       copy_name: "%{name} cópia"
       migrated_name: "Meu tema"
       save_full: "Você pode manter até %{count} temas"
-      editing_dark: "Você está editando a variante escura. Escolha Claro acima para editar a clara"
-      editing_light: "Você está editando a variante clara. Escolha Escuro acima para editar a escura"
+      editing: Editando
+      editing_detail: "A variante que recebe suas alterações. O modo continua como está"
       name_empty: "Digite um nome"
       name_invalid: "Use até %{count} caracteres"
       name_builtin: "Um tema integrado tem este nome"

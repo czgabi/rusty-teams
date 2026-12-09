@@ -13,8 +13,12 @@ use super::schemes::{ColorScheme, RUSTY_TEAMS, Shade, TEAMS, default_scheme, sch
 
 /// Longest theme name, in characters.
 pub const THEME_NAME_MAX: usize = 40;
-/// Most own themes kept; more in the stored list are dropped.
+/// Most own themes the user can make.
 pub const CUSTOM_THEMES_MAX: usize = 50;
+/// Most own themes read from the stored list; more are dropped. One above
+/// [`CUSTOM_THEMES_MAX`], so the migration can keep the look on screen even
+/// when the list was full.
+pub const STORED_THEMES_MAX: usize = CUSTOM_THEMES_MAX + 1;
 const BUILTIN_PREFIX: &str = "builtin:";
 /// Own themes were called saved themes; the stored key keeps that prefix.
 const CUSTOM_PREFIX: &str = "saved:";
@@ -64,9 +68,9 @@ pub struct BuiltinTheme {
     light: Option<Seeds>,
 }
 
-/// The two schemes as they are, then the coloured themes. Every variant keeps
-/// body, muted and faint text, accents and pressed buttons at WCAG AA (tested
-/// below).
+/// The two schemes as they are, then the coloured themes. Every variant of a
+/// coloured theme keeps text, accents and pressed buttons at WCAG AA (tested
+/// below); the plain schemes are the unchanged default look.
 pub const BUILTIN_THEMES: [BuiltinTheme; 5] = [
     BuiltinTheme {
         id: RUSTY_TEAMS.id,
@@ -122,25 +126,99 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 5] = [
     },
 ];
 
-/// Built-in themes of earlier versions: the id, the shade it was made for and
-/// the remaining theme closest to it.
-const RETIRED_THEMES: [(&str, Shade, &str); 7] = [
-    ("amethyst", Shade::Dark, "ocean"),
-    ("ember", Shade::Dark, RUSTY_TEAMS.id),
-    ("midnight", Shade::Dark, "ocean"),
-    ("slate", Shade::Dark, "ocean"),
-    ("paper", Shade::Light, "ocean"),
-    ("sepia", Shade::Light, RUSTY_TEAMS.id),
-    ("sakura", Shade::Light, "crimson"),
+/// A built-in theme of earlier versions, made for one shade.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RetiredTheme {
+    pub shade: Shade,
+    seeds: Seeds,
+    /// The remaining theme closest to it.
+    pub next: &'static BuiltinTheme,
+}
+
+impl RetiredTheme {
+    /// The colours it gave its shade.
+    pub fn overrides(&self) -> ShadeOverrides {
+        self.seeds.overrides(self.shade)
+    }
+}
+
+/// Built-in themes of earlier versions: the id, the shade it was made for,
+/// its seeds (to tell whether the user changed it) and the id of the
+/// remaining theme closest to it.
+const RETIRED_THEMES: [(&str, Shade, Option<Seeds>, &str); 7] = [
+    (
+        "amethyst",
+        Shade::Dark,
+        seeds!([
+            0x100d17, 0x171322, 0x241e33, 0xf3effa, 0xaba1bf, 0x9d6bf0, 0xc3a1ff, 0x34245a,
+            0x100d17
+        ]),
+        "ocean",
+    ),
+    (
+        "ember",
+        Shade::Dark,
+        seeds!([
+            0x120e0a, 0x1a1510, 0x2a2119, 0xf8f1ea, 0xbbaa98, 0xf08c2e, 0xffad5c, 0x4a2c12,
+            0x120e0a
+        ]),
+        RUSTY_TEAMS.id,
+    ),
+    (
+        "midnight",
+        Shade::Dark,
+        seeds!([
+            0x000000, 0x0a0a0a, 0x161616, 0xf2f2f2, 0x9e9e9e, 0x6e8bff, 0x8fa6ff, 0x1b2240,
+            0x000000
+        ]),
+        "ocean",
+    ),
+    (
+        "slate",
+        Shade::Dark,
+        seeds!([
+            0x13171d, 0x1a1f27, 0x252c37, 0xe8edf3, 0xa3adba, 0x4fb8c7, 0x7fd3df, 0x1f3c45,
+            0x13171d
+        ]),
+        "ocean",
+    ),
+    (
+        "paper",
+        Shade::Light,
+        seeds!([
+            0xeceef1, 0xf6f7f9, 0xffffff, 0x16181c, 0x5b616b, 0x2563eb, 0x1d4ed8, 0xdce7fd,
+            0xffffff
+        ]),
+        "ocean",
+    ),
+    (
+        "sepia",
+        Shade::Light,
+        seeds!([
+            0xebe3d3, 0xf4eee2, 0xfbf8f1, 0x2b2118, 0x6b5a47, 0x9a5a1f, 0x8a4f19, 0xf0dcc0,
+            0xffffff
+        ]),
+        RUSTY_TEAMS.id,
+    ),
+    (
+        "sakura",
+        Shade::Light,
+        seeds!([
+            0xf3e6ea, 0xfaf1f4, 0xfffafb, 0x2a1a20, 0x6e5560, 0xc2416f, 0xa8345d, 0xf8d7e2,
+            0xffffff
+        ]),
+        "crimson",
+    ),
 ];
 
-/// The shade a retired built-in theme was made for and the theme that
-/// replaces it.
-pub fn retired_theme(id: &str) -> Option<(Shade, &'static BuiltinTheme)> {
-    RETIRED_THEMES
-        .iter()
-        .find(|(retired, _, _)| *retired == id)
-        .and_then(|(_, shade, next)| Some((*shade, BuiltinTheme::by_id(next)?)))
+/// A retired built-in theme by its id.
+pub fn retired_theme(id: &str) -> Option<RetiredTheme> {
+    let (_, shade, seeds, next) = RETIRED_THEMES.iter().find(|(retired, ..)| *retired == id)?;
+    Some(RetiredTheme {
+        shade: *shade,
+        seeds: (*seeds)?,
+        next: BuiltinTheme::by_id(next)?,
+    })
 }
 
 impl Seeds {
@@ -339,7 +417,7 @@ impl ThemeRef {
     pub fn from_key(key: &str, custom: &[CustomTheme]) -> Option<ThemeRef> {
         if let Some(id) = key.strip_prefix(BUILTIN_PREFIX) {
             return BuiltinTheme::by_id(id)
-                .or_else(|| retired_theme(id).map(|(_, theme)| theme))
+                .or_else(|| retired_theme(id).map(|retired| retired.next))
                 .map(|theme| ThemeRef::Builtin(theme.id));
         }
         let name = key.strip_prefix(CUSTOM_PREFIX)?;
@@ -386,9 +464,9 @@ pub fn unique_theme_name(
     if free(&first) {
         return first;
     }
-    // Bounded: the list holds at most CUSTOM_THEMES_MAX names, so one of
+    // Bounded: the list holds at most STORED_THEMES_MAX names, so one of
     // these is free unless `taken` refuses every name.
-    (2..CUSTOM_THEMES_MAX + 10)
+    (2..STORED_THEMES_MAX + 10)
         .map(|number| {
             let suffix = format!(" {number}");
             let room = THEME_NAME_MAX.saturating_sub(suffix.chars().count());
@@ -426,7 +504,7 @@ pub fn themes_from_json(text: &str, fallback: &Look) -> Vec<CustomTheme> {
     };
     let mut themes: Vec<CustomTheme> = Vec::new();
     for entry in &list {
-        if themes.len() == CUSTOM_THEMES_MAX {
+        if themes.len() == STORED_THEMES_MAX {
             break;
         }
         let Some(theme) = theme_from_value(entry, fallback) else {
@@ -573,6 +651,38 @@ mod tests {
                 for (what, ratio) in pairs {
                     assert!(ratio >= MIN_TEXT_CONTRAST, "{id}: {what} is {ratio:.2}");
                 }
+                // Every text colour on every ground it sits on, as
+                // schemes.rs checks the schemes; faint text stays off the
+                // message bubbles.
+                let grounds = [
+                    ("background", palette.background),
+                    ("surface", palette.surface),
+                    ("reply surface", palette.reply_surface),
+                    ("row hover", palette.row_hover),
+                    ("raised", palette.surface_raised),
+                    ("popup", palette.popup),
+                    ("bubble", palette.bubble_other),
+                    ("own bubble", palette.bubble_own),
+                ];
+                let texts = [
+                    ("text", palette.foreground),
+                    ("soft text", palette.text_soft),
+                    ("muted text", palette.text_muted),
+                    ("faint text", palette.text_faint),
+                    ("accent text", palette.accent_text),
+                ];
+                for (text_name, text) in texts {
+                    for (ground_name, ground) in grounds {
+                        if text_name == "faint text" && ground_name.ends_with("bubble") {
+                            continue;
+                        }
+                        let ratio = contrast_ratio(text, ground);
+                        assert!(
+                            ratio >= MIN_TEXT_CONTRAST,
+                            "{id}: {text_name} on {ground_name} is {ratio:.2}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -602,18 +712,17 @@ mod tests {
 
     #[test]
     fn retired_themes_map_to_a_remaining_one() {
-        for (id, _, _) in RETIRED_THEMES {
+        for (id, ..) in RETIRED_THEMES {
             assert!(BuiltinTheme::by_id(id).is_none(), "{id}");
-            let (_, next) = retired_theme(id).expect(id);
+            let next = retired_theme(id).expect(id).next;
             assert_eq!(
                 ThemeRef::from_key(&format!("builtin:{id}"), &[]),
                 Some(ThemeRef::Builtin(next.id))
             );
         }
-        assert_eq!(
-            retired_theme("paper").map(|(shade, _)| shade),
-            Some(Shade::Light)
-        );
+        let paper = retired_theme("paper").expect("paper");
+        assert_eq!(paper.shade, Shade::Light);
+        assert_eq!(paper.overrides().colors[&ColorField::Accent], 0x2563eb);
         assert_eq!(retired_theme("crimson"), None);
     }
 
@@ -696,7 +805,7 @@ mod tests {
             .collect();
         assert_eq!(
             themes_from_json(&themes_to_json(&themes), &default_look()).len(),
-            CUSTOM_THEMES_MAX
+            STORED_THEMES_MAX
         );
     }
 

@@ -272,12 +272,15 @@ settings:
       larger: Larger
     colors:
       title: Colors
-      detail: "Every color of the variant on screen"
+      detail: "Every color of the variant you edit"
       detail_high_contrast: High contrast always uses its own colors
       customize: Customize
       done: Done
       reset: Reset color
-      reset_default: Reset to system default
+      reset_default: Reset to default
+      reset_default_title: Reset the appearance?
+      reset_default_detail: "The Rusty Teams theme, Dark mode, default roundness and icon size. Your own themes stay"
+      reset_default_confirm: Reset
       picker_gradient: Gradient
       picker_grid: Grid
       custom: Custom
@@ -336,8 +339,8 @@ settings:
       copy_name: "%{name} copy"
       migrated_name: My theme
       save_full: "You can keep up to %{count} themes"
-      editing_dark: "You're editing the dark variant. Choose Light above to edit the light one"
-      editing_light: "You're editing the light variant. Choose Dark above to edit the dark one"
+      editing: Editing
+      editing_detail: "The variant your changes go to. The mode stays as it is"
       name_empty: Enter a name
       name_invalid: "Use up to %{count} characters"
       name_builtin: A built-in theme has this name

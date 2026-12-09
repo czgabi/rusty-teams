@@ -17,7 +17,9 @@ const TILE_PADDING: f32 = 8.;
 pub(super) const TILE_GAP: f32 = 12.;
 const TILE_RADIUS: f32 = 12.;
 const PREVIEW_HEIGHT: f32 = 96.;
-const PREVIEW_RADIUS: f32 = TILE_RADIUS - TILE_PADDING;
+pub(super) const PREVIEW_RADIUS: f32 = TILE_RADIUS - TILE_PADDING;
+/// The focus ring (`border_2`) sits inside the padding, so focus moves nothing.
+const TILE_RING: f32 = 2.;
 const PREVIEW_ICON_SIZE: f32 = 48.;
 const LANGUAGE_SELECT_WIDTH: f32 = 240.;
 
@@ -131,7 +133,9 @@ pub(super) fn tile(
         .id(id)
         .w(px(TILE_WIDTH))
         .flex_none()
-        .p(px(TILE_PADDING))
+        .border_2()
+        .border_color(transparent_black())
+        .p(px(TILE_PADDING - TILE_RING))
         .gap(px(TILE_PADDING))
         .rounded(theme::radius(TILE_RADIUS))
         .bg(theme::surface_raised())

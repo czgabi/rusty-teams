@@ -1,7 +1,8 @@
 //! Settings > Appearance > Theme: the mode, the theme cards and below them
 //! the customizer. Only an own theme can change: its name, contrast,
 //! roundness, icon size and one colour field per palette entry that matters
-//! visually, for the variant on screen. A built-in theme offers Duplicate.
+//! visually, for the variant chosen under "Editing" (the one on screen until
+//! the user picks the other). A built-in theme offers Duplicate.
 //! High contrast keeps its fixed colours and shows neither.
 
 use app_base::format::decimal_label;
@@ -45,6 +46,9 @@ pub struct ColorEditor {
     name_for: Option<String>,
     /// Why the typed name is not saved.
     name_error: Option<ThemeNameError>,
+    /// The variant the customizer edits; `None` is the one on screen. Chosen
+    /// here, so editing the other variant never changes the mode.
+    editing: Option<Shade>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,15 +92,15 @@ fn name_error_text(error: ThemeNameError) -> String {
     }
 }
 
-fn base_palette() -> Palette {
-    *theme::scheme().palette(theme::shade())
+fn base_palette(shade: Shade) -> Palette {
+    *theme::scheme().palette(shade)
 }
 
 /// The scheme with the user's own colours but before the contrast step: what
 /// the pickers show, so contrast never feeds back into a picked colour.
-fn chosen_palette(overrides: &ShadeOverrides) -> Palette {
+fn chosen_palette(overrides: &ShadeOverrides, shade: Shade) -> Palette {
     theme::resolve_palette(
-        &base_palette(),
+        &base_palette(shade),
         &ShadeOverrides {
             colors: overrides.colors.clone(),
             contrast: 0,
@@ -114,7 +118,17 @@ impl ColorEditor {
             name: None,
             name_for: None,
             name_error: None,
+            editing: None,
             _subscriptions: Vec::new(),
+        }
+    }
+
+    /// The variant the customizer edits.
+    fn editing_shade(&self) -> Shade {
+        match (self.editing, theme::shade()) {
+            (_, Shade::HighContrast) => Shade::HighContrast,
+            (Some(shade), _) => shade,
+            (None, shown) => shown,
         }
     }
 
@@ -123,11 +137,12 @@ impl ColorEditor {
         if !self.pickers.is_empty() {
             return;
         }
+        let shade = self.editing_shade();
         let overrides = active_appearance::colors(cx)
-            .shade(theme::shade())
+            .shade(shade)
             .cloned()
             .unwrap_or_default();
-        let palette = chosen_palette(&overrides);
+        let palette = chosen_palette(&overrides, shade);
         let tab = active_appearance::picker_tab(cx);
         for &field in ColorField::ALL {
             let color = theme::color(field.get(&palette));
@@ -165,7 +180,7 @@ impl ColorEditor {
         }
     }
 
-    /// Changes the shown variant of the chosen own theme. `live` edits (a
+    /// Changes the edited variant of the chosen own theme. `live` edits (a
     /// picker drag) paint at once and save after a pause; buttons save at
     /// once. An unchanged result does nothing.
     fn edit(
@@ -174,7 +189,7 @@ impl ColorEditor {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut ShadeOverrides),
     ) {
-        let shade = theme::shade();
+        let shade = self.editing_shade();
         let store = app_store(&self.app, cx);
         active_appearance::edit_selected(live, &store, cx, |theme| {
             if let Some(overrides) = theme.colors.shade_mut(shade) {
@@ -192,7 +207,7 @@ impl ColorEditor {
         live: bool,
         cx: &mut Context<Self>,
     ) {
-        let base = field.get(&base_palette());
+        let base = field.get(&base_palette(self.editing_shade()));
         self.edit(live, cx, |overrides| match value {
             Some(value) if value != base => {
                 overrides.colors.insert(field, value);
@@ -204,7 +219,7 @@ impl ColorEditor {
     }
 
     /// Pickers follow the palette when it changes elsewhere: a reset, another
-    /// scheme or the shade switching.
+    /// scheme or the edited variant switching.
     fn sync_pickers(&mut self, palette: &Palette, window: &mut Window, cx: &mut Context<Self>) {
         if self.synced.as_ref() == Some(palette) {
             return;
@@ -469,11 +484,24 @@ impl ColorEditor {
                     .child(name_error_text(error)),
             )
         });
-        let editing = if theme::shade() == Shade::Light {
-            tr("settings.appearance.themes.editing_light")
-        } else {
-            tr("settings.appearance.themes.editing_dark")
-        };
+        let editor = cx.entity().downgrade();
+        let editing = theme_cards::segmented(
+            "settings-themes-editing",
+            tr("settings.appearance.themes.editing"),
+            vec![
+                (Shade::Light, tr("settings.appearance.theme_light")),
+                (Shade::Dark, tr("settings.appearance.theme_dark")),
+            ],
+            self.editing_shade(),
+            move |shade, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.editing = Some(shade);
+                    cx.notify();
+                });
+            },
+            window,
+            cx,
+        );
         let delete = {
             let (app, name) = (self.app.clone(), custom.name.clone());
             text_button(
@@ -501,7 +529,7 @@ impl ColorEditor {
         );
         let overrides = custom
             .colors
-            .shade(theme::shade())
+            .shade(self.editing_shade())
             .cloned()
             .unwrap_or_default();
         v_flex()
@@ -518,19 +546,16 @@ impl ColorEditor {
                         .w_full()
                         .gap(px(8.))
                         .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(theme::text_muted())
-                                .child(editing),
-                        )
+                        .justify_end()
                         .children(self.duplicate_button(cx))
                         .child(delete),
                 ),
             )
+            .child(control_row(
+                tr("settings.appearance.themes.editing"),
+                tr("settings.appearance.themes.editing_detail"),
+                editing,
+            ))
             .child(self.contrast_row(&overrides, cx))
             .child(control_row(
                 tr("settings.appearance.corner_radius.title"),
@@ -563,7 +588,7 @@ impl Render for ColorEditor {
         let section = v_flex()
             .debug_selector(|| EDITOR_TAG.into())
             .w_full()
-            .child(theme_cards::mode_row(&self.app, cx));
+            .child(theme_cards::mode_row(&self.app, window, cx));
         if shade == Shade::HighContrast {
             return section.child(
                 row().child(
@@ -576,7 +601,7 @@ impl Render for ColorEditor {
                 ),
             );
         }
-        let section = section.child(theme_cards::cards(&self.app, shade, cx));
+        let section = section.child(theme_cards::cards(&self.app, shade, window, cx));
         let Some(custom) = active_appearance::selected_custom(cx) else {
             self.open = false;
             return section.child(self.builtin_rows(cx));
@@ -608,9 +633,10 @@ impl Render for ColorEditor {
         if !self.open {
             return section;
         }
+        let shade = self.editing_shade();
         let overrides = custom.colors.shade(shade).cloned().unwrap_or_default();
-        let palette = theme::palette();
-        let chosen = chosen_palette(&overrides);
+        let palette = theme::resolve_palette(&base_palette(shade), &overrides);
+        let chosen = chosen_palette(&overrides, shade);
         self.sync_pickers(&chosen, window, cx);
         let ratio = theme::text_contrast(&palette);
         let warning = (ratio < theme::MIN_TEXT_CONTRAST).then(|| {
