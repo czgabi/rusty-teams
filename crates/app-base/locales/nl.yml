@@ -652,6 +652,9 @@ agents:
     new_action: Nieuwe actie
     custom_agent: Aangepaste agent
     unknown_agent: Onbekende agent
+  toast:
+    open_chat: Chat openen
+    review: Bekijken
 auth:
   sign_in: Aanmelden
   splash:

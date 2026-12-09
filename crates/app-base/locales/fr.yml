@@ -652,6 +652,9 @@ agents:
     new_action: Nouvelle action
     custom_agent: Agent personnalisé
     unknown_agent: Agent inconnu
+  toast:
+    open_chat: Ouvrir la conversation
+    review: Vérifier
 auth:
   sign_in: Se connecter
   splash:

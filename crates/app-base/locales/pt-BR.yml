@@ -796,6 +796,9 @@ agents:
     new_action: Nova ação
     custom_agent: Agente personalizado
     unknown_agent: Agente desconhecido
+  toast:
+    open_chat: Abrir chat
+    review: Revisar
 auth:
   sign_in: Entrar
   splash:

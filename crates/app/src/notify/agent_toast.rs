@@ -52,8 +52,8 @@ pub(super) fn agent_toast_content(
         AgentToastKind::Proposal { .. } => None,
     };
     let open_label = match agent.kind {
-        AgentToastKind::Run { .. } => "Open chat",
-        AgentToastKind::Proposal { .. } => "Review",
+        AgentToastKind::Run { .. } => tr("agents.toast.open_chat"),
+        AgentToastKind::Proposal { .. } => tr("agents.toast.review"),
     };
     let tint = if agent.failed() {
         theme::red_soft()
