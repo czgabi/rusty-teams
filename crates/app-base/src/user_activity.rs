@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -39,13 +40,31 @@ impl UserInput {
     }
 }
 
+thread_local! {
+    static SYNTHETIC: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `dispatch`, which sends input the app made itself (autoscroll's wheel
+/// events): it is no sign that the user is there.
+pub fn synthetic<R>(dispatch: impl FnOnce() -> R) -> R {
+    let outer = SYNTHETIC.replace(true);
+    let result = dispatch();
+    SYNTHETIC.set(outer);
+    result
+}
+
+/// Whether the input being dispatched now was made by the app.
+pub fn is_synthetic() -> bool {
+    SYNTHETIC.get()
+}
+
 pub fn input_probe(input: Arc<UserInput>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
             let moved = input.clone();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, _| {
-                if phase == DispatchPhase::Capture {
+                if phase == DispatchPhase::Capture && !is_synthetic() {
                     moved.touch();
                 }
             });
@@ -57,7 +76,7 @@ pub fn input_probe(input: Arc<UserInput>) -> impl IntoElement {
             });
             let scrolled = input.clone();
             window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, _| {
-                if phase == DispatchPhase::Capture {
+                if phase == DispatchPhase::Capture && !is_synthetic() {
                     scrolled.touch();
                 }
             });

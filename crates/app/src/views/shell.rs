@@ -117,6 +117,7 @@ pub fn install_globals(state: &Entity<AppState>, user_input: Arc<UserInput>, cx:
         inline_image,
         open_link,
     });
+    app_ui_kit::middle_autoscroll::install(cx);
 }
 
 fn open_link(url: &str, cx: &mut App) {

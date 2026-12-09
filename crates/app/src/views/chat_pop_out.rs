@@ -68,6 +68,7 @@ impl Render for ChatPopOutView {
             .p(px(ISLAND_GAP))
             .bg(theme::background())
             .window_corners(window, cx)
+            .child(app_ui_kit::long_press::long_press_right_click())
             .child(hosted_conversation(self.conversation.clone(), cx))
             .child(self.image_viewer.clone())
     }

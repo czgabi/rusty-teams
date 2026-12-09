@@ -31,6 +31,20 @@ pub fn open_link(url: &str, cx: &mut App) {
     }
 }
 
+/// A link drawn as an element (a link card, a link in a dialog) that its click opens: a middle
+/// click opens it too, as a link in Teams. The middle press stays the element's, so it does not
+/// start middle-click autoscroll, and the element opens only when it got the press too.
+pub fn opens_on_middle_click<E: StatefulInteractiveElement>(element: E, url: String) -> E {
+    element
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_aux_click(move |event, _, cx| {
+            if event.is_middle_click() {
+                cx.stop_propagation();
+                open_link(&url, cx);
+            }
+        })
+}
+
 pub fn jump_to_quoted(message_id: String, cx: &mut App) {
     if let Some(hooks) = cx.try_global::<RenderHooks>().copied() {
         (hooks.jump_to_quoted)(message_id, cx);

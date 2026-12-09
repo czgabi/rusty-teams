@@ -8,7 +8,6 @@ use gpui_kit::base::{TextSelection, TextSelectionRegistration, TextSelectionRun,
 use gpui_kit::*;
 
 use super::blocks::CODE_PADDING;
-use super::hooks::open_profile_link;
 use super::link_tooltip::LinkTooltip;
 use super::selectable::{HIT_SLOP, PILL_INSET_Y, PILL_OUTSET, Participant, Pill, TIME_ROOM};
 
@@ -647,12 +646,21 @@ fn url_at(
     links: &[(Range<usize>, String)],
     position: Point<Pixels>,
 ) -> Option<String> {
+    indexed_url_at(layouts, links, position).map(|(_, url)| url)
+}
+
+fn indexed_url_at(
+    layouts: &[(TextLayout, usize)],
+    links: &[(Range<usize>, String)],
+    position: Point<Pixels>,
+) -> Option<(usize, String)> {
     layouts.iter().find_map(|(layout, offset)| {
         let index = layout.index_for_position(position).ok()?;
         links
             .iter()
-            .find(|(range, _)| range.contains(&(offset + index)))
-            .map(|(_, url)| url.clone())
+            .enumerate()
+            .find(|(_, (range, _))| range.contains(&(offset + index)))
+            .map(|(link, (_, url))| (link, url.clone()))
     })
 }
 
@@ -916,22 +924,11 @@ impl Element for FlowText {
             move |position| url_at(&drag_layouts, &drag_links, position),
             window,
         );
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-            if !phase.bubble() || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
-                return;
-            }
-            if super::link_drag::suppress_click()
-                || !TextSelection::selected_text(window, cx).is_empty()
-            {
-                return;
-            }
-            let url = url_at(&layouts, &links, event.position);
-            if let Some(url) = url
-                && !open_profile_link(&url, event.position, cx)
-            {
-                super::hooks::open_link(&url, cx);
-            }
-        });
+        super::link_click::listen(
+            &hitbox,
+            Rc::new(move |position| indexed_url_at(&layouts, &links, position)),
+            window,
+        );
     }
 }
 

@@ -2393,8 +2393,13 @@ impl Interactivity {
                                 None
                             };
 
-                            let scroll_offset =
-                                self.clamp_scroll_position(bounds, &style, window, cx);
+                            let scroll_offset = self.clamp_scroll_position(
+                                bounds,
+                                &style,
+                                hitbox.as_ref(),
+                                window,
+                                cx,
+                            );
                             let result = f(&style, scroll_offset, hitbox, window, cx);
                             (result, element_state)
                         },
@@ -2435,6 +2440,7 @@ impl Interactivity {
         &self,
         bounds: Bounds<Pixels>,
         style: &Style,
+        hitbox: Option<&Hitbox>,
         window: &mut Window,
         _cx: &mut App,
     ) -> Point<Pixels> {
@@ -2488,6 +2494,16 @@ impl Interactivity {
             if let Some(mut scroll_handle_state) = tracked_scroll_handle {
                 scroll_handle_state.max_offset = scroll_max;
                 scroll_handle_state.bounds = bounds;
+            }
+
+            let scrolls = |overflow: Overflow, max: Pixels| {
+                overflow == Overflow::Scroll && max > Pixels::ZERO
+            };
+            if let Some(hitbox) = hitbox
+                && (scrolls(style.overflow.x, scroll_max.x)
+                    || scrolls(style.overflow.y, scroll_max.y))
+            {
+                window.mark_scrollable(hitbox.id);
             }
 
             *scroll_offset
