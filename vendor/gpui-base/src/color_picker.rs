@@ -32,7 +32,8 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
-/// Parses `#rgb`, `#rgba`, `#rrggbb`, and `#rrggbbaa`, with or without the `#`.
+/// Parses `#rgb` and `#rrggbb`, with or without the `#`. The picker is
+/// opaque, so the alpha forms `#rgba` and `#rrggbbaa` are refused.
 fn parse_hex(value: &str) -> Option<Hsla> {
     let value = value.strip_prefix('#').unwrap_or(value);
     // `from_str_radix` accepts a leading sign, so reject anything that is not
@@ -41,11 +42,9 @@ fn parse_hex(value: &str) -> Option<Hsla> {
         return None;
     }
 
-    let (width, has_alpha) = match value.len() {
-        3 => (1, false),
-        4 => (1, true),
-        6 => (2, false),
-        8 => (2, true),
+    let width = match value.len() {
+        3 => 1,
+        6 => 2,
         _ => return None,
     };
 
@@ -62,7 +61,7 @@ fn parse_hex(value: &str) -> Option<Hsla> {
             r: component(0)?,
             g: component(1)?,
             b: component(2)?,
-            a: if has_alpha { component(3)? } else { 1.0 },
+            a: 1.0,
         }
         .into(),
     )
@@ -73,26 +72,17 @@ fn opaque(color: Hsla) -> Hsla {
     Hsla { a: 1., ..color }
 }
 
-/// Formats a color as `#RRGGBB`, or `#RRGGBBAA` when it is translucent.
+/// Formats a color as `#RRGGBB`, rounding each channel; the picker is opaque,
+/// so alpha is left out.
 fn hex_string(color: Hsla) -> String {
     let rgba = Rgba::from(color);
-    let channel = |value: f32| (value * 255.) as u32;
-    if rgba.a < 1. {
-        format!(
-            "#{:02X}{:02X}{:02X}{:02X}",
-            channel(rgba.r),
-            channel(rgba.g),
-            channel(rgba.b),
-            channel(rgba.a)
-        )
-    } else {
-        format!(
-            "#{:02X}{:02X}{:02X}",
-            channel(rgba.r),
-            channel(rgba.g),
-            channel(rgba.b)
-        )
-    }
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        channel(rgba.r),
+        channel(rgba.g),
+        channel(rgba.b)
+    )
 }
 
 /// Events emitted by a [`ColorPickerState`].
@@ -164,7 +154,7 @@ pub enum ColorArea {
 ///
 /// This owns the committed color, the transient preview shown while the user
 /// hovers or edits, the controlled open state, the active panel, and the hex
-/// field and component sliders that stay in sync with all of them. The
+/// field and pointer areas that stay in sync with all of them. The
 /// application owns the palette, popup, layout, and every visual decision.
 pub struct ColorPickerState {
     focus_handle: FocusHandle,
@@ -181,7 +171,7 @@ pub struct ColorPickerState {
     /// A builder-supplied value cannot reach the hex field without a
     /// `Window`, so the first render flushes it through
     /// [`Self::sync_pending_value`].
-    needs_slider_sync: bool,
+    needs_hex_sync: bool,
     suppress_input_change: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -221,10 +211,18 @@ impl ColorPickerState {
             hex_input,
             hsv: Hsv::default(),
             area_bounds: [Bounds::default(); 2],
-            needs_slider_sync: false,
+            needs_hex_sync: false,
             suppress_input_change: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Seeds the hue and saturation a grey or black keeps, as remembered from
+    /// an earlier picker for the same color. Call before
+    /// [`Self::default_value`]; a color with its own hue ignores it.
+    pub fn previous_hsv(mut self, hsv: Hsv) -> Self {
+        self.hsv = hsv;
+        self
     }
 
     /// Sets the initial committed and previewed color.
@@ -233,7 +231,7 @@ impl ColorPickerState {
         self.value = Some(value);
         self.preview = Some(value);
         self.hsv = Hsv::from_hsla(value, self.hsv);
-        self.needs_slider_sync = true;
+        self.needs_hex_sync = true;
         self
     }
 
@@ -306,7 +304,7 @@ impl ColorPickerState {
         }
         self.hsv = hsv;
         let color = hsv.to_hsla();
-        self.needs_slider_sync = false;
+        self.needs_hex_sync = false;
         self.value = Some(color);
         self.preview = Some(color);
         self.write_hex_input(Some(color), window, cx);
@@ -329,16 +327,18 @@ impl ColorPickerState {
         self.update_value(None, false, window, cx);
     }
 
-    /// Applies a value supplied to [`Self::default_value`] to the hex field and
-    /// sliders. Call this from render; it is a no-op once nothing is pending.
+    /// Applies a value supplied to [`Self::default_value`] to the hex field.
+    /// Call this from render; it is a no-op once nothing is pending.
     pub fn sync_pending_value(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.needs_slider_sync {
+        if self.needs_hex_sync {
             self.update_value(self.value, false, window, cx);
         }
     }
 
     /// Follows the hex field as it is typed: a whole `#rrggbb` applies at
     /// once without closing; anything shorter only previews until Enter.
+    /// Only an applied color moves the gradient markers, so a dropped preview
+    /// leaves them where the committed color is.
     fn type_hex(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.preview_hex(text, window, cx) {
             return;
@@ -346,12 +346,12 @@ impl ColorPickerState {
         let Some(color) = self.preview else {
             return;
         };
-        self.hsv = Hsv::from_hsla(color, self.hsv);
         let digits = text.trim_start_matches('#').len();
         if digits == FULL_HEX_DIGITS && self.value != Some(color) {
             // Not through `update_value`: rewriting the field would move the
             // caret under the user's fingers.
             self.value = Some(color);
+            self.hsv = Hsv::from_hsla(color, self.hsv);
             cx.emit(ColorPickerEvent::Change(Some(color)));
         }
     }
@@ -461,7 +461,7 @@ impl ColorPickerState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.needs_slider_sync = false;
+        self.needs_hex_sync = false;
         self.value = value;
         self.preview = value;
         self.write_hex_input(value, window, cx);
@@ -919,15 +919,20 @@ mod tests {
         let white = parse_hex("#fff").unwrap();
         assert_eq!(hex_string(white), "#FFFFFF");
         assert_eq!(parse_hex("ffffff"), Some(white));
-
-        let half = parse_hex("#ff000080").unwrap();
-        assert!((half.a - 0.5).abs() < 0.01);
-        assert_eq!(parse_hex("#f008").map(|c| c.h), Some(half.h));
     }
 
     #[test]
-    fn rejects_malformed_hex() {
-        for value in ["#nope", "#12", "#1234567", "", "#+f0000", "#-fffff"] {
+    fn rejects_malformed_and_alpha_hex() {
+        for value in [
+            "#nope",
+            "#12",
+            "#1234567",
+            "",
+            "#+f0000",
+            "#-fffff",
+            "#f008",
+            "#ff000080",
+        ] {
             assert_eq!(parse_hex(value), None, "{value} should not parse");
         }
     }
@@ -970,9 +975,14 @@ mod tests {
     }
 
     #[test]
-    fn formats_alpha_only_when_translucent() {
+    fn formats_opaque_hex_and_rounds() {
         assert_eq!(hex_string(hsla(0., 1., 0.5, 1.)), "#FF0000");
-        assert_eq!(hex_string(hsla(0., 1., 0.5, 0.5)), "#FF00007F");
+        assert_eq!(hex_string(hsla(0., 1., 0.5, 0.5)), "#FF0000");
+        // Channels pass through HSL and back as floats; rounding keeps every
+        // value a typed hex gave.
+        for hex in ["#808080", "#123456", "#CE6A3B", "#0F0F10"] {
+            assert_eq!(hex_string(parse_hex(hex).unwrap()), hex);
+        }
     }
 
     fn state(cx: &mut TestAppContext) -> (Entity<ColorPickerState>, &mut gpui::VisualTestContext) {
@@ -1117,6 +1127,38 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert_eq!(state.value().map(hex_string).as_deref(), Some("#123456"));
             assert!(state.is_open());
+        });
+    }
+
+    #[gpui::test]
+    fn a_dropped_hex_preview_leaves_the_markers_alone(cx: &mut TestAppContext) {
+        let (state, cx) = state(cx);
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_value(hsla(0.6, 0.5, 0.4, 1.), window, cx);
+                let committed = state.hsv();
+                state.type_hex("#f00", window, cx);
+                assert_eq!(state.hsv(), committed);
+                state.clear_preview(window, cx);
+                assert_eq!(state.hsv(), committed);
+                assert_eq!(state.displayed_color(), state.value());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_remembered_hue_survives_for_a_grey(cx: &mut TestAppContext) {
+        let (state, cx) = cx.add_window_view(|window, cx| {
+            ColorPickerState::new(window, cx)
+                .previous_hsv(Hsv {
+                    h: 0.6,
+                    s: 0.8,
+                    v: 0.7,
+                })
+                .default_value(hsla(0., 0., 0.5, 1.))
+        });
+        state.read_with(cx, |state, _| {
+            assert_eq!((state.hsv().h, state.hsv().s), (0.6, 0.));
         });
     }
 

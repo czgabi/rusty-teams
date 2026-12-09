@@ -276,8 +276,8 @@ settings:
       done: Done
       reset: Reset color
       reset_default: Reset to system default
-      reset_default_title: Reset all colors?
-      reset_default_detail: "Your own colors and contrast for dark and light go back to the color scheme. Saved themes stay"
+      reset_default_title: Reset the look?
+      reset_default_detail: "Your own colors and contrast for dark and light go back to the color scheme, the chosen themes are cleared, and roundness and icon size go back to default. Saved themes stay"
       reset_default_confirm: Reset
       picker_gradient: Gradient
       picker_grid: Grid
@@ -326,7 +326,7 @@ settings:
         amber: "Amber (away, warnings)"
     themes:
       title: Themes
-      detail: "A built-in look or one you saved. Choosing one switches to its dark or light theme"
+      detail: "A built-in look or one you saved. Dark and light each keep their own theme"
       choose: Choose a theme
       edited: "%{name} (edited)"
       dark: Dark
@@ -339,6 +339,15 @@ settings:
       name_placeholder: Theme name
       copy_name: "%{name} copy"
       name_replaces: "Replaces your saved theme %{name}"
+      applies_dark: "%{name} applies in dark mode"
+      applies_light: "%{name} applies in light mode"
+      switch_dark: Switch to Dark
+      switch_light: Switch to Light
+      name_empty: Enter a name
+      name_invalid: "Use up to %{count} characters"
+      name_builtin: A built-in theme has this name
+      name_other_dark: Your dark theme %{name} has this name
+      name_other_light: Your light theme %{name} has this name
       delete_title: "Delete the theme %{name}?"
       delete_detail: "The colors on screen stay as they are. This can't be undone"
       preset:

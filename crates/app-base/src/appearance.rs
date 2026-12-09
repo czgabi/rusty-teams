@@ -1,14 +1,19 @@
 use store::Store;
 
-use crate::theme::{self, ColorScheme, Customization, SavedTheme, Shade, ThemeRef};
+use crate::theme::{self, ColorScheme, Customization, SavedTheme, Shade, ThemeRef, ThemeSlots};
 
 const META_KEY: &str = "appearance.settings";
 /// Own colours, stored next to the other appearance settings as JSON.
 const COLORS_META_KEY: &str = "appearance.colors";
 /// Themes the user saved, a JSON list.
 const THEMES_META_KEY: &str = "appearance.themes";
-/// The theme applied last, see [`ThemeRef::key`].
+/// The one theme selection of earlier versions, see [`ThemeRef::key`]; moved
+/// into the slot of its shade on load.
 const SELECTED_THEME_META_KEY: &str = "appearance.theme_selected";
+/// The theme chosen for dark, see [`ThemeRef::key`].
+const DARK_THEME_META_KEY: &str = "appearance.theme_dark";
+/// The theme chosen for light, see [`ThemeRef::key`].
+const LIGHT_THEME_META_KEY: &str = "appearance.theme_light";
 /// The panel every colour picker opens with.
 const PICKER_TAB_META_KEY: &str = "appearance.color_picker_tab";
 const CORNER_RADIUS_KEY: &str = "corner_radius";
@@ -285,15 +290,57 @@ pub fn save_themes(store: &Store, themes: &[SavedTheme]) {
     let _ = store.set_meta(THEMES_META_KEY, &theme::themes_to_json(themes));
 }
 
-/// The theme applied last, if it still exists.
-pub fn load_selected_theme(store: &Store, themes: &[SavedTheme]) -> Option<ThemeRef> {
-    let key = store.meta(SELECTED_THEME_META_KEY).ok().flatten()?;
-    ThemeRef::from_key(&key, themes)
+fn slot_meta_key(shade: Shade) -> Option<&'static str> {
+    match shade {
+        Shade::Dark => Some(DARK_THEME_META_KEY),
+        Shade::Light => Some(LIGHT_THEME_META_KEY),
+        Shade::HighContrast => None,
+    }
 }
 
-pub fn save_selected_theme(store: &Store, selected: Option<&ThemeRef>) {
+/// The themes chosen for dark and light, each only while it still exists and
+/// is made for its slot's shade. A selection saved by an earlier version moves
+/// into the slot of its shade once.
+pub fn load_selected_themes(store: &Store, themes: &[SavedTheme]) -> ThemeSlots {
+    let meta = |key: &str| {
+        store
+            .meta(key)
+            .ok()
+            .flatten()
+            .filter(|text| !text.is_empty())
+    };
+    let mut slots = ThemeSlots::default();
+    for shade in [Shade::Dark, Shade::Light] {
+        let Some(key) = slot_meta_key(shade).and_then(meta) else {
+            continue;
+        };
+        let theme =
+            ThemeRef::from_key(&key, themes).filter(|theme| theme.shade(themes) == Some(shade));
+        if let Some(slot) = slots.slot_mut(shade) {
+            *slot = theme;
+        }
+    }
+    if let Some(key) = meta(SELECTED_THEME_META_KEY) {
+        if let Some(theme) = ThemeRef::from_key(&key, themes)
+            && let Some(shade) = theme.shade(themes)
+            && let Some(slot) = slots.slot_mut(shade)
+            && slot.is_none()
+        {
+            save_selected_theme(store, shade, Some(&theme));
+            *slot = Some(theme);
+        }
+        let _ = store.set_meta(SELECTED_THEME_META_KEY, "");
+    }
+    slots
+}
+
+/// Saves the theme chosen for `shade`; high contrast has no slot.
+pub fn save_selected_theme(store: &Store, shade: Shade, selected: Option<&ThemeRef>) {
+    let Some(meta_key) = slot_meta_key(shade) else {
+        return;
+    };
     let key = selected.map(ThemeRef::key).unwrap_or_default();
-    let _ = store.set_meta(SELECTED_THEME_META_KEY, &key);
+    let _ = store.set_meta(meta_key, &key);
 }
 
 /// The colour picker panel last chosen; 0 (the gradient) by default.
@@ -500,7 +547,7 @@ mod tests {
     fn themes_selection_and_picker_tab_persist() {
         let store = Store::open_in_memory().unwrap();
         assert!(load_themes(&store).is_empty());
-        assert_eq!(load_selected_theme(&store, &[]), None);
+        assert_eq!(load_selected_themes(&store, &[]), ThemeSlots::default());
         assert_eq!(load_picker_tab(&store), 0);
         let mut overrides = theme::ShadeOverrides::default();
         overrides.colors.insert(theme::ColorField::Accent, 0x336699);
@@ -516,17 +563,41 @@ mod tests {
         assert_eq!(loaded[0].corner_radius, Some(1.5));
         assert_eq!(loaded[0].overrides, saved.overrides);
         let mine = ThemeRef::Saved("Mine".to_owned());
-        save_selected_theme(&store, Some(&mine));
-        assert_eq!(load_selected_theme(&store, &loaded), Some(mine));
-        assert_eq!(load_selected_theme(&store, &[]), None);
-        save_selected_theme(&store, None);
-        assert_eq!(load_selected_theme(&store, &loaded), None);
+        let ocean = ThemeRef::Builtin("ocean");
+        save_selected_theme(&store, Shade::Light, Some(&mine));
+        save_selected_theme(&store, Shade::Dark, Some(&ocean));
+        let slots = load_selected_themes(&store, &loaded);
+        assert_eq!(slots.light, Some(mine.clone()));
+        assert_eq!(slots.dark, Some(ocean.clone()));
+        assert_eq!(load_selected_themes(&store, &[]).light, None);
+        // A theme in the slot of the other shade is not taken.
+        save_selected_theme(&store, Shade::Dark, Some(&mine));
+        assert_eq!(load_selected_themes(&store, &loaded).dark, None);
+        save_selected_theme(&store, Shade::Dark, None);
+        save_selected_theme(&store, Shade::Light, None);
+        assert_eq!(load_selected_themes(&store, &loaded), ThemeSlots::default());
         save_picker_tab(&store, 1);
         assert_eq!(load_picker_tab(&store), 1);
         store.set_meta(PICKER_TAB_META_KEY, "9").unwrap();
         assert_eq!(load_picker_tab(&store), 0);
         store.set_meta(THEMES_META_KEY, "{broken").unwrap();
         assert!(load_themes(&store).is_empty());
+    }
+
+    #[test]
+    fn an_old_single_selection_moves_into_its_shade() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .set_meta(SELECTED_THEME_META_KEY, &ThemeRef::Builtin("paper").key())
+            .unwrap();
+        let slots = load_selected_themes(&store, &[]);
+        assert_eq!(slots.light, Some(ThemeRef::Builtin("paper")));
+        assert_eq!(slots.dark, None);
+        assert_eq!(
+            store.meta(SELECTED_THEME_META_KEY).unwrap().as_deref(),
+            Some("")
+        );
+        assert_eq!(load_selected_themes(&store, &[]), slots);
     }
 
     #[test]

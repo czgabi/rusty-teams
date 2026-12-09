@@ -300,7 +300,8 @@ fn shift(value: u32, from: u32, to: u32) -> u32 {
     })
 }
 
-fn mix(from: u32, to: u32, amount: f32) -> u32 {
+/// `from` moved towards `to` by `amount` (0 to 1) per channel.
+pub(super) fn mix(from: u32, to: u32, amount: f32) -> u32 {
     let amount = amount.clamp(0., 1.);
     [16, 8, 0].into_iter().fold(0, |mixed, shift| {
         let from = ((from >> shift) & 0xff) as f32;

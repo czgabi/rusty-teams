@@ -449,7 +449,7 @@ impl RenderOnce for ColorPicker {
                         placeholder: self.placeholder.clone(),
                     })
                     // The popover drops its content while closed, so building the
-                    // palette swatches or slider tracks then is wasted work.
+                    // palette swatches or gradient areas then is wasted work.
                     .when(open, |this| this.child(self.render_colors(window, cx))),
             )
     }

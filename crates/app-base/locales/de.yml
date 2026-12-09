@@ -276,8 +276,8 @@ settings:
       done: Fertig
       reset: Farbe zurücksetzen
       reset_default: Auf Systemstandard zurücksetzen
-      reset_default_title: Alle Farben zurücksetzen?
-      reset_default_detail: "Eigene Farben und Kontrast für Dunkel und Hell kehren zum Farbschema zurück. Gespeicherte Designs bleiben"
+      reset_default_title: Aussehen zurücksetzen?
+      reset_default_detail: "Eigene Farben und Kontrast für Dunkel und Hell kehren zum Farbschema zurück, die gewählten Designs werden aufgehoben, und Rundung und Symbolgröße kehren zum Standard zurück. Gespeicherte Designs bleiben"
       reset_default_confirm: Zurücksetzen
       picker_gradient: Verlauf
       picker_grid: Raster
@@ -326,7 +326,7 @@ settings:
         amber: "Gelb (abwesend, Warnungen)"
     themes:
       title: Designs
-      detail: "Ein eingebautes oder ein gespeichertes Aussehen. Die Auswahl wechselt zu seinem dunklen oder hellen Design"
+      detail: "Ein eingebautes oder ein gespeichertes Aussehen. Dunkel und Hell behalten jeweils ihr eigenes Design"
       choose: Design auswählen
       edited: "%{name} (geändert)"
       dark: Dunkel
@@ -339,6 +339,15 @@ settings:
       name_placeholder: Name des Designs
       copy_name: "%{name} Kopie"
       name_replaces: "Ersetzt dein gespeichertes Design %{name}"
+      applies_dark: "%{name} gilt im dunklen Modus"
+      applies_light: "%{name} gilt im hellen Modus"
+      switch_dark: Zu Dunkel wechseln
+      switch_light: Zu Hell wechseln
+      name_empty: Gib einen Namen ein
+      name_invalid: "Verwende bis zu %{count} Zeichen"
+      name_builtin: Ein eingebautes Design hat diesen Namen
+      name_other_dark: Dein dunkles Design %{name} hat diesen Namen
+      name_other_light: Dein helles Design %{name} hat diesen Namen
       delete_title: "Design %{name} löschen?"
       delete_detail: "Die Farben auf dem Bildschirm bleiben, wie sie sind. Das lässt sich nicht rückgängig machen"
       preset:

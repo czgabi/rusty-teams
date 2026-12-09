@@ -1,10 +1,10 @@
 //! Named looks: built-in presets and themes the user saved. A theme is the
 //! own colours and contrast of one shade (dark or light), plus optionally the
-//! corner roundness and icon size. Applying one switches to its shade.
+//! corner roundness and icon size. Applying one sets it for its own shade.
 
 use serde_json::{Map, Value};
 
-use super::custom::{ColorField, ShadeOverrides, format_hex};
+use super::custom::{ColorField, ShadeOverrides, format_hex, luminance, mix};
 use super::schemes::Shade;
 
 /// Longest theme name, in characters.
@@ -178,6 +178,13 @@ impl Preset {
         } else {
             mix(seeds.accent, BLACK, 0.3)
         };
+        // The pressed accent moves away from the text on it, so a button
+        // with dark text gets lighter when pressed instead of losing contrast.
+        let accent_strong = if luminance(seeds.on_accent) < luminance(seeds.accent) {
+            mix(seeds.accent, WHITE, 0.15)
+        } else {
+            mix(seeds.accent, BLACK, 0.2)
+        };
         let colors = [
             (ColorField::Background, seeds.background),
             (ColorField::Surface, surface),
@@ -204,11 +211,16 @@ impl Preset {
             (ColorField::TextStrong, mix(fg, surface, 0.06)),
             (ColorField::TextSoft, mix(fg, surface, 0.13)),
             (ColorField::TextMuted, seeds.muted),
-            (ColorField::TextFaint, mix(seeds.muted, surface, 0.12)),
+            // Light grounds leave less room, so faint text stays closer to
+            // muted to keep AA on the panels.
+            (
+                ColorField::TextFaint,
+                mix(seeds.muted, surface, if dark { 0.12 } else { 0.06 }),
+            ),
             (ColorField::Accent, seeds.accent),
             (ColorField::AccentText, seeds.accent_text),
             (ColorField::AccentSoft, accent_soft),
-            (ColorField::AccentStrong, mix(seeds.accent, BLACK, 0.2)),
+            (ColorField::AccentStrong, accent_strong),
             (ColorField::OnAccent, seeds.on_accent),
             (ColorField::BubbleOwn, seeds.bubble_own),
             (ColorField::BubbleOther, raised),
@@ -274,6 +286,41 @@ impl ThemeRef {
         }
         let name = key.strip_prefix(SAVED_PREFIX)?;
         find_saved(saved, name).map(|theme| ThemeRef::Saved(theme.name.clone()))
+    }
+
+    /// The shade the theme is made for, `None` when it no longer exists.
+    pub fn shade(&self, saved: &[SavedTheme]) -> Option<Shade> {
+        match self {
+            ThemeRef::Builtin(id) => Preset::by_id(id).map(|preset| preset.shade),
+            ThemeRef::Saved(name) => find_saved(saved, name).map(|theme| theme.shade),
+        }
+    }
+}
+
+/// The theme chosen for dark and the one chosen for light, so following the
+/// operating system can show one theme by day and another by night.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThemeSlots {
+    pub dark: Option<ThemeRef>,
+    pub light: Option<ThemeRef>,
+}
+
+impl ThemeSlots {
+    /// `None` for high contrast, which takes no theme.
+    pub fn get(&self, shade: Shade) -> Option<&ThemeRef> {
+        match shade {
+            Shade::Dark => self.dark.as_ref(),
+            Shade::Light => self.light.as_ref(),
+            Shade::HighContrast => None,
+        }
+    }
+
+    pub fn slot_mut(&mut self, shade: Shade) -> Option<&mut Option<ThemeRef>> {
+        match shade {
+            Shade::Dark => Some(&mut self.dark),
+            Shade::Light => Some(&mut self.light),
+            Shade::HighContrast => None,
+        }
     }
 }
 
@@ -394,16 +441,6 @@ fn theme_from_value(entry: &Value) -> Option<SavedTheme> {
     })
 }
 
-fn mix(from: u32, to: u32, amount: f32) -> u32 {
-    let amount = amount.clamp(0., 1.);
-    [16, 8, 0].into_iter().fold(0, |mixed, shift| {
-        let from = ((from >> shift) & 0xff) as f32;
-        let to = ((to >> shift) & 0xff) as f32;
-        let channel = (from + (to - from) * amount).round().clamp(0., 255.) as u32;
-        mixed | (channel << shift)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,8 +462,9 @@ mod tests {
         assert!(PRESETS.len() <= 10);
     }
 
-    /// Every preset on both schemes: body text, muted text, accent text, text
-    /// on the accent and the time in own messages all reach WCAG AA.
+    /// Every preset on both schemes: body text, muted and faint text, accent
+    /// text, text on the accent (pressed too) and the time in own messages
+    /// all reach WCAG AA.
     #[test]
     fn every_preset_reads_at_wcag_aa() {
         for scheme in [&RUSTY_TEAMS, &TEAMS] {
@@ -450,6 +488,14 @@ mod tests {
                     (
                         "on accent",
                         contrast_ratio(palette.on_accent, palette.accent),
+                    ),
+                    (
+                        "on pressed accent",
+                        contrast_ratio(palette.on_accent, palette.accent_strong),
+                    ),
+                    (
+                        "faint on surface",
+                        contrast_ratio(palette.text_faint, palette.surface),
                     ),
                     (
                         "own meta",
@@ -476,8 +522,7 @@ mod tests {
             let background = overrides.colors[&ColorField::Background];
             let foreground = overrides.colors[&ColorField::Foreground];
             assert_eq!(
-                crate::theme::custom::luminance(background)
-                    < crate::theme::custom::luminance(foreground),
+                luminance(background) < luminance(foreground),
                 preset.shade.is_dark(),
                 "{}",
                 preset.id
@@ -568,5 +613,14 @@ mod tests {
         assert_eq!(ThemeRef::from_key("builtin:nope", &themes), None);
         assert_eq!(ThemeRef::from_key("saved:Gone", &themes), None);
         assert_eq!(ThemeRef::from_key("ocean", &themes), None);
+        assert_eq!(
+            ThemeRef::Builtin("paper").shade(&themes),
+            Some(Shade::Light)
+        );
+        assert_eq!(
+            ThemeRef::Saved("night".to_owned()).shade(&themes),
+            Some(Shade::Dark)
+        );
+        assert_eq!(ThemeRef::Saved("Gone".to_owned()).shade(&themes), None);
     }
 }

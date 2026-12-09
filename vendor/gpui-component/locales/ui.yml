@@ -204,42 +204,6 @@ ColorPicker:
     en: Gradient
   Grid:
     en: Grid
-  Palette:
-    en: Palette
-    zh-CN: 调色板
-    zh-HK: 調色板
-    zh-TW: 調色盤
-    it: Tavolozza
-  HSLA:
-    en: HSLA
-    zh-CN: HSLA
-    zh-HK: HSLA
-    zh-TW: HSLA
-    it: HSLA
-  Hue:
-    en: Hue
-    zh-CN: 色相
-    zh-HK: 色相
-    zh-TW: 色相
-    it: Tonalità
-  Saturation:
-    en: Saturation
-    zh-CN: 饱和度
-    zh-HK: 飽和度
-    zh-TW: 飽和度
-    it: Saturazione
-  Lightness:
-    en: Lightness
-    zh-CN: 亮度
-    zh-HK: 亮度
-    zh-TW: 亮度
-    it: Luminosità
-  Alpha:
-    en: Alpha
-    zh-CN: 透明度
-    zh-HK: 透明度
-    zh-TW: 透明度
-    it: Alfa
 Dialog:
   ok:
     en: OK

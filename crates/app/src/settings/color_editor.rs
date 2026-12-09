@@ -84,16 +84,22 @@ impl ColorEditor {
         let tab = active_appearance::picker_tab(cx);
         for &field in ColorField::ALL {
             let color = theme::color(field.get(&palette));
+            // The hue a grey or black was picked with stays across reopening.
+            let previous = active_appearance::picked_hsv(field, cx).unwrap_or_default();
             let picker = cx.new(|cx| {
-                let mut picker = ColorPickerState::new(window, cx).default_value(color);
+                let mut picker = ColorPickerState::new(window, cx)
+                    .previous_hsv(previous)
+                    .default_value(color);
                 picker.set_active_tab(tab, cx);
                 picker
             });
             self._subscriptions.push(cx.subscribe_in(
                 &picker,
                 window,
-                move |editor, _, event: &ColorPickerEvent, _, cx| match event {
+                move |editor, picker, event: &ColorPickerEvent, _, cx| match event {
                     ColorPickerEvent::Change(Some(color)) => {
+                        let hsv = picker.read(cx).hsv();
+                        active_appearance::remember_picked_hsv(field, hsv, cx);
                         editor.set_color(field, Some(hex_of(*color)), true, cx);
                     }
                     ColorPickerEvent::TabChange(tab) => editor.remember_tab(*tab, cx),
@@ -331,7 +337,7 @@ impl Render for ColorEditor {
             }
             cx.notify();
         }));
-        let customized = colors != theme::Customization::default();
+        let customized = active_appearance::differs_from_default(cx);
         let header = control_row(
             tr("settings.appearance.colors.title"),
             detail,
