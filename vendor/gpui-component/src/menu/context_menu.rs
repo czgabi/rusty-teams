@@ -393,108 +393,140 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
             cx,
             |_view, state: &mut ContextMenuState, window, _| {
                 let shared_state = state.shared_state.clone();
+                // A window left with the button held never sees the release.
+                if !window.is_window_active() {
+                    shared_state.borrow_mut().armed_at = None;
+                }
 
                 let hitbox = hitbox.clone();
-                // Any press drops an arm a lost release left behind; the
-                // pressed trigger arms itself again in the bubble phase.
                 window.on_mouse_event({
                     let shared_state = shared_state.clone();
                     let hitbox = hitbox.clone();
-                    move |event: &MouseDownEvent, phase, window, _| {
+                    let builder = builder.clone();
+                    move |event: &MouseDownEvent, phase, window, cx| {
                         if phase.capture() {
+                            // Any press drops an arm a lost release left
+                            // behind; the pressed trigger arms itself again in
+                            // the bubble phase.
                             shared_state.borrow_mut().armed_at = None;
                         } else if phase.bubble()
                             && event.button == MouseButton::Right
                             && hitbox.is_hovered(window)
                         {
-                            shared_state.borrow_mut().armed_at = Some(event.position);
+                            if OPEN_ON_RELEASE {
+                                shared_state.borrow_mut().armed_at = Some(event.position);
+                            } else {
+                                open_menu(
+                                    &shared_state,
+                                    builder.clone(),
+                                    event.position,
+                                    window,
+                                    cx,
+                                );
+                            }
                         }
                     }
                 });
-                // Open on the right release over the trigger that was pressed,
-                // like the app's other right-click actions, and show the menu
-                // at the release position.
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    let armed_here = shared_state
-                        .borrow()
-                        .armed_at
-                        .is_some_and(|at| hitbox.bounds.contains(&at));
-                    if phase.bubble()
-                        && event.button == MouseButton::Right
-                        && armed_here
-                        && hitbox.is_hovered(window)
-                    {
-                        shared_state.borrow_mut().armed_at = None;
-                        // Capture the focused element to restore focus to on dismiss.
-                        // If focus is still on the previous menu, keep its captured focus.
-                        let previous_focus_handle = window.focused(cx).and_then(|focused| {
-                            let shared_state = shared_state.borrow();
-                            match shared_state.menu_view.as_ref() {
-                                Some(menu) if menu.read(cx).focus_handle == focused => {
-                                    menu.read(cx).previous_focus_handle.clone()
-                                }
-                                _ => Some(focused),
-                            }
-                        });
-
+                if OPEN_ON_RELEASE {
+                    // Open on the right release over the trigger that was
+                    // pressed, at the release position.
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        let armed_here = shared_state
+                            .borrow()
+                            .armed_at
+                            .is_some_and(|at| hitbox.bounds.contains(&at));
+                        if phase.bubble()
+                            && event.button == MouseButton::Right
+                            && armed_here
+                            && hitbox.is_hovered(window)
                         {
-                            let mut shared_state = shared_state.borrow_mut();
-                            // Clear any existing menu view to allow immediate replacement
-                            // Set the new position and open the menu
-                            shared_state.menu_view = None;
-                            shared_state._subscription = None;
-                            shared_state.position = event.position;
-                            shared_state.open = true;
+                            shared_state.borrow_mut().armed_at = None;
+                            open_menu(&shared_state, builder.clone(), event.position, window, cx);
                         }
-
-                        // Use defer to build the menu in the next frame, avoiding race conditions
-                        window.defer(cx, {
-                            let shared_state = shared_state.clone();
-                            let builder = builder.clone();
-                            move |window, cx| {
-                                let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                                    let Some(build) = &builder else {
-                                        return menu;
-                                    };
-                                    build(menu, window, cx)
-                                });
-                                let trigger_focus_handle =
-                                    shared_state.borrow().trigger_focus_handle.clone();
-                                menu.update(cx, |menu, cx| {
-                                    menu.set_trigger_focus(trigger_focus_handle, cx);
-                                    menu.set_previous_focus(previous_focus_handle, cx);
-                                });
-
-                                // Set up the subscription for dismiss handling.
-                                // Hold a Weak here, not a strong clone: the closure
-                                // would otherwise close the cycle
-                                // `shared_state -> _subscription -> closure ->
-                                // shared_state`, so a menu left open when the window
-                                // closes leaks its PopupMenu entity.
-                                let _subscription = window.subscribe(&menu, cx, {
-                                    let shared_state = Rc::downgrade(&shared_state);
-                                    move |_, _: &DismissEvent, window, _cx| {
-                                        if let Some(shared_state) = shared_state.upgrade() {
-                                            shared_state.borrow_mut().open = false;
-                                            window.refresh();
-                                        }
-                                    }
-                                });
-
-                                // Update the shared state with the built menu and subscription
-                                {
-                                    let mut state = shared_state.borrow_mut();
-                                    state.menu_view = Some(menu.clone());
-                                    state._subscription = Some(_subscription);
-                                    window.refresh();
-                                }
-                            }
-                        });
-                    }
-                });
+                    });
+                }
             },
         );
     }
+}
+
+/// Opens the menu at `position`: on Windows on the right release over the
+/// trigger that was pressed (like Explorer and the app's other right-click
+/// actions), on macOS and Linux on the right press, as their native menus do.
+const OPEN_ON_RELEASE: bool = cfg!(target_os = "windows");
+
+type MenuBuilder = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+fn open_menu(
+    shared_state: &Rc<RefCell<ContextMenuSharedState>>,
+    builder: Option<MenuBuilder>,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Capture the focused element to restore focus to on dismiss.
+    // If focus is still on the previous menu, keep its captured focus.
+    let previous_focus_handle = window.focused(cx).and_then(|focused| {
+        let shared_state = shared_state.borrow();
+        match shared_state.menu_view.as_ref() {
+            Some(menu) if menu.read(cx).focus_handle == focused => {
+                menu.read(cx).previous_focus_handle.clone()
+            }
+            _ => Some(focused),
+        }
+    });
+
+    {
+        let mut shared_state = shared_state.borrow_mut();
+        // Clear any existing menu view to allow immediate replacement
+        // Set the new position and open the menu
+        shared_state.menu_view = None;
+        shared_state._subscription = None;
+        shared_state.position = position;
+        shared_state.open = true;
+    }
+
+    // Use defer to build the menu in the next frame, avoiding race conditions
+    window.defer(cx, {
+        let shared_state = shared_state.clone();
+        move |window, cx| {
+            let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                let Some(build) = &builder else {
+                    return menu;
+                };
+                build(menu, window, cx)
+            });
+            let trigger_focus_handle = shared_state.borrow().trigger_focus_handle.clone();
+            menu.update(cx, |menu, cx| {
+                menu.set_trigger_focus(trigger_focus_handle, cx);
+                menu.set_previous_focus(previous_focus_handle, cx);
+            });
+
+            // Set up the subscription for dismiss handling.
+            // Hold a Weak here, not a strong clone: the closure
+            // would otherwise close the cycle
+            // `shared_state -> _subscription -> closure ->
+            // shared_state`, so a menu left open when the window
+            // closes leaks its PopupMenu entity.
+            let _subscription = window.subscribe(&menu, cx, {
+                let shared_state = Rc::downgrade(&shared_state);
+                move |_, _: &DismissEvent, window, _cx| {
+                    if let Some(shared_state) = shared_state.upgrade() {
+                        shared_state.borrow_mut().open = false;
+                        window.refresh();
+                    }
+                }
+            });
+
+            // Update the shared state with the built menu and subscription
+            {
+                let mut state = shared_state.borrow_mut();
+                state.menu_view = Some(menu.clone());
+                state._subscription = Some(_subscription);
+                window.refresh();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -672,7 +704,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        // Right-click the second row; the menu opens at the press position.
+        // Right-click the second row; the menu opens where it was clicked.
         let press = point(px(10.), px(40.));
         cx.simulate_mouse_down(press, MouseButton::Right, Default::default());
         cx.simulate_mouse_up(press, MouseButton::Right, Default::default());
@@ -733,9 +765,10 @@ mod tests {
         cx.update(|cx| cx.assert_no_new_leaks(&before));
     }
 
-    /// The menu opens on the right release over the pressed trigger only:
-    /// a press alone, or a press on one row and a release on another (rows
-    /// from one call site share the open state), opens nothing.
+    /// On Windows the menu opens on the right release over the pressed
+    /// trigger only: a press alone, or a press on one row and a release on
+    /// another (rows from one call site share the open state), opens nothing.
+    #[cfg(target_os = "windows")]
     #[gpui::test]
     fn opens_on_release_over_the_pressed_trigger_only(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx));
@@ -792,25 +825,24 @@ mod tests {
             window.draw(cx).clear(cx);
             assert!(window.focused(cx).is_none());
         });
-        cx.simulate_mouse_down(
-            point(px(10.), px(10.)),
-            MouseButton::Right,
-            Default::default(),
-        );
+        let at = point(px(10.), px(10.));
+        // The event that opens the menu (Windows: the release, else the
+        // press) builds it in a deferred callback and draws it on the frame
+        // that follows.
+        if OPEN_ON_RELEASE {
+            cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        }
         let frames_before_open = frames.get();
-
-        // Release inside the tab; the menu is built in a deferred callback
-        // and drawn on the frame that follows.
-        cx.simulate_mouse_up(
-            point(px(10.), px(10.)),
-            MouseButton::Right,
-            Default::default(),
-        );
+        if OPEN_ON_RELEASE {
+            cx.simulate_mouse_up(at, MouseButton::Right, Default::default());
+        } else {
+            cx.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        }
 
         assert_eq!(
             frames.get(),
             frames_before_open + 1,
-            "the release must be followed by exactly one frame for this to test the first one"
+            "the opening event must be followed by exactly one frame for this to test the first one"
         );
         assert!(
             cx.debug_bounds("kbd:ctrl-c").is_some(),

@@ -131,6 +131,7 @@ impl ConversationView {
             select_tab,
             close,
             popover,
+            right_press: self.reaction_right_press.clone(),
         }
     }
     pub(super) fn toggle_reaction(

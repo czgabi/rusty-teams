@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use app_ui_kit::secondary_click::SecondaryClickExt as _;
 use gpui_kit::base::PopoverState;
 use gpui_kit::component::{
     h_flex,
@@ -302,16 +303,18 @@ impl ReactionPicker {
             .child(emoticons::emoji_presentation(&shown))
             .when(toneable, |cell| {
                 let base = glyph.clone();
-                // The tone menu opens on the right release over the same cell, like other menus.
-                cell.child(tone_badge())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        if let Some(at) = event.mouse_position().filter(|_| event.is_right_click())
-                        {
-                            this.tone_menu = Some((base.clone(), at));
-                            cx.notify();
-                        }
-                    }))
+                // The tone menu opens when the platform's menus open (Windows: on the release).
+                cell.child(tone_badge()).on_secondary_click(true, {
+                    let picker = cx.entity().downgrade();
+                    move |at, _, cx| {
+                        picker
+                            .update(cx, |this, cx| {
+                                this.tone_menu = Some((base.clone(), at));
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                })
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.pick(&picked, event.modifiers().shift, window, cx)

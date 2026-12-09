@@ -306,6 +306,8 @@ pub struct ConversationView {
     recent: Entity<emoji::Recent>,
     picker: Entity<ReactionPicker>,
     reaction_details: Option<ReactionDetails>,
+    /// Whether the reaction popover was open when a pill was right-pressed (see `ReactionControls::right_press`).
+    reaction_right_press: Rc<Cell<bool>>,
     highlighted_message: Option<String>,
     fetched_jump: Option<String>,
     loading_post: Option<String>,
@@ -947,6 +949,7 @@ impl ConversationView {
             recent,
             picker,
             reaction_details: None,
+            reaction_right_press: Rc::default(),
             highlighted_message: None,
             fetched_jump: None,
             loading_post: None,

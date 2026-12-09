@@ -1,6 +1,8 @@
 use crate::views::image_memory::bounded;
+use std::cell::Cell;
 use std::rc::Rc;
 
+use app_ui_kit::secondary_click::{SECONDARY_ON_RELEASE, SecondaryClickExt as _};
 use chrono::Local;
 use gpui_kit::base::GlobalState;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -35,11 +37,6 @@ const FACE_OVERLAP: f32 = 6.;
 const POPOVER_WIDTH: f32 = 290.;
 const POPOVER_MAX_HEIGHT: f32 = 320.;
 const POPOVER_GAP: f32 = 4.;
-
-thread_local! {
-    /// Whether the right-pressed pill's popover was open at the press; the release over that pill acts on it.
-    static RIGHT_PRESS_FOUND_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
 const TAB_HEIGHT: f32 = 26.;
 const ENTRY_HEIGHT: f32 = 48.;
 const ENTRY_AVATAR_SIZE: f32 = 32.;
@@ -59,6 +56,9 @@ pub struct ReactionControls {
     pub select_tab: SelectTab,
     pub close: Rc<dyn Fn(&mut App)>,
     pub popover: Option<ReactionPopover>,
+    /// Whether a pill's popover was open at its right press. Where the pill acts on the release
+    /// (Windows), the popover's press-outside close has already run by then.
+    pub right_press: Rc<Cell<bool>>,
 }
 
 fn face(position: usize, reactor: &Reactor, ring: Hsla, directory: &Directory) -> Div {
@@ -162,6 +162,7 @@ fn pill(
             controls.close.clone(),
             chip.glyph(),
             is_open,
+            controls.right_press.clone(),
         )
     });
     h_flex()
@@ -184,24 +185,30 @@ fn pill(
         .text_color(foreground)
         .child(pill_content(chip, background, directory))
         .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
-        .when_some(toggle, |pill, (open, close, glyph, is_open)| {
-            // Toggles on the right release over the same pill, like the app's right-click menus. Whether the
-            // popover was open is taken at the press: the popover's press-outside close runs before the release.
-            pill.on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                cx.stop_propagation();
-                RIGHT_PRESS_FOUND_OPEN.set(is_open);
-            })
-            .on_aux_click(move |event, _, cx| {
-                if !event.is_right_click() {
-                    return;
-                }
-                if RIGHT_PRESS_FOUND_OPEN.get() {
-                    close(cx);
-                } else {
-                    open(&glyph, cx);
-                }
-            })
-        })
+        .when_some(
+            toggle,
+            |pill, (open, close, glyph, is_open, right_press)| {
+                // Toggles on right-click when the platform's menus open (Windows: on the release). Whether the popover
+                // was open is taken at the press: its press-outside close runs before a release.
+                let found_open = right_press.clone();
+                pill.on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    cx.stop_propagation();
+                    right_press.set(is_open);
+                })
+                .on_secondary_click(false, move |_, _, cx| {
+                    let was_open = if SECONDARY_ON_RELEASE {
+                        found_open.get()
+                    } else {
+                        is_open
+                    };
+                    if was_open {
+                        close(cx);
+                    } else {
+                        open(&glyph, cx);
+                    }
+                })
+            },
+        )
         .when_some(react, |pill, react| {
             pill.cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {

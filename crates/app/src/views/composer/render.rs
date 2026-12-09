@@ -32,6 +32,7 @@ use super::table::{TableKey, TableLineMenu, is_table_token};
 use crate::runtime;
 use crate::scheduled_rows::scheduled_label;
 use crate::theme::{self};
+use app_ui_kit::secondary_click::SecondaryClickExt as _;
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -335,12 +336,15 @@ impl Render for Composer {
             .justify_center()
             .rounded(theme::radius(8.))
             .child(symbol("send", COMPOSER_ICON_SIZE, theme::text()))
-            // Right-click opens the schedule menu on release, like every other right-click menu.
-            .on_aux_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                if event.is_right_click() {
-                    this.open_schedule_menu(cx);
+            // Right-click opens the schedule menu when the platform's menus open (Windows: release).
+            .on_secondary_click(false, {
+                let composer = cx.entity().downgrade();
+                move |_, _, cx| {
+                    composer
+                        .update(cx, |this, cx| this.open_schedule_menu(cx))
+                        .ok();
                 }
-            }))
+            })
             .when(!can_send, |button| button.opacity(0.4))
             .when(can_send, |button| {
                 button
