@@ -790,6 +790,9 @@ impl Render for Switcher {
             .justify_center()
             .items_start()
             .pt(px(CARD_TOP))
+            // The chat behind shows through but is not under the pointer: a
+            // middle press here does not autoscroll it.
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Close)))
             .child(
                 v_flex()

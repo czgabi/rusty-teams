@@ -347,6 +347,7 @@ impl Render for CallWindowView {
                     modifier_app.update(cx, |state, cx| state.release_push_to_talk(cx));
                 }
             })
+            .child(app_ui_kit::long_press::long_press_right_click())
             .children(title_bar)
             .child(
                 h_flex()

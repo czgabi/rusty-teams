@@ -993,6 +993,8 @@ pub(crate) struct Frame {
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
+    /// Hitboxes of scroll views that can scroll, see [`Window::mark_scrollable`].
+    pub(crate) scroll_hitboxes: FxHashSet<HitboxId>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -1049,6 +1051,7 @@ impl Frame {
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
+            scroll_hitboxes: FxHashSet::default(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
@@ -1079,6 +1082,7 @@ impl Frame {
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
         self.hitboxes.clear();
+        self.scroll_hitboxes.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
@@ -3860,10 +3864,17 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
-        self.next_frame.hitboxes.extend(
-            self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
+        let reused_hitboxes =
+            &self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index];
+        self.next_frame
+            .hitboxes
+            .extend(reused_hitboxes.iter().cloned());
+        let scroll_hitboxes = &self.rendered_frame.scroll_hitboxes;
+        self.next_frame.scroll_hitboxes.extend(
+            reused_hitboxes
                 .iter()
-                .cloned(),
+                .map(|hitbox| hitbox.id)
+                .filter(|id| scroll_hitboxes.contains(id)),
         );
         self.next_frame.tooltip_requests.extend(
             self.rendered_frame.tooltip_requests
@@ -5170,6 +5181,26 @@ impl Window {
         hitbox
     }
 
+    /// Marks a hitbox inserted this frame as a scroll view whose content
+    /// overflows it, so [`Window::scrollable_at`] finds it.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub fn mark_scrollable(&mut self, hitbox: HitboxId) {
+        self.invalidator.debug_assert_prepaint();
+        self.next_frame.scroll_hitboxes.insert(hitbox);
+    }
+
+    /// Whether a scroll view that can scroll is under `position` in the last
+    /// drawn frame, not hidden behind a hitbox that blocks the mouse.
+    pub fn scrollable_at(&self, position: Point<Pixels>) -> bool {
+        let frame = &self.rendered_frame;
+        frame
+            .hit_test(position)
+            .ids
+            .iter()
+            .any(|id| frame.scroll_hitboxes.contains(id))
+    }
+
     /// Set a hitbox which will act as a control area of the platform window.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -5942,15 +5973,9 @@ impl Window {
             self.context_stack(),
             cx,
         );
+        // An interceptor that consumed the keystroke keeps it from every key
+        // listener too; the listener dispatch would still run its first one.
         if !cx.propagate_event {
-            self.finish_dispatch_key_event(
-                event,
-                Some(&keystroke),
-                input_preference,
-                dispatch_path,
-                self.context_stack(),
-                cx,
-            );
             return;
         }
 

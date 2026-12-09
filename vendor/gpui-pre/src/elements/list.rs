@@ -1573,6 +1573,9 @@ impl Element for List {
 
         state.last_layout_bounds = Some(bounds);
         state.last_padding = Some(padding);
+        if state.max_scroll_offset() > Pixels::ZERO {
+            window.mark_scrollable(hitbox.id);
+        }
         ListPrepaintState { hitbox, layout }
     }
 
