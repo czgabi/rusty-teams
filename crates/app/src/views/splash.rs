@@ -11,6 +11,9 @@ use crate::i18n::tr;
 use crate::theme;
 
 const MIN_VISIBLE: Duration = Duration::from_millis(400);
+/// A warm start shows no splash; its first content frame waits at most this long for the
+/// photos of the visible chats, so they do not pop in over initials.
+pub const WARM_REVEAL_WAIT: Duration = Duration::from_millis(100);
 const STARTING_FOR: Duration = Duration::from_millis(300);
 const HINT_AFTER: Duration = Duration::from_secs(8);
 const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
@@ -105,6 +108,21 @@ pub fn phase(facts: &StartupFacts) -> Phase {
     }
 }
 
+/// Cached chats and nothing to sign in to: the app can show at once, without the splash.
+/// An empty cache, sign-in, the managed browser and a chat still opening keep the splash.
+/// `target_cached` is false while a chat to open at start has no cached messages yet: on the
+/// first frame the conversation has not opened it, so `opening` cannot tell.
+pub fn is_warm_start(facts: &StartupFacts, target_cached: bool) -> bool {
+    facts.has_chats
+        && target_cached
+        && facts.opening.is_none()
+        && browser_phase(facts).is_none()
+        && !matches!(
+            facts.connection,
+            ConnectionState::LoginRequired | ConnectionState::UnsupportedAccount
+        )
+}
+
 fn browser_phase(facts: &StartupFacts) -> Option<Phase> {
     let late_browser_hint =
         (facts.elapsed >= HINT_AFTER).then(|| tr("auth.splash.browser_still_loading_hint"));
@@ -136,6 +154,10 @@ fn browser_phase(facts: &StartupFacts) -> Option<Phase> {
 pub struct Splash {
     started: Instant,
     hidden_at: Option<Instant>,
+    /// Decided on the first render: `Some(true)` skips the splash (see [`is_warm_start`]).
+    pub warm: Option<bool>,
+    /// Hidden without ever showing: no fade, no content rise.
+    skipped: bool,
     pub recheck_scheduled: bool,
 }
 
@@ -144,6 +166,8 @@ impl Default for Splash {
         Splash {
             started: Instant::now(),
             hidden_at: None,
+            warm: None,
+            skipped: false,
             recheck_scheduled: false,
         }
     }
@@ -162,7 +186,33 @@ impl Splash {
         self.hidden_at.get_or_insert_with(Instant::now);
     }
 
+    /// Hides a splash that never showed: the content appears in place, with no fade or rise.
+    pub fn skip(&mut self) {
+        self.skipped = true;
+        self.hide();
+    }
+
+    /// What a warm start shows while it waits for the visible photos (at most
+    /// [`WARM_REVEAL_WAIT`]): the window background, no logo, so nothing flashes.
+    pub fn cover(&self, corners: Corners<Pixels>) -> AnyElement {
+        div()
+            .id("startup-cover")
+            .occlude()
+            .absolute()
+            .top(px(TITLE_BAR_HEIGHT))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(theme::background())
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
+            .into_any_element()
+    }
+
     pub fn content_rising(&self) -> Option<Duration> {
+        if self.skipped {
+            return None;
+        }
         self.hidden_at
             .map(|hidden_at| hidden_at.elapsed())
             .filter(|since| *since < CONTENT_RISE)
@@ -176,7 +226,7 @@ impl Splash {
         cx: &App,
     ) -> Option<AnyElement> {
         let fading = self.hidden_at.map(|hidden_at| hidden_at.elapsed());
-        if fading.is_some_and(|since| since >= FADE_OUT) {
+        if self.skipped || fading.is_some_and(|since| since >= FADE_OUT) {
             return None;
         }
         let still = cx.reduce_motion();
@@ -318,7 +368,7 @@ fn status_line(status: String, still: bool) -> AnyElement {
 mod tests {
     use std::time::Duration;
 
-    use super::{ConnectionState, Phase, StartupFacts, phase};
+    use super::{ConnectionState, Phase, StartupFacts, is_warm_start, phase};
     use crate::browser_sign_in::BrowserSignInState;
 
     fn facts(elapsed_ms: u64, connection: &ConnectionState) -> StartupFacts<'_> {
@@ -361,6 +411,42 @@ mod tests {
             ..facts(450, &online)
         };
         assert_eq!(phase(&warm), Phase::Ready);
+    }
+
+    #[test]
+    fn only_cached_chats_without_sign_in_skip_the_splash() {
+        let connecting = ConnectionState::Connecting;
+        let warm = StartupFacts {
+            has_chats: true,
+            ..facts(0, &connecting)
+        };
+        assert!(is_warm_start(&warm, true));
+        assert!(!is_warm_start(&warm, false));
+        assert!(!is_warm_start(&facts(0, &connecting), true));
+        let login = ConnectionState::LoginRequired;
+        assert!(!is_warm_start(
+            &StartupFacts {
+                has_chats: true,
+                ..facts(0, &login)
+            },
+            true
+        ));
+        let awaiting = BrowserSignInState::AwaitingSignIn;
+        assert!(!is_warm_start(
+            &StartupFacts {
+                has_chats: true,
+                ..facts_with(0, &connecting, &awaiting)
+            },
+            true
+        ));
+        assert!(!is_warm_start(
+            &StartupFacts {
+                has_chats: true,
+                opening: Some("Release planning".to_owned()),
+                ..facts(0, &connecting)
+            },
+            true
+        ));
     }
 
     #[test]

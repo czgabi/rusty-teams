@@ -50,6 +50,21 @@ impl AvatarPhoto {
         })
     }
 
+    /// Whether a texture of some size was decoded, or decoding failed: nothing left to wait for.
+    pub fn is_decoded(&self) -> bool {
+        let has_texture = self
+            .textures
+            .lock()
+            .ok()
+            .is_some_and(|textures| !textures.is_empty());
+        has_texture
+            || self
+                .failed
+                .lock()
+                .ok()
+                .is_some_and(|failed| !failed.is_empty())
+    }
+
     pub fn cached_texture(&self, side: u32) -> Option<Texture> {
         let mut textures = self.textures.lock().ok()?;
         let position = textures.iter().position(|(cached, _)| *cached == side)?;
