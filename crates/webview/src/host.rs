@@ -550,7 +550,10 @@ fn load_full_app(shared: &Shared, app: App) {
     shared.sleep.borrow_mut().starting(app);
     set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     unsafe {
-        let _ = webview.Navigate(&HSTRING::from(app.start_url(false)));
+        // The parked tab's origin says whether the tenant reaches Teams through MCAS.
+        let _ = webview.Navigate(&HSTRING::from(
+            app.start_url_like(&current_url(shared, app)),
+        ));
     }
 }
 
