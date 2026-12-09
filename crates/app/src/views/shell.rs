@@ -1459,6 +1459,8 @@ impl Render for AppShell {
                 }
             }),
         );
+        let (autoscroll, autoscroll_mark) =
+            app_ui_kit::middle_autoscroll::middle_click_autoscroll(window, cx);
         let shell = div()
             .id("app-shell")
             .key_context("AppShell")
@@ -1669,6 +1671,7 @@ impl Render for AppShell {
             .child(crate::frame_log::probe("first"))
             .child(user_activity::input_probe(self.user_input.clone()))
             .child(app_ui_kit::long_press::long_press_right_click())
+            .child(autoscroll)
             .child(
                 v_flex()
                     .debug_selector(|| "shell".into())
@@ -1701,6 +1704,7 @@ impl Render for AppShell {
             .children(self.agent_dialog.clone())
             .children(self.settings_dialog.clone())
             .children(self.profile_card.clone())
+            .child(autoscroll_mark)
             .child(crate::frame_log::probe("last"))
     }
 }
