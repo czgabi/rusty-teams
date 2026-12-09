@@ -30,18 +30,19 @@ impl Store {
                         WHERE conversation_id = excluded.id
                           AND (call_event_json IS NULL OR NOT json_valid(call_event_json)
                                OR COALESCE(json_extract(call_event_json, '$.roster.change'), 'Added') = 'Added')
-                    ), excluded.last_message_at) ELSE excluded.last_message_at END,
+                    ), excluded.last_message_at)
+                        ELSE COALESCE(MAX(chats.last_message_at, excluded.last_message_at), chats.last_message_at, excluded.last_message_at) END,
                     last_read_at = COALESCE(MAX(chats.last_read_at, excluded.last_read_at), chats.last_read_at, excluded.last_read_at),
                     unread = CASE WHEN ?12 THEN chats.unread ELSE excluded.unread AND (
                         excluded.last_message_at IS NULL
                         OR COALESCE(MAX(chats.last_read_at, excluded.last_read_at), chats.last_read_at, excluded.last_read_at) IS NULL
                         OR excluded.last_message_at > COALESCE(MAX(chats.last_read_at, excluded.last_read_at), chats.last_read_at, excluded.last_read_at)
                     ) END,
-                    last_message_preview = CASE WHEN ?13 THEN chats.last_message_preview ELSE excluded.last_message_preview END,
-                    last_message_sender_id = CASE WHEN ?13 THEN chats.last_message_sender_id ELSE excluded.last_message_sender_id END,
-                    last_message_sender_name = CASE WHEN ?13 THEN chats.last_message_sender_name ELSE excluded.last_message_sender_name END,
-                    last_message_deleted = CASE WHEN ?13 THEN chats.last_message_deleted ELSE excluded.last_message_deleted END,
-                    preview_at = CASE WHEN ?13 THEN chats.preview_at ELSE excluded.preview_at END,
+                    last_message_preview = CASE WHEN ?13 OR excluded.preview_at < chats.preview_at THEN chats.last_message_preview ELSE excluded.last_message_preview END,
+                    last_message_sender_id = CASE WHEN ?13 OR excluded.preview_at < chats.preview_at THEN chats.last_message_sender_id ELSE excluded.last_message_sender_id END,
+                    last_message_sender_name = CASE WHEN ?13 OR excluded.preview_at < chats.preview_at THEN chats.last_message_sender_name ELSE excluded.last_message_sender_name END,
+                    last_message_deleted = CASE WHEN ?13 OR excluded.preview_at < chats.preview_at THEN chats.last_message_deleted ELSE excluded.last_message_deleted END,
+                    preview_at = CASE WHEN ?13 OR excluded.preview_at < chats.preview_at THEN chats.preview_at ELSE excluded.preview_at END,
                     picture_url = CASE WHEN ?17 THEN excluded.picture_url ELSE chats.picture_url END",
             )?;
             let mut clear_members =
@@ -161,9 +162,10 @@ impl Store {
         Ok(())
     }
 
-    /// Applies the preview only when the message is at least as new as the cached last message and differs. Returns whether the row changed.
-    /// Behind a newer call or departure (which keep the line, not the time) the line still follows a
-    /// message at least as new as the line, or fills a line that was never known; the chat time stays.
+    /// Applies the preview when the message is at least as new as the chat's last message or its line
+    /// (a newer call keeps the line), or fills a line that was never known (no line, no line time, not
+    /// deleted); a line known to be empty is not replaced by an older one. Moves the chat time only
+    /// forward. Returns whether the row changed.
     pub fn update_chat_preview(
         &self,
         chat_id: &str,
@@ -176,7 +178,7 @@ impl Store {
                 last_message_sender_id = ?4, last_message_sender_name = ?5, last_message_deleted = ?6
              WHERE id = ?1
                AND (last_message_at IS NULL OR last_message_at <= ?2 OR preview_at <= ?2
-                    OR (last_message_preview IS NULL AND NOT last_message_deleted))
+                    OR (preview_at IS NULL AND last_message_preview IS NULL AND NOT last_message_deleted))
                AND (last_message_at IS NULL OR last_message_at < ?2 OR preview_at IS NOT ?2 OR last_message_preview IS NOT ?3
                     OR last_message_sender_id IS NOT ?4 OR last_message_sender_name IS NOT ?5 OR last_message_deleted IS NOT ?6)",
             params![

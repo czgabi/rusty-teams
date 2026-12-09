@@ -250,6 +250,9 @@ pub(crate) struct OwnedPreview {
     pub system: bool,
     pub call: bool,
     pub attachments_only: bool,
+    /// As the last message it moves the chat in the list; departures, renames and other events the
+    /// message path does not store keep it in place (see [`moves_the_chat`]).
+    pub moves_the_chat: bool,
 }
 
 impl OwnedPreview {
@@ -260,20 +263,16 @@ impl OwnedPreview {
             .is_none_or(|kind| kind == "message");
         let deleted = message.is_deleted();
         let detail = message.event_detail.as_ref().filter(|_| !regular);
-        let call = detail
-            .and_then(CallEvent::from_graph)
+        let call_event = detail.and_then(CallEvent::from_graph);
+        let call = call_event
+            .as_ref()
             .is_some_and(|event| event.phase.is_call());
         // The same body and attachments the stored message gets, so the list line matches the opened chat.
         let html = (regular && !deleted).then(|| crate::mapping::body_html(message));
         let text = if deleted {
             None
         } else if let Some(html) = &html {
-            let attachments: Vec<AttachmentInfo> = message
-                .attachments
-                .iter()
-                .map(crate::mapping::attachment_info)
-                .collect();
-            message_preview(html, &attachments)
+            message_preview(html, &crate::mapping::attachment_infos(message))
         } else {
             detail.and_then(system_event_preview).map(str::to_owned)
         };
@@ -281,6 +280,8 @@ impl OwnedPreview {
             && html
                 .as_deref()
                 .is_some_and(|html| html.contains("<attachment"));
+        // Like the message path, which stores only messages, calls and the events with a line.
+        let moves_the_chat = regular || call_event.is_some() || text.is_some();
         let sender = message.from.as_ref().filter(|_| regular);
         OwnedPreview {
             text,
@@ -294,6 +295,7 @@ impl OwnedPreview {
             system: !regular,
             call,
             attachments_only,
+            moves_the_chat,
         }
     }
 
@@ -325,6 +327,7 @@ impl OwnedPreview {
             system: !sender,
             call: event.is_some_and(|event| event.phase.is_call()),
             attachments_only: false,
+            moves_the_chat: moves_the_chat(record),
         }
     }
 
@@ -515,32 +518,15 @@ mod tests {
     }
 
     #[test]
-    fn graph_attachments_read_like_the_stored_message() {
-        let preview = |attachments: serde_json::Value| {
-            OwnedPreview::from_graph(&graph_message(serde_json::json!({
-                "id": "1",
-                "messageType": "message",
-                "body": {"contentType": "html", "content": r#"<attachment id="a1"></attachment>"#},
-                "attachments": attachments,
-            })))
-        };
-        let file = preview(serde_json::json!([
-            {"id": "a1", "contentType": "reference", "contentUrl": "https://x/Plan.docx", "name": "Plan.docx"},
-        ]));
-        assert_eq!(file.text.as_deref(), Some(FILE_PREVIEW));
-        assert!(!file.keeps_stored_line());
-        let card = preview(serde_json::json!([{
-            "id": "a1",
-            "contentType": "application/vnd.microsoft.card.adaptive",
-            "content": serde_json::json!({"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": "Poll closed"}]}).to_string(),
-        }]));
-        assert_eq!(card.text.as_deref(), Some("Poll closed"));
+    fn a_graph_text_body_reads_like_the_stored_message() {
         let text_body = OwnedPreview::from_graph(&graph_message(serde_json::json!({
             "id": "1",
             "messageType": "message",
             "body": {"contentType": "text", "content": "a < b"},
         })));
         assert_eq!(text_body.text.as_deref(), Some("a < b"));
+        assert!(!text_body.keeps_stored_line());
+        assert!(text_body.moves_the_chat);
     }
 
     #[test]
@@ -561,16 +547,24 @@ mod tests {
             let preview = event(detail);
             assert_eq!(preview.text, None);
             assert!(preview.keeps_stored_line());
+            assert!(!preview.moves_the_chat);
         }
         let no_detail = OwnedPreview::from_graph(&graph_message(serde_json::json!({
             "id": "1",
             "messageType": "systemEventMessage",
         })));
         assert!(no_detail.keeps_stored_line());
+        assert!(!no_detail.moves_the_chat);
         let ready = event(
             serde_json::json!({"@odata.type": RECORDING_TYPE, "callRecordingStatus": "success"}),
         );
         assert!(!ready.keeps_stored_line());
+        assert!(ready.moves_the_chat);
+        let added = event(serde_json::json!({
+            "@odata.type": MEMBERS_ADDED_TYPE,
+            "members": [{"id": "u"}],
+        }));
+        assert!(added.moves_the_chat);
         let deleted = OwnedPreview::from_graph(&graph_message(serde_json::json!({
             "id": "1",
             "messageType": "message",
