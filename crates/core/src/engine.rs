@@ -497,7 +497,7 @@ impl<R: Remote> SyncEngine<R> {
             .await;
         let covered_from = oldest_fetched.filter(|_| has_next);
         collected.extend(self.meeting_activities(conversation_id, covered_from).await);
-        let delta = self.ingest(conversation_id, collected)?;
+        let delta = self.ingest_with(conversation_id, collected, true)?;
         self.store.set_sync_state(conversation_id, &state)?;
         Ok(delta)
     }
@@ -585,6 +585,17 @@ impl<R: Remote> SyncEngine<R> {
         conversation_id: &str,
         records: Vec<MessageRecord>,
     ) -> Result<Delta> {
+        self.ingest_with(conversation_id, records, false)
+    }
+
+    /// `fill_unknown`: the records are the chat's newest, so they may fill a line never known (see
+    /// [`store::Store::update_chat_preview`]); an older page or a window around a message must not.
+    fn ingest_with(
+        &self,
+        conversation_id: &str,
+        records: Vec<MessageRecord>,
+        fill_unknown: bool,
+    ) -> Result<Delta> {
         debug_assert!(
             records
                 .iter()
@@ -593,7 +604,7 @@ impl<R: Remote> SyncEngine<R> {
         let started = std::time::Instant::now();
         let upserted = self.store.upsert_changed_messages(&records)?;
         let upsert = started.elapsed();
-        self.update_chat_preview(&records)?;
+        self.update_chat_preview(&records, fill_unknown)?;
         let delta = Delta {
             added: sorted(upserted.added),
             updated: sorted(upserted.updated),
@@ -613,7 +624,11 @@ impl<R: Remote> SyncEngine<R> {
     }
 
     /// A call keeps the older line but moves the chat time to the call, like Teams.
-    pub(crate) fn update_chat_preview(&self, records: &[MessageRecord]) -> Result<()> {
+    pub(crate) fn update_chat_preview(
+        &self,
+        records: &[MessageRecord],
+        fill_unknown: bool,
+    ) -> Result<()> {
         let (calls, lines): (Vec<&MessageRecord>, Vec<&MessageRecord>) = records
             .iter()
             .filter(|record| crate::preview::moves_the_chat(record))
@@ -625,6 +640,7 @@ impl<R: Remote> SyncEngine<R> {
                 &newest.conversation_id,
                 newest.created_at,
                 &preview.as_store(),
+                fill_unknown,
             )?;
         }
         if let Some(call) = calls.into_iter().max_by_key(|record| record.created_at) {

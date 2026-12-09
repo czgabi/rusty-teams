@@ -819,12 +819,12 @@ fn preview_updates_only_for_newer_messages() {
     };
     assert!(
         !store
-            .update_chat_preview("a", at(4), &preview("older"))
+            .update_chat_preview("a", at(4), &preview("older"), false)
             .unwrap()
     );
     assert!(
         store
-            .update_chat_preview("a", at(6), &preview("newer"))
+            .update_chat_preview("a", at(6), &preview("newer"), false)
             .unwrap()
     );
     let record = store.chat("a").unwrap().unwrap();
@@ -852,7 +852,7 @@ fn a_line_never_known_behind_a_call_is_filled_from_an_older_message() {
     };
     assert!(
         store
-            .update_chat_preview("a", at(5), &preview("See you there"))
+            .update_chat_preview("a", at(5), &preview("See you there"), true)
             .unwrap()
     );
     let record = store.chat("a").unwrap().unwrap();
@@ -864,17 +864,17 @@ fn a_line_never_known_behind_a_call_is_filled_from_an_older_message() {
     assert_eq!(record.last_message_at, Some(at(9)));
     assert!(
         !store
-            .update_chat_preview("a", at(5), &preview("See you there"))
+            .update_chat_preview("a", at(5), &preview("See you there"), true)
             .unwrap()
     );
     assert!(
         !store
-            .update_chat_preview("a", at(3), &preview("older"))
+            .update_chat_preview("a", at(3), &preview("older"), true)
             .unwrap()
     );
     assert!(
         store
-            .update_chat_preview("a", at(7), &preview("between"))
+            .update_chat_preview("a", at(7), &preview("between"), true)
             .unwrap()
     );
     let record = store.chat("a").unwrap().unwrap();
@@ -896,7 +896,7 @@ fn a_line_known_to_be_empty_is_not_replaced_by_an_older_message() {
     };
     assert!(
         !store
-            .update_chat_preview("a", at(5), &preview("older"))
+            .update_chat_preview("a", at(5), &preview("older"), true)
             .unwrap()
     );
     let record = store.chat("a").unwrap().unwrap();
@@ -904,7 +904,7 @@ fn a_line_known_to_be_empty_is_not_replaced_by_an_older_message() {
     assert_eq!(record.preview_at, Some(at(9)));
     assert!(
         store
-            .update_chat_preview("a", at(10), &preview("newer"))
+            .update_chat_preview("a", at(10), &preview("newer"), true)
             .unwrap()
     );
     let record = store.chat("a").unwrap().unwrap();
@@ -956,7 +956,7 @@ fn a_deleted_last_message_is_not_replaced_by_an_older_line() {
         sender_name: None,
         deleted: false,
     };
-    assert!(!store.update_chat_preview("a", at(5), &older).unwrap());
+    assert!(!store.update_chat_preview("a", at(5), &older, true).unwrap());
     assert!(store.chat("a").unwrap().unwrap().last_message_deleted);
 }
 
@@ -2218,9 +2218,27 @@ fn migration_to_v37_forgets_the_time_of_lines_older_code_could_not_read() {
         sender_name: None,
         deleted: false,
     };
-    assert!(store.update_chat_preview("empty", at(5), &older).unwrap());
-    assert!(!store.update_chat_preview("deleted", at(5), &older).unwrap());
-    assert!(!store.update_chat_preview("line", at(5), &older).unwrap());
+    // An older page never fills it; the newest messages of the chat do.
+    assert!(
+        !store
+            .update_chat_preview("empty", at(5), &older, false)
+            .unwrap()
+    );
+    assert!(
+        store
+            .update_chat_preview("empty", at(5), &older, true)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .update_chat_preview("deleted", at(5), &older, true)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .update_chat_preview("line", at(5), &older, true)
+            .unwrap()
+    );
     let filled = store.chat("empty").unwrap().unwrap();
     assert_eq!(
         filled.last_message_preview.as_deref(),

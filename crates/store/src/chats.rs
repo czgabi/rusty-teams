@@ -164,13 +164,15 @@ impl Store {
 
     /// Applies the preview when the message is at least as new as the chat's last message or its line
     /// (a newer call keeps the line), or fills a line that was never known (no line, no line time, not
-    /// deleted); a line known to be empty is not replaced by an older one. Moves the chat time only
+    /// deleted) when `fill_unknown` (only paths that read the newest messages pass it, so an older
+    /// page never sets an old line); a line known to be empty is not replaced by an older one. Moves the chat time only
     /// forward. Returns whether the row changed.
     pub fn update_chat_preview(
         &self,
         chat_id: &str,
         message_at: DateTime<Utc>,
         preview: &ChatPreview<'_>,
+        fill_unknown: bool,
     ) -> Result<bool> {
         let connection = self.lock()?;
         let changed = connection.execute(
@@ -178,7 +180,7 @@ impl Store {
                 last_message_sender_id = ?4, last_message_sender_name = ?5, last_message_deleted = ?6
              WHERE id = ?1
                AND (last_message_at IS NULL OR last_message_at <= ?2 OR preview_at <= ?2
-                    OR (preview_at IS NULL AND last_message_preview IS NULL AND NOT last_message_deleted))
+                    OR (?7 AND preview_at IS NULL AND last_message_preview IS NULL AND NOT last_message_deleted))
                AND (last_message_at IS NULL OR last_message_at < ?2 OR preview_at IS NOT ?2 OR last_message_preview IS NOT ?3
                     OR last_message_sender_id IS NOT ?4 OR last_message_sender_name IS NOT ?5 OR last_message_deleted IS NOT ?6)",
             params![
@@ -187,7 +189,8 @@ impl Store {
                 preview.text,
                 preview.sender_id,
                 preview.sender_name,
-                preview.deleted
+                preview.deleted,
+                fill_unknown
             ],
         )?;
         Ok(changed > 0)

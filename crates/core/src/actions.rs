@@ -1016,7 +1016,7 @@ impl<R: Remote> SyncEngine<R> {
             .ok_or(Error::Unsupported("a send answer without a creation time"))?;
         let _ = self.seed_sent_images(&record, html, extras);
         self.store.upsert_messages(std::slice::from_ref(&record))?;
-        self.update_chat_preview(std::slice::from_ref(&record))?;
+        self.update_chat_preview(std::slice::from_ref(&record), false)?;
         let mut state = self.store.sync_state(conversation_id)?.unwrap_or_default();
         if state
             .newest_seen
