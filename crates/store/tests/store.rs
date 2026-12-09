@@ -2183,6 +2183,53 @@ fn migration_to_v29_names_departed_people_from_their_messages() {
 }
 
 #[test]
+fn migration_to_v37_forgets_the_time_of_lines_older_code_could_not_read() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("old.sqlite3");
+    {
+        let store = Store::open(&path).unwrap();
+        let mut empty = chat("empty", "A", Some(at(9)));
+        empty.preview_at = Some(at(9));
+        let mut deleted = chat("deleted", "B", Some(at(9)));
+        deleted.preview_at = Some(at(9));
+        deleted.last_message_deleted = true;
+        let mut line = chat("line", "C", Some(at(9)));
+        line.preview_at = Some(at(9));
+        line.last_message_preview = Some("See you there".to_owned());
+        store.upsert_chats(&[empty, deleted, line]).unwrap();
+        drop(store);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 36")
+            .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.chat("empty").unwrap().unwrap().preview_at, None);
+    let deleted = store.chat("deleted").unwrap().unwrap();
+    assert!(deleted.last_message_deleted);
+    assert_eq!(deleted.preview_at, Some(at(9)));
+    let line = store.chat("line").unwrap().unwrap();
+    assert_eq!(line.preview_at, Some(at(9)));
+    assert_eq!(line.last_message_preview.as_deref(), Some("See you there"));
+
+    let older = ChatPreview {
+        text: Some("before the departure"),
+        sender_id: None,
+        sender_name: None,
+        deleted: false,
+    };
+    assert!(store.update_chat_preview("empty", at(5), &older).unwrap());
+    assert!(!store.update_chat_preview("deleted", at(5), &older).unwrap());
+    assert!(!store.update_chat_preview("line", at(5), &older).unwrap());
+    let filled = store.chat("empty").unwrap().unwrap();
+    assert_eq!(
+        filled.last_message_preview.as_deref(),
+        Some("before the departure")
+    );
+    assert_eq!(filled.last_message_at, Some(at(9)));
+}
+
+#[test]
 fn a_chat_without_a_last_message_keeps_the_time_of_its_last_real_activity() {
     let store = Store::open_in_memory().unwrap();
     store
