@@ -658,7 +658,9 @@ auth:
     starting: Démarrage de Rusty Teams
     signing_in: Connexion
     opening_browser: Ouverture du navigateur pour la connexion…
+    opening_window: Ouverture de la fenêtre de connexion…
     awaiting_browser: "Connectez-vous à Teams dans la fenêtre de navigateur qui s'est ouverte"
+    awaiting_window: "Connectez-vous à Teams dans la fenêtre de connexion qui s'est ouverte"
     finishing: Fin de la connexion…
     browser_failed: "Impossible d'ouvrir un navigateur pour la connexion (Chrome, Edge, Brave, Helium, Firefox, Zen)"
     browser_still_loading_hint: Le logo Teams dans le navigateur signifie que la page de connexion charge encore
@@ -673,6 +675,7 @@ auth:
     reconnecting: Reconnexion...
     offline: Un problème est survenu lors de la connexion à Teams. Reconnectez-vous pour poursuivre la conversation.
     sign_in: "Connexion requise. Connectez-vous à Teams dans la fenêtre de navigateur qui s'est ouverte."
+    sign_in_window: "Connexion requise. Connectez-vous à Teams dans la fenêtre de connexion qui s'est ouverte."
     back_to_org: "Retour à %{name}"
     personal_account_unsupported: "Les comptes Microsoft personnels ne sont pas encore pris en charge. Connectez-vous avec un compte professionnel ou scolaire. L'application vérifie à nouveau une fois par minute."
     live_unavailable: Mises à jour en direct indisponibles

@@ -81,8 +81,11 @@ pub enum BackendEvent {
     Synced(DateTime<Utc>),
     LiveRetry(Arc<Notify>),
     Orgs(Vec<app_base::orgs::Org>),
-    /// Microsoft refused the open guest org's tokens while the home org still signs in.
-    GuestOrgRefused(String),
+    /// Microsoft refused the open guest org's tokens for `scope` while the home org still signs in.
+    GuestOrgRefused {
+        tenant_id: String,
+        scope: String,
+    },
     OrgMessage(crate::org_watch::OrgMessage),
     /// Work path refused a personal MSA; the UI should relaunch into the personal profile.
     SwitchToPersonal,
@@ -122,7 +125,7 @@ impl BackendEvent {
             BackendEvent::Synced(_) => "Synced",
             BackendEvent::LiveRetry(_) => "LiveRetry",
             BackendEvent::Orgs(_) => "Orgs",
-            BackendEvent::GuestOrgRefused(_) => "GuestOrgRefused",
+            BackendEvent::GuestOrgRefused { .. } => "GuestOrgRefused",
             BackendEvent::OrgMessage(_) => "OrgMessage",
             BackendEvent::SwitchToPersonal => "SwitchToPersonal",
             BackendEvent::PersonalSession(_) => "PersonalSession",
@@ -169,8 +172,14 @@ fn retry_after(state: &ConnectionState) -> Duration {
     }
 }
 
-fn refresh_refused(error: &teams_core::Error) -> bool {
-    matches!(error, teams_core::Error::Graph(graph::Error::Session(inner)) if inner.refresh_refused())
+/// The scope whose refresh token Microsoft refused, e.g. for a tenant that wants MFA.
+fn refused_scope(error: &teams_core::Error) -> Option<String> {
+    match error {
+        teams_core::Error::Graph(graph::Error::Session(inner)) => {
+            inner.refused_scope().map(str::to_owned)
+        }
+        _ => None,
+    }
 }
 
 fn image_directory() -> Option<std::path::PathBuf> {
@@ -471,11 +480,14 @@ async fn refresh_loop(
             Err(error) => {
                 // The plain sign-in window shows the home org's Teams and closes again, so the guest org needs its own.
                 if let Some((tenant, home)) = &open_guest
-                    && refresh_refused(&error)
+                    && let Some(scope) = refused_scope(&error)
                     && chatsvc::list_tenants(home).await.is_ok()
                 {
                     crate::diagnostics::record(format!("orgs: guest org refused: {error}"));
-                    let _ = events.send(BackendEvent::GuestOrgRefused(tenant.clone()));
+                    let _ = events.send(BackendEvent::GuestOrgRefused {
+                        tenant_id: tenant.clone(),
+                        scope,
+                    });
                     tokio::time::sleep(CONNECT_RETRY).await;
                     continue;
                 }

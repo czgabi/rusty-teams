@@ -1429,6 +1429,10 @@ impl Render for AppShell {
                                     return;
                                 }
                             }
+                            #[cfg(windows)]
+                            if crate::windows_guest_sign_in::raise() {
+                                return;
+                            }
                             state.retry_live();
                         })
                     }),

@@ -812,7 +812,9 @@ auth:
     starting: Starting Rusty Teams
     signing_in: Signing in
     opening_browser: Opening the browser for sign-in…
+    opening_window: Opening the sign-in window…
     awaiting_browser: Sign in to Teams in the browser window that opened
+    awaiting_window: Sign in to Teams in the sign-in window that opened
     finishing: Finishing sign-in…
     browser_failed: "Could not open a browser for sign-in (Chrome, Edge, Brave, Helium, Firefox, Zen)"
     browser_still_loading_hint: The Teams logo in the browser means the login page is still loading
@@ -827,6 +829,7 @@ auth:
     reconnecting: Reconnecting...
     offline: Something went wrong while connecting to Teams. Reconnect to keep the conversation going.
     sign_in: Sign-in required. Sign in to Teams in the browser window that opened.
+    sign_in_window: Sign-in required. Sign in to Teams in the sign-in window that opened.
     back_to_org: "Back to %{name}"
     personal_account_unsupported: Personal Microsoft accounts are not supported yet. Sign in with a work or school account. The app checks again once a minute.
     live_unavailable: Live updates unavailable

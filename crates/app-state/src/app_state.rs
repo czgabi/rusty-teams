@@ -1862,7 +1862,7 @@ impl AppState {
                 self.apply_recording_rights();
                 cx.emit(AppEvent::Status);
             }
-            BackendEvent::GuestOrgRefused(tenant_id) => {
+            BackendEvent::GuestOrgRefused { tenant_id, .. } => {
                 self.leave_refused_guest_org(&tenant_id, cx)
             }
             BackendEvent::OrgMessage(message) => {

@@ -616,18 +616,18 @@ fn main() {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         linux_browser::note_backend_event(&event);
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        if let backend::BackendEvent::GuestOrgRefused(tenant_id) = &event
+                        if let backend::BackendEvent::GuestOrgRefused { tenant_id, scope } = &event
                             && !state.read_with(cx, |state, _| state.in_call())
-                            && linux_browser::request_guest_sign_in(tenant_id)
+                            && linux_browser::request_guest_sign_in(tenant_id, scope)
                         {
                             continue;
                         }
                         #[cfg(windows)]
                         windows_guest_sign_in::note_backend_event(&event);
                         #[cfg(windows)]
-                        if let backend::BackendEvent::GuestOrgRefused(tenant_id) = &event
+                        if let backend::BackendEvent::GuestOrgRefused { tenant_id, scope } = &event
                             && !state.read_with(cx, |state, _| state.in_call())
-                            && windows_guest_sign_in::request_guest_sign_in(tenant_id)
+                            && windows_guest_sign_in::request_guest_sign_in(tenant_id, scope)
                         {
                             continue;
                         }

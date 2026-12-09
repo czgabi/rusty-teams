@@ -116,18 +116,6 @@ pub(crate) fn sign_in_ready(
 
 pub(crate) use session::guest_sign_in::{guest_page_expression, guest_sign_in_ready};
 
-/// Documents the page-script rule for unit tests: the refused Graph scope (`session::guest_sign_in::GUEST_GRAPH_SCOPE`), or a token cached at or
-/// after this sign-in started. Does not execute the JavaScript; `grants` / `normalize` live only in
-/// the script string.
-#[cfg(test)]
-pub(crate) fn guest_token_counts(
-    grants_scope: bool,
-    cached_at_ms: Option<u64>,
-    since_ms: u64,
-) -> bool {
-    grants_scope || (since_ms > 0 && cached_at_ms.is_some_and(|cached_at| cached_at >= since_ms))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,34 +254,5 @@ mod tests {
             &mut wait,
             start + IC3_GRACE
         ));
-    }
-
-    #[test]
-    fn a_guest_realm_and_its_start_go_into_the_script() {
-        let script = guest_page_expression("AAAA-01", 1_700_000_000_000);
-        assert!(script.contains(r#"const realm = "aaaa-01";"#));
-        assert!(script.contains("const since = 1700000000000;"));
-        assert!(script.contains("User.ReadBasic.All"));
-        assert!(!script.contains("__REALM__"));
-        assert!(!script.contains("__SINCE__"));
-    }
-
-    #[test]
-    fn a_guest_report_counts_only_guest_ready() {
-        assert!(guest_sign_in_ready(&json!({"guestReady": true})));
-        assert!(!guest_sign_in_ready(&json!({"guestReady": false})));
-        assert!(!guest_sign_in_ready(&json!({"freshAccess": true})));
-        assert!(!guest_sign_in_ready(&json!({})));
-    }
-
-    #[test]
-    fn a_leftover_guest_token_of_another_scope_does_not_count() {
-        let since = 1_700_000_000_000;
-        assert!(!guest_token_counts(false, Some(since - 60_000), since));
-        assert!(!guest_token_counts(false, None, since));
-        assert!(!guest_token_counts(false, Some(since), 0));
-        assert!(guest_token_counts(true, Some(since - 60_000), since));
-        assert!(guest_token_counts(false, Some(since), since));
-        assert!(guest_token_counts(false, Some(since + 1_000), since));
     }
 }

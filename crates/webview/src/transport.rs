@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use session::guest_sign_in::GuestCheck;
 use session::{
     App, BoxFuture, Diagnosis, Error, OpenedTab, Result, TabChannel, TabCommand, TabEvent,
     Transport, is_login_url,
@@ -34,10 +35,15 @@ pub(crate) enum UiRequest {
         held: bool,
     },
     Retry,
-    /// Shows the Teams view on `url` until the page holds a fresh token of `realm`.
+    /// Shows the Teams view on `url` until the page holds what finishes `check`.
     GuestSignIn {
+        id: u64,
         url: String,
-        realm: String,
+        check: GuestCheck,
+    },
+    /// Brings `app`'s window to the front, e.g. a guest sign-in the user lost behind others.
+    Show {
+        app: App,
     },
     OpenDialog {
         id: u64,
@@ -56,6 +62,8 @@ pub struct HostState {
     pub failure: Option<String>,
     pub urls: HashMap<App, String>,
     pub guest_sign_in: GuestSignIn,
+    /// The guest sign-in `guest_sign_in` belongs to, as `sign_in_to_tenant` returned it.
+    pub guest_sign_in_id: u64,
 }
 
 /// The sign-in window of a guest org (ADR 0017).
@@ -67,7 +75,7 @@ pub enum GuestSignIn {
     Shown,
     /// The page holds a token of that tenant; the window is hidden again.
     Finished,
-    /// The window was closed, or could not be shown.
+    /// The window was closed, timed out, or could not be shown.
     Abandoned,
 }
 
@@ -77,6 +85,7 @@ pub struct WebViewTransport {
     state: watch::Receiver<HostState>,
     ready_wait: Duration,
     next_dialog: AtomicU64,
+    next_guest_sign_in: AtomicU64,
 }
 
 impl WebViewTransport {
@@ -91,6 +100,7 @@ impl WebViewTransport {
             state,
             ready_wait: READY_WAIT,
             next_dialog: AtomicU64::new(1),
+            next_guest_sign_in: AtomicU64::new(1),
         }
     }
 
@@ -107,13 +117,18 @@ impl WebViewTransport {
     }
 
     /// Opens the sign-in window on `url`, a guest tenant's Teams, and keeps it up until the page
-    /// holds a fresh token of `realm`. Progress shows in [`HostState::guest_sign_in`].
-    pub fn sign_in_to_tenant(&self, realm: &str, url: String) -> bool {
-        self.send(UiRequest::GuestSignIn {
-            url,
-            realm: realm.to_owned(),
-        })
-        .is_ok()
+    /// holds what finishes `check` (its `since_ms` is set when the window opens). Progress shows
+    /// in [`HostState::guest_sign_in`] under the returned id; `None` when the host is gone.
+    pub fn sign_in_to_tenant(&self, check: GuestCheck, url: String) -> Option<u64> {
+        let id = self.next_guest_sign_in.fetch_add(1, Ordering::Relaxed);
+        self.send(UiRequest::GuestSignIn { id, url, check })
+            .ok()
+            .map(|()| id)
+    }
+
+    /// Brings the Teams window to the front.
+    pub fn show_teams(&self) {
+        let _ = self.send(UiRequest::Show { app: App::Teams });
     }
 
     pub fn host_state(&self) -> watch::Receiver<HostState> {
@@ -230,6 +245,7 @@ mod tests {
                 .map(|&(app, url)| (app, url.to_owned()))
                 .collect(),
             guest_sign_in: GuestSignIn::Idle,
+            guest_sign_in_id: 0,
         }
     }
 

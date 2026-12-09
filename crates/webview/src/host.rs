@@ -7,6 +7,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use session::guest_sign_in::GuestCheck;
 use session::{App, Error, TabCommand, TabEvent, is_login_url};
 use tokio::sync::watch;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -45,6 +46,8 @@ const GUEST_CHECK_MS: u32 = 500;
 /// Checks in a row that see the guest token before the window hides, as on Linux.
 const GUEST_READY_CHECKS: u32 = 4;
 const GUEST_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A guest sign-in window left this long counts as given up, so it no longer keeps the tab up.
+const GUEST_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const FULL_APP_TIMER: usize = 5;
 /// The full Teams app loads this long after a parked start, once the first sync had the CPU.
 const FULL_APP_DELAY_MS: u32 = 10_000;
@@ -69,11 +72,13 @@ struct View {
     webview: ICoreWebView2,
 }
 
-/// A guest org's sign-in in the Teams window: it hides once the page holds a token of `realm`.
+/// A guest org's sign-in in the Teams window: it hides once the page holds what finishes `check`.
 struct GuestWait {
-    realm: String,
-    /// Unix millis when the window opened. Tokens cached earlier do not finish it.
-    since_ms: u64,
+    id: u64,
+    check: GuestCheck,
+    opened: Instant,
+    /// The tenant's Teams, until the page told which account is active before it navigates.
+    pending_url: Option<String>,
     ready_checks: u32,
     probing: Option<Instant>,
 }
@@ -550,35 +555,83 @@ fn load_full_app(shared: &Shared, app: App) {
 }
 
 /// Shows the Teams window on a guest tenant's Teams (`url`), where that tenant asks for its
-/// sign-in. It stays up on the app until the page holds a fresh token of `realm` (ADR 0017).
-fn start_guest_sign_in(shared: &Rc<Shared>, url: &str, realm: String) {
+/// sign-in. It stays up on the app until the page holds what finishes `check` (ADR 0017). The
+/// page is asked first which account is active, so another one picked there does not finish it.
+fn start_guest_sign_in(shared: &Rc<Shared>, id: u64, url: String, mut check: GuestCheck) {
     let app = App::Teams;
-    if !shared.windows.contains_key(&app) {
-        shared
-            .state
-            .send_modify(|state| state.guest_sign_in = GuestSignIn::Abandoned);
+    end_guest_sign_in(shared, GuestSignIn::Abandoned);
+    let webview = shared
+        .windows
+        .contains_key(&app)
+        .then(|| {
+            wake_views(shared, None);
+            webview_of(shared, app)
+        })
+        .flatten();
+    let Some(webview) = webview else {
+        shared.state.send_modify(|state| {
+            state.guest_sign_in = GuestSignIn::Abandoned;
+            state.guest_sign_in_id = id;
+        });
         return;
+    };
+    check.since_ms = unix_millis();
+    let expression = session::guest_sign_in::guest_page_expression(&check.realm);
+    *shared.guest.borrow_mut() = Some(GuestWait {
+        id,
+        check,
+        opened: Instant::now(),
+        pending_url: Some(url),
+        ready_checks: 0,
+        probing: None,
+    });
+    let on_app = app.is_app_url(&current_url(shared, app));
+    let asked = on_app
+        && evaluate_guest_page(&webview, &expression, move |report| {
+            if let Some(shared) = self::shared() {
+                if let Some(guest) = shared.guest.borrow_mut().as_mut()
+                    && guest.id == id
+                {
+                    guest.check.home_account = report
+                        .as_ref()
+                        .and_then(session::guest_sign_in::active_home_account);
+                }
+                navigate_guest_sign_in(&shared, id);
+            }
+        });
+    if asked {
+        // Checks also move on when the page does not answer.
+        unsafe {
+            SetTimer(
+                Some(shared.windows[&app]),
+                GUEST_TIMER,
+                GUEST_CHECK_MS,
+                None,
+            )
+        };
+    } else {
+        navigate_guest_sign_in(shared, id);
     }
-    wake_views(shared, None);
-    let Some(webview) = webview_of(shared, app) else {
-        shared
-            .state
-            .send_modify(|state| state.guest_sign_in = GuestSignIn::Abandoned);
+}
+
+/// Moves the Teams window of guest sign-in `id` onto that tenant's Teams and shows it.
+fn navigate_guest_sign_in(shared: &Shared, id: u64) {
+    let app = App::Teams;
+    let url = match shared.guest.borrow_mut().as_mut() {
+        Some(guest) if guest.id == id => guest.pending_url.take(),
+        _ => None,
+    };
+    let (Some(url), Some(webview)) = (url, webview_of(shared, app)) else {
         return;
     };
     set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
     unsafe {
         let _ = webview.Navigate(&HSTRING::from(url));
     }
-    *shared.guest.borrow_mut() = Some(GuestWait {
-        realm,
-        since_ms: unix_millis(),
-        ready_checks: 0,
-        probing: None,
+    shared.state.send_modify(|state| {
+        state.guest_sign_in = GuestSignIn::Shown;
+        state.guest_sign_in_id = id;
     });
-    shared
-        .state
-        .send_modify(|state| state.guest_sign_in = GuestSignIn::Shown);
     show(shared, app);
     unsafe {
         SetTimer(
@@ -590,10 +643,47 @@ fn start_guest_sign_in(shared: &Rc<Shared>, url: &str, realm: String) {
     };
 }
 
-/// Asks the page whether the guest tenant has its token yet, one probe at a time.
+/// Runs the guest page report in `webview`; `answered` gets it, or `None` when the page could
+/// not answer. `false` when the call could not start (then `answered` never runs).
+fn evaluate_guest_page(
+    webview: &ICoreWebView2,
+    expression: &str,
+    answered: impl FnOnce(Option<Value>) + 'static,
+) -> bool {
+    let parameters = serde_json::json!({
+        "expression": expression,
+        "returnByValue": true,
+        "awaitPromise": true,
+    })
+    .to_string();
+    let mut answered = Some(answered);
+    let handler =
+        CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |code, json| {
+            let report = code
+                .is_ok()
+                .then(|| serde_json::from_str::<Value>(&json).ok())
+                .flatten()
+                .and_then(|answer| answer.pointer("/result/value").cloned());
+            if let Some(answered) = answered.take() {
+                answered(report);
+            }
+            Ok(())
+        }));
+    unsafe {
+        webview.CallDevToolsProtocolMethod(
+            w!("Runtime.evaluate"),
+            &HSTRING::from(parameters),
+            &handler,
+        )
+    }
+    .is_ok()
+}
+
+/// Asks the page whether the guest tenant has its token yet, one probe at a time. A window left
+/// open for GUEST_SIGN_IN_TIMEOUT is given up.
 fn check_guest_sign_in(shared: &Rc<Shared>) {
     let app = App::Teams;
-    let expression = {
+    let (expression, check) = {
         let mut slot = shared.guest.borrow_mut();
         let Some(guest) = slot.as_mut() else {
             unsafe {
@@ -601,6 +691,20 @@ fn check_guest_sign_in(shared: &Rc<Shared>) {
             }
             return;
         };
+        if guest.opened.elapsed() >= GUEST_SIGN_IN_TIMEOUT {
+            drop(slot);
+            (shared.config.log)("webview2: guest org sign-in timed out");
+            end_guest_sign_in(shared, GuestSignIn::Abandoned);
+            return;
+        }
+        if guest.pending_url.is_some() {
+            if guest.opened.elapsed() >= GUEST_PROBE_TIMEOUT {
+                let id = guest.id;
+                drop(slot);
+                navigate_guest_sign_in(shared, id);
+            }
+            return;
+        }
         if guest
             .probing
             .is_some_and(|started| started.elapsed() < GUEST_PROBE_TIMEOUT)
@@ -613,38 +717,23 @@ fn check_guest_sign_in(shared: &Rc<Shared>) {
             return;
         }
         guest.probing = Some(Instant::now());
-        session::guest_sign_in::guest_page_expression(&guest.realm, guest.since_ms)
+        (
+            session::guest_sign_in::guest_page_expression(&guest.check.realm),
+            guest.check.clone(),
+        )
     };
     let Some(webview) = webview_of(shared, app) else {
         return;
     };
-    let parameters = serde_json::json!({
-        "expression": expression,
-        "returnByValue": true,
-        "awaitPromise": true,
-    })
-    .to_string();
-    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|code, json| {
-        let ready = code.is_ok()
-            && serde_json::from_str::<Value>(&json)
-                .ok()
-                .and_then(|answer| answer.pointer("/result/value").cloned())
-                .is_some_and(|value| session::guest_sign_in::guest_sign_in_ready(&value));
+    let sent = evaluate_guest_page(&webview, &expression, move |report| {
+        let ready = report.is_some_and(|report| {
+            session::guest_sign_in::guest_sign_in_ready(&report, &check, unix_millis())
+        });
         if let Some(shared) = self::shared() {
             guest_checked(&shared, ready);
         }
-        Ok(())
-    }));
-    let sent = unsafe {
-        webview.CallDevToolsProtocolMethod(
-            w!("Runtime.evaluate"),
-            &HSTRING::from(parameters),
-            &handler,
-        )
-    };
-    if sent.is_err()
-        && let Some(guest) = shared.guest.borrow_mut().as_mut()
-    {
+    });
+    if !sent && let Some(guest) = shared.guest.borrow_mut().as_mut() {
         guest.probing = None;
     }
 }
@@ -666,18 +755,19 @@ fn guest_checked(shared: &Shared, ready: bool) {
 }
 
 fn end_guest_sign_in(shared: &Shared, outcome: GuestSignIn) {
-    if shared.guest.borrow_mut().take().is_none() {
+    let Some(guest) = shared.guest.borrow_mut().take() else {
         return;
-    }
+    };
     if let Some(&window) = shared.windows.get(&App::Teams) {
         unsafe {
             let _ = KillTimer(Some(window), GUEST_TIMER);
             let _ = ShowWindow(window, SW_HIDE);
         }
     }
-    shared
-        .state
-        .send_modify(|state| state.guest_sign_in = outcome);
+    shared.state.send_modify(|state| {
+        state.guest_sign_in = outcome;
+        state.guest_sign_in_id = guest.id;
+    });
 }
 
 fn unix_millis() -> u64 {
@@ -731,7 +821,14 @@ fn drain(shared: &Rc<Shared>) {
             UiRequest::Subscribe { app, sink } => shared.subscribers.borrow_mut().add(app, sink),
             UiRequest::Wake { app } => wake(shared, app),
             UiRequest::Hold { app, held } => hold(shared, app, held),
-            UiRequest::GuestSignIn { url, realm } => start_guest_sign_in(shared, &url, realm),
+            UiRequest::GuestSignIn { id, url, check } => {
+                start_guest_sign_in(shared, id, url, check)
+            }
+            UiRequest::Show { app } => {
+                if shared.windows.contains_key(&app) {
+                    show(shared, app);
+                }
+            }
             UiRequest::Retry => {
                 if !shared.state.borrow().ready && !shared.restarting.replace(true) {
                     restart(shared);

@@ -100,7 +100,7 @@ pub struct Session {
     token_waits: Arc<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     native: Option<Arc<NativeHttp>>,
     tenant: Option<Arc<str>>,
-    /// Resource -> when this guest tenant last refused the refresh token, and its answer. Token
+    /// Scope -> when this guest tenant last refused the refresh token, and its answer. Token
     /// lookups that were already waiting for the tab then take that answer instead of asking the
     /// page again: they queue on one tab, and each answer costs the page a refused token request.
     refusals: Arc<std::sync::Mutex<HashMap<String, (Instant, String)>>>,
@@ -651,29 +651,27 @@ impl Session {
 
     pub(crate) fn note_refusal(&self, scope: &Scope, reason: &str) {
         if self.tenant.is_some() && crate::error::is_refusal(reason) {
-            self.refusals.lock().unwrap().insert(
-                scope.resource.to_string(),
-                (Instant::now(), reason.to_owned()),
-            );
+            self.refusals
+                .lock()
+                .unwrap()
+                .insert(scope.to_string(), (Instant::now(), reason.to_owned()));
         }
     }
 
     pub(crate) fn forget_refusal(&self, scope: &Scope) {
         if self.tenant.is_some() {
-            self.refusals
-                .lock()
-                .unwrap()
-                .remove(scope.resource.as_ref());
+            self.refusals.lock().unwrap().remove(&scope.to_string());
         }
     }
 
-    /// The refusal of `scope`'s resource noted at or after `asked`. A lookup that starts later
-    /// asks the page again, so a sign-in that finished in the meantime is seen at once.
+    /// The refusal of `scope` noted at or after `asked`. Keyed by the whole scope: another scope
+    /// of the same resource may still be granted. A lookup that starts later asks the page
+    /// again, so a sign-in that finished in the meantime is seen at once.
     fn refusal_since(&self, scope: &Scope, asked: Instant) -> Option<String> {
         self.refusals
             .lock()
             .unwrap()
-            .get(scope.resource.as_ref())
+            .get(&scope.to_string())
             .filter(|(noted, _)| *noted >= asked)
             .map(|(_, reason)| reason.clone())
     }
@@ -897,6 +895,16 @@ mod tests {
             .unwrap();
         assert!(!is_remembered_refusal(&answer));
         assert_eq!(tab.expressions(), ["2"]);
+        // Another scope of the same resource asks the page itself.
+        let other = Scope::graph("Chat.ReadWrite");
+        tab.push(json!({"noToken": true, "refreshError": "x"}));
+        let answer = guest
+            .evaluate_token_lookup(App::Teams, "3", &other, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!is_remembered_refusal(&answer));
+        assert_eq!(tab.expressions(), ["2", "3"]);
         // The home tenant notes no refusals: its sign-in window can heal them.
         home.note_refusal(&scope, "invalid_grant");
         assert_eq!(home.refusal_since(&scope, waiting), None);

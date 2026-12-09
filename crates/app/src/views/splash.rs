@@ -87,7 +87,7 @@ pub fn phase(facts: &StartupFacts) -> Phase {
     };
     if matches!(facts.connection, ConnectionState::LoginRequired) {
         return Phase::Loading {
-            status: tr("auth.splash.awaiting_browser"),
+            status: tr(AWAITING_SIGN_IN),
             running: false,
             hint: None,
         };
@@ -123,18 +123,30 @@ pub fn is_warm_start(facts: &StartupFacts, target_cached: bool) -> bool {
         )
 }
 
+/// Windows signs in in its own window (WebView2), the other platforms in the managed browser.
+const OPENING_SIGN_IN: &str = if cfg!(windows) {
+    "auth.splash.opening_window"
+} else {
+    "auth.splash.opening_browser"
+};
+const AWAITING_SIGN_IN: &str = if cfg!(windows) {
+    "auth.splash.awaiting_window"
+} else {
+    "auth.splash.awaiting_browser"
+};
+
 fn browser_phase(facts: &StartupFacts) -> Option<Phase> {
     let late_browser_hint =
         (facts.elapsed >= HINT_AFTER).then(|| tr("auth.splash.browser_still_loading_hint"));
     match facts.browser_sign_in {
         BrowserSignInState::Idle => None,
         BrowserSignInState::Opening => Some(Phase::Loading {
-            status: tr("auth.splash.opening_browser"),
+            status: tr(OPENING_SIGN_IN),
             running: true,
             hint: late_browser_hint,
         }),
         BrowserSignInState::AwaitingSignIn => Some(Phase::Loading {
-            status: tr("auth.splash.awaiting_browser"),
+            status: tr(AWAITING_SIGN_IN),
             running: false,
             hint: late_browser_hint,
         }),

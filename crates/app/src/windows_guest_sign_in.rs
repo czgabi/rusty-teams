@@ -1,30 +1,27 @@
 //! A guest org's sign-in on Windows (ADR 0017): when the open guest org refuses the account's
 //! refresh token (e.g. its Conditional Access wants MFA), the WebView2 sign-in window opens on
-//! that org's Teams instead of leaving the org at once. The budget matches the managed browser
-//! on Linux and macOS (`linux_browser::request_guest_sign_in`).
+//! that org's Teams instead of leaving the org at once. The budget is the managed browser's on
+//! Linux and macOS (`GuestSignInBudget`).
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use session::guest_sign_in::GuestCheck;
 use tokio::sync::{Notify, mpsc};
 use webview::{GuestSignIn, WebViewTransport};
 
 use crate::backend::{BackendEvent, ConnectionState};
-use crate::browser_sign_in::BrowserSignInState;
-
-/// A refusal sooner than this after a guest window signed in means the window did not help: leave instead.
-const GUEST_RENEW_GAP: Duration = Duration::from_secs(10 * 60);
-const GUEST_SIGN_IN_MAX_TRIES: u8 = 2;
+use crate::browser_sign_in::{BrowserSignInState, GuestSignInBudget};
 
 static HOST: OnceLock<Arc<WebViewTransport>> = OnceLock::new();
 static UI_EVENTS: OnceLock<mpsc::UnboundedSender<BackendEvent>> = OnceLock::new();
 static LIVE_RETRY: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
-/// Windows opened per run; one that showed uses them all up.
-static TRIES: AtomicU8 = AtomicU8::new(0);
-static SIGNED_IN_AT: Mutex<Option<Instant>> = Mutex::new(None);
-/// A guest sign-in window is opening or showing.
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+static BUDGET: Mutex<GuestSignInBudget> = Mutex::new(GuestSignInBudget::new());
+/// The guest sign-in window that is opening or showing, as the host numbers it; 0 for none.
+static ACTIVE: AtomicU64 = AtomicU64::new(0);
+/// Stands for a sign-in whose id the host has not returned yet.
+const REQUESTING: u64 = u64::MAX;
 
 /// Lets the guest sign-in state reach the splash and the banner.
 pub fn attach_ui_events(sender: mpsc::UnboundedSender<BackendEvent>) {
@@ -38,28 +35,41 @@ pub fn install(host: Arc<WebViewTransport>) {
         return;
     }
     app_base::runtime::handle().spawn(async move {
-        let mut last = GuestSignIn::Idle;
+        let mut last = (0, GuestSignIn::Idle);
         while state.changed().await.is_ok() {
-            let now = state.borrow_and_update().guest_sign_in;
+            let now = {
+                let state = state.borrow_and_update();
+                (state.guest_sign_in_id, state.guest_sign_in)
+            };
+            // Every sign-in has its own id, so two ends in a row (e.g. two windows that could
+            // not show) are both seen; other host changes repeat the last pair.
             if now != last {
                 last = now;
-                follow(now);
+                follow(now.0, now.1);
             }
         }
     });
 }
 
-fn follow(phase: GuestSignIn) {
+fn follow(id: u64, phase: GuestSignIn) {
+    let current = ACTIVE.load(Ordering::SeqCst);
+    // The host may report before `request_guest_sign_in` stored the id it got back.
+    if current != id && current != REQUESTING {
+        return;
+    }
     match phase {
         GuestSignIn::Idle => {}
         GuestSignIn::Shown => {
-            TRIES.store(GUEST_SIGN_IN_MAX_TRIES, Ordering::SeqCst);
+            ACTIVE.store(id, Ordering::SeqCst);
+            if let Ok(mut budget) = BUDGET.lock() {
+                budget.shown();
+            }
             publish(BrowserSignInState::AwaitingSignIn);
         }
         GuestSignIn::Finished => {
-            ACTIVE.store(false, Ordering::SeqCst);
-            if let Ok(mut slot) = SIGNED_IN_AT.lock() {
-                *slot = Some(Instant::now());
+            ACTIVE.store(0, Ordering::SeqCst);
+            if let Ok(mut budget) = BUDGET.lock() {
+                budget.signed_in(Instant::now());
             }
             log::info!("guest org sign-in finished: retrying the live connection");
             publish(BrowserSignInState::Finishing);
@@ -70,7 +80,7 @@ fn follow(phase: GuestSignIn) {
             }
         }
         GuestSignIn::Abandoned => {
-            ACTIVE.store(false, Ordering::SeqCst);
+            ACTIVE.store(0, Ordering::SeqCst);
             publish(BrowserSignInState::Idle);
         }
     }
@@ -91,7 +101,7 @@ pub fn note_backend_event(event: &BackendEvent) {
             }
         }
         BackendEvent::Connection(ConnectionState::Online)
-            if !ACTIVE.load(Ordering::SeqCst)
+            if ACTIVE.load(Ordering::SeqCst) == 0
                 && crate::browser_sign_in::current() == BrowserSignInState::Finishing =>
         {
             publish(BrowserSignInState::Idle);
@@ -100,41 +110,55 @@ pub fn note_backend_event(event: &BackendEvent) {
     }
 }
 
-/// Opens the sign-in window on the guest org's Teams, where its tenant can ask for MFA: one
-/// window per run, and one more after a sign-in that is older than GUEST_RENEW_GAP. `false` when
-/// that was used up or no window can be shown, so the caller leaves the guest org instead. A
-/// window that is opening or showing is a sign-in in progress: the refusal comes again.
-pub fn request_guest_sign_in(tenant_id: &str) -> bool {
+/// Brings the guest sign-in window to the front. `false` when none is open.
+pub fn raise() -> bool {
+    match HOST.get() {
+        Some(host) if ACTIVE.load(Ordering::SeqCst) != 0 => {
+            host.show_teams();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Opens the sign-in window on the guest org's Teams, where its tenant can ask for MFA, within
+/// `GuestSignInBudget`. `false` when that was used up or no window can be shown, so the caller
+/// leaves the guest org instead. A window that is opening or showing is a sign-in in progress:
+/// the refusal comes again. A new token for the refused `scope`'s resource finishes it.
+pub fn request_guest_sign_in(tenant_id: &str, scope: &str) -> bool {
     let (Some(host), Some(url)) = (
         HOST.get(),
         session::guest_sign_in::tenant_start_url(tenant_id, false),
     ) else {
         return false;
     };
-    if ACTIVE.load(Ordering::SeqCst) {
+    // Before the request: the host may report the window before this returns.
+    if ACTIVE
+        .compare_exchange(0, REQUESTING, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return true;
     }
-    // Taken, not read: one sign-in buys one more window, so a refused renewal cannot reopen it forever.
-    let renew = SIGNED_IN_AT.lock().ok().is_some_and(|mut slot| {
-        slot.take_if(|signed_in| signed_in.elapsed() >= GUEST_RENEW_GAP)
-            .is_some()
-    });
-    if renew {
-        TRIES.store(0, Ordering::SeqCst);
-    }
-    let tries = TRIES.load(Ordering::SeqCst);
-    if tries >= GUEST_SIGN_IN_MAX_TRIES {
+    if !BUDGET
+        .lock()
+        .is_ok_and(|mut budget| budget.take(Instant::now()))
+    {
+        ACTIVE.store(0, Ordering::SeqCst);
         return false;
     }
-    TRIES.store(tries + 1, Ordering::SeqCst);
-    // Before the request: the host may report the shown window before this returns.
-    ACTIVE.store(true, Ordering::SeqCst);
     publish(BrowserSignInState::Opening);
-    if !host.sign_in_to_tenant(tenant_id, url) {
-        ACTIVE.store(false, Ordering::SeqCst);
+    let check = GuestCheck {
+        realm: tenant_id.to_owned(),
+        scope: scope.to_owned(),
+        ..GuestCheck::default()
+    };
+    let Some(id) = host.sign_in_to_tenant(check, url) else {
+        ACTIVE.store(0, Ordering::SeqCst);
         publish(BrowserSignInState::Idle);
         return false;
-    }
+    };
+    // Unless the host already ended it.
+    let _ = ACTIVE.compare_exchange(REQUESTING, id, Ordering::SeqCst, Ordering::SeqCst);
     log::info!("guest org {tenant_id} asks for a sign-in: opening its Teams");
     true
 }

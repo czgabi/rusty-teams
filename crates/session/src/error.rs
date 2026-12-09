@@ -41,7 +41,15 @@ impl Error {
 
     /// Microsoft refused the refresh token, e.g. a tenant that wants MFA: only a sign-in page can help.
     pub fn refresh_refused(&self) -> bool {
-        matches!(self, Error::NoFreshToken { detail, .. } if is_refusal(detail))
+        self.refused_scope().is_some()
+    }
+
+    /// The scope (`<resource>/<name>`) whose refresh token Microsoft refused.
+    pub fn refused_scope(&self) -> Option<&str> {
+        match self {
+            Error::NoFreshToken { scope, detail } if is_refusal(detail) => Some(scope),
+            _ => None,
+        }
     }
 }
 
@@ -85,6 +93,23 @@ mod tests {
         ));
         assert!(!refused(" [teams: https://teams.cloud.microsoft/]"));
         assert!(!Error::LoginRequired("x".into()).refresh_refused());
+    }
+
+    #[test]
+    fn a_refusal_names_its_scope() {
+        let refused = Error::NoFreshToken {
+            scope: "https://ic3.teams.office.com/.default".into(),
+            detail: " (token refresh failed in teams: invalid_grant)".into(),
+        };
+        assert_eq!(
+            refused.refused_scope(),
+            Some("https://ic3.teams.office.com/.default")
+        );
+        let timeout = Error::NoFreshToken {
+            scope: "https://ic3.teams.office.com/.default".into(),
+            detail: " (token refresh failed in teams: timeout)".into(),
+        };
+        assert_eq!(timeout.refused_scope(), None);
     }
 
     #[test]

@@ -658,7 +658,9 @@ auth:
     starting: Iniciando Rusty Teams
     signing_in: Iniciando sesión
     opening_browser: Abriendo el navegador para iniciar sesión…
+    opening_window: Abriendo la ventana de inicio de sesión…
     awaiting_browser: Inicia sesión en Teams en la ventana del navegador que se ha abierto
+    awaiting_window: Inicia sesión en Teams en la ventana de inicio de sesión que se ha abierto
     finishing: Terminando el inicio de sesión…
     browser_failed: No se ha podido abrir un navegador para iniciar sesión (Chrome, Edge, Brave, Helium, Firefox, Zen)
     browser_still_loading_hint: El logotipo de Teams en el navegador significa que la página de inicio de sesión sigue cargando
@@ -673,6 +675,7 @@ auth:
     reconnecting: Reconectando...
     offline: Algo ha ido mal al conectar con Teams. Vuelve a conectar para seguir la conversación.
     sign_in: Hace falta iniciar sesión. Inicia sesión en Teams en la ventana del navegador que se ha abierto.
+    sign_in_window: Hace falta iniciar sesión. Inicia sesión en Teams en la ventana de inicio de sesión que se ha abierto.
     back_to_org: "Volver a %{name}"
     personal_account_unsupported: Las cuentas personales de Microsoft aún no son compatibles. Inicia sesión con una cuenta profesional o educativa. La aplicación lo comprueba de nuevo una vez por minuto.
     live_unavailable: Actualizaciones en directo no disponibles

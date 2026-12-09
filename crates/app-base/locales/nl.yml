@@ -658,7 +658,9 @@ auth:
     starting: Rusty Teams starten
     signing_in: Bezig met aanmelden
     opening_browser: Browser openen om aan te melden…
+    opening_window: Aanmeldvenster openen…
     awaiting_browser: Meld je aan bij Teams in het browservenster dat is geopend
+    awaiting_window: Meld je aan bij Teams in het aanmeldvenster dat is geopend
     finishing: Aanmelden afronden…
     browser_failed: Er kon geen browser worden geopend om aan te melden (Chrome, Edge, Brave, Helium, Firefox, Zen)
     browser_still_loading_hint: Het Teams-logo in de browser betekent dat de aanmeldpagina nog laadt
@@ -673,6 +675,7 @@ auth:
     reconnecting: Opnieuw verbinden...
     offline: Er is iets misgegaan bij het verbinden met Teams. Verbind opnieuw om het gesprek voort te zetten.
     sign_in: Aanmelden is vereist. Meld je aan bij Teams in het browservenster dat is geopend.
+    sign_in_window: Aanmelden is vereist. Meld je aan bij Teams in het aanmeldvenster dat is geopend.
     back_to_org: "Terug naar %{name}"
     personal_account_unsupported: Persoonlijke Microsoft-accounts worden nog niet ondersteund. Meld je aan met een werk- of schoolaccount. De app controleert dit eens per minuut opnieuw.
     live_unavailable: Live-updates niet beschikbaar

@@ -5,10 +5,11 @@ use app_base::account_context::TeamsContext;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use session::guest_sign_in::GuestCheck;
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::backend::BackendEvent;
-use crate::browser_sign_in::BrowserSignInState;
+use crate::browser_sign_in::{BrowserSignInState, GuestSignInBudget};
 use crate::linux_park::{self, ParkClock};
 
 const STARTUP_WAIT: Duration = Duration::from_secs(20);
@@ -20,11 +21,10 @@ const META_EMAIL: &str = "me_email";
 #[cfg(target_os = "linux")]
 const META_USER_ID: &str = "me_user_id";
 const HIDE_STABLE_CHECKS: u32 = 4;
-/// A refusal sooner than this after a guest window signed in means the window did not help: leave instead.
-const GUEST_RENEW_GAP: Duration = Duration::from_secs(10 * 60);
-static GUEST_SIGNED_IN_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-/// Unix millis when the guest sign-in window opened. Tokens cached earlier do not finish it.
-static GUEST_SIGN_IN_SINCE_MS: Mutex<Option<u64>> = Mutex::new(None);
+/// Guest sign-in windows left in this run.
+static GUEST_BUDGET: Mutex<GuestSignInBudget> = Mutex::new(GuestSignInBudget::new());
+/// What finishes the guest sign-in in the visible window.
+static GUEST_SIGN_IN_CHECK: Mutex<Option<GuestCheck>> = Mutex::new(None);
 /// Guest tenants whose login pages are stale in this run, because the window shows the home org.
 static STALE_GUEST_LOGINS: OnceLock<Vec<String>> = OnceLock::new();
 
@@ -56,9 +56,6 @@ static LINUX_BROWSER: OnceLock<browser::Browser> = OnceLock::new();
 static LIVE_RETRY: OnceLock<Mutex<Option<Arc<Notify>>>> = OnceLock::new();
 static UI_EVENTS: OnceLock<mpsc::UnboundedSender<BackendEvent>> = OnceLock::new();
 static LOGIN_LAUNCH: AtomicU8 = AtomicU8::new(LoginLaunch::Idle as u8);
-/// Launches of the guest org's sign-in window per run; a window that showed uses them all up.
-static GUEST_SIGN_IN_TRIES: AtomicU8 = AtomicU8::new(0);
-const GUEST_SIGN_IN_MAX_TRIES: u8 = 2;
 /// Tenant of the guest sign-in in the visible window: it hides only once that tenant has a token.
 static GUEST_SIGN_IN_TENANT: Mutex<Option<String>> = Mutex::new(None);
 /// Guest tenant the shared tab is (or will be) on after a guest sign-in. Survives hide so a later
@@ -178,7 +175,8 @@ pub fn request_login_window(force: bool) {
 /// after GUEST_RENEW_GAP, since Teams web may renew the guest tokens only while it shows that tenant.
 /// `false` when that was used up or cannot be shown, so the caller leaves the guest org instead.
 /// A window that is showing or opening is another sign-in in progress: wait for it, the refusal comes again.
-pub fn request_guest_sign_in(tenant_id: &str) -> bool {
+/// `scope` is the refused one: a new token for its resource finishes the sign-in.
+pub fn request_guest_sign_in(tenant_id: &str, scope: &str) -> bool {
     let (Some(browser), Some(url)) = (
         LINUX_BROWSER.get().cloned(),
         browser::tenant_start_url(tenant_id),
@@ -188,39 +186,48 @@ pub fn request_guest_sign_in(tenant_id: &str) -> bool {
     if browser.is_visible_managed() || browser.is_busy() || login_launch() == LoginLaunch::Opening {
         return true;
     }
-    // Taken, not read: one sign-in buys one more window, so a refused renewal cannot reopen it forever.
-    let renew = GUEST_SIGNED_IN_AT.lock().ok().is_some_and(|mut slot| {
-        slot.take_if(|signed_in| signed_in.elapsed() >= GUEST_RENEW_GAP)
-            .is_some()
-    });
-    if renew {
-        GUEST_SIGN_IN_TRIES.store(0, Ordering::SeqCst);
-    }
-    let tries = GUEST_SIGN_IN_TRIES.load(Ordering::SeqCst);
-    if tries >= GUEST_SIGN_IN_MAX_TRIES {
+    if !GUEST_BUDGET
+        .lock()
+        .is_ok_and(|mut budget| budget.take(std::time::Instant::now()))
+    {
         return false;
     }
-    GUEST_SIGN_IN_TRIES.store(tries + 1, Ordering::SeqCst);
     let tenant = tenant_id.to_owned();
     // Before launch: hide_after_login must not run the home IC3 check while the guest window opens.
     set_guest_sign_in_tenant(Some(tenant.clone()));
     set_guest_session_tenant(Some(tenant.clone()));
-    set_guest_sign_in_since(unix_millis());
+    set_guest_sign_in_check(Some(GuestCheck {
+        realm: tenant.clone(),
+        scope: scope.to_owned(),
+        since_ms: session::guest_sign_in::unix_millis(),
+        home_account: None,
+    }));
     LOGIN_LAUNCH.store(LoginLaunch::Opening as u8, Ordering::SeqCst);
     publish_sign_in(BrowserSignInState::Opening);
     app_base::runtime::handle().spawn(async move {
+        // The account active before the window: another one picked there does not finish it.
+        let home_account = browser
+            .teams_guest_report(&tenant)
+            .await
+            .as_ref()
+            .and_then(session::guest_sign_in::active_home_account);
+        if let Ok(mut slot) = GUEST_SIGN_IN_CHECK.lock()
+            && let Some(check) = slot.as_mut()
+        {
+            check.home_account = home_account;
+        }
         match browser.login_window_at(vec![url]).await {
             Ok(()) => {
-                GUEST_SIGN_IN_TRIES.store(GUEST_SIGN_IN_MAX_TRIES, Ordering::SeqCst);
+                if let Ok(mut budget) = GUEST_BUDGET.lock() {
+                    budget.shown();
+                }
                 LOGIN_LAUNCH.store(LoginLaunch::Shown as u8, Ordering::SeqCst);
                 publish_sign_in(BrowserSignInState::AwaitingSignIn);
             }
             Err(error) => {
                 log::warn!("guest org sign-in window failed: {error}");
                 set_guest_sign_in_tenant(None);
-                if let Ok(mut slot) = GUEST_SIGN_IN_SINCE_MS.lock() {
-                    *slot = None;
-                }
+                set_guest_sign_in_check(None);
                 LOGIN_LAUNCH.store(LoginLaunch::Idle as u8, Ordering::SeqCst);
                 publish_sign_in(BrowserSignInState::Failed(error.to_string()));
             }
@@ -255,25 +262,17 @@ fn guest_session_tenant() -> Option<String> {
         .and_then(|slot| slot.clone())
 }
 
-fn set_guest_sign_in_since(since_ms: u64) {
-    if let Ok(mut slot) = GUEST_SIGN_IN_SINCE_MS.lock() {
-        *slot = Some(since_ms);
+fn set_guest_sign_in_check(check: Option<GuestCheck>) {
+    if let Ok(mut slot) = GUEST_SIGN_IN_CHECK.lock() {
+        *slot = check;
     }
 }
 
-fn guest_sign_in_since_ms() -> u64 {
-    GUEST_SIGN_IN_SINCE_MS
+fn guest_sign_in_check() -> Option<GuestCheck> {
+    GUEST_SIGN_IN_CHECK
         .lock()
         .ok()
-        .and_then(|slot| *slot)
-        .unwrap_or(0)
-}
-
-fn unix_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+        .and_then(|slot| slot.clone())
 }
 
 fn login_launch() -> LoginLaunch {
@@ -366,9 +365,10 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
         }
         if !browser.is_visible_managed() {
             tracker.reset();
-            set_guest_sign_in_tenant(None);
-            if let Ok(mut slot) = GUEST_SIGN_IN_SINCE_MS.lock() {
-                *slot = None;
+            // A guest window that is still opening keeps what finishes it.
+            if login_launch() != LoginLaunch::Opening {
+                set_guest_sign_in_tenant(None);
+                set_guest_sign_in_check(None);
             }
             continue;
         }
@@ -380,21 +380,23 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
                 && status.login_state == browser::LoginState::NotRequired
                 && has_signed_in_app_tab(&status.tabs)
         });
-        // Home sign-in waits for an IC3 token. A guest sign-in counts a token of that tenant
-        // only when it grants the refused Graph scope, or was cached after the window opened.
-        let session_ready = if let Some(realm) = guest.as_deref() {
+        // Home sign-in waits for an IC3 token. A guest sign-in waits for a new token of that
+        // tenant for the refused resource, of the account that was active before the window.
+        let session_ready = if guest.is_some() {
+            let check = guest_sign_in_check();
             teams_loaded
-                && browser
-                    .teams_guest_sign_in_ready(realm, guest_sign_in_since_ms())
-                    .await
+                && match check {
+                    Some(check) => browser.teams_guest_sign_in_ready(&check).await,
+                    None => false,
+                }
         } else {
             teams_loaded && browser.teams_sign_in_ready().await
         };
         if tracker.step(status.as_ref(), session_ready) {
             if guest.is_some()
-                && let Ok(mut slot) = GUEST_SIGNED_IN_AT.lock()
+                && let Ok(mut budget) = GUEST_BUDGET.lock()
             {
-                *slot = Some(std::time::Instant::now());
+                budget.signed_in(std::time::Instant::now());
             }
             log::info!("Teams sign-in finished: moving Chrome to the background");
             publish_sign_in(BrowserSignInState::Finishing);

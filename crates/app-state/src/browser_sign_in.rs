@@ -5,6 +5,7 @@
 //! «Signing in» line with no pointer to the browser window.
 
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum BrowserSignInState {
@@ -35,9 +36,61 @@ pub fn set(state: BrowserSignInState) {
     }
 }
 
+/// A refusal sooner than this after a guest window signed in means the window did not help:
+/// leave instead.
+pub const GUEST_RENEW_GAP: Duration = Duration::from_secs(10 * 60);
+const GUEST_SIGN_IN_MAX_TRIES: u8 = 2;
+
+/// How often a guest org's sign-in window may open in one run (ADR 0017), on every platform:
+/// a second try only when the first could not show, and one more window after a sign-in that
+/// finished at least [`GUEST_RENEW_GAP`] ago.
+#[derive(Debug, Default)]
+pub struct GuestSignInBudget {
+    tries: u8,
+    signed_in_at: Option<Instant>,
+}
+
+impl GuestSignInBudget {
+    pub const fn new() -> Self {
+        GuestSignInBudget {
+            tries: 0,
+            signed_in_at: None,
+        }
+    }
+
+    /// Takes one window at `now`; `false` when they are used up.
+    pub fn take(&mut self, now: Instant) -> bool {
+        // Taken, not read: one sign-in buys one more window, so a refused renewal cannot reopen it forever.
+        if self
+            .signed_in_at
+            .take_if(|signed_in| now.saturating_duration_since(*signed_in) >= GUEST_RENEW_GAP)
+            .is_some()
+        {
+            self.tries = 0;
+        }
+        if self.tries >= GUEST_SIGN_IN_MAX_TRIES {
+            return false;
+        }
+        self.tries += 1;
+        true
+    }
+
+    /// The window showed: it used up every try of this run.
+    pub fn shown(&mut self) {
+        self.tries = GUEST_SIGN_IN_MAX_TRIES;
+    }
+
+    /// The guest org signed in at `now`.
+    pub fn signed_in(&mut self, now: Instant) {
+        self.signed_in_at = Some(now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BrowserSignInState, current, set};
+    use std::time::{Duration, Instant};
+
+    use super::{BrowserSignInState, GUEST_RENEW_GAP, GuestSignInBudget, current, set};
 
     #[test]
     fn round_trips_through_the_slot() {
@@ -47,5 +100,32 @@ mod tests {
         assert_eq!(current(), BrowserSignInState::AwaitingSignIn);
         set(BrowserSignInState::Idle);
         assert_eq!(current(), BrowserSignInState::Idle);
+    }
+
+    #[test]
+    fn a_failed_launch_may_try_once_more_and_a_shown_window_uses_up_the_run() {
+        let start = Instant::now();
+        let mut budget = GuestSignInBudget::new();
+        assert!(budget.take(start));
+        assert!(budget.take(start));
+        assert!(!budget.take(start));
+        let mut budget = GuestSignInBudget::new();
+        assert!(budget.take(start));
+        budget.shown();
+        assert!(!budget.take(start + Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn a_sign_in_buys_one_more_window_after_the_renew_gap() {
+        let start = Instant::now();
+        let mut budget = GuestSignInBudget::new();
+        assert!(budget.take(start));
+        budget.shown();
+        budget.signed_in(start);
+        assert!(!budget.take(start + GUEST_RENEW_GAP - Duration::from_secs(1)));
+        assert!(budget.take(start + GUEST_RENEW_GAP));
+        budget.shown();
+        // Taken once: a refused renewal does not reopen the window again.
+        assert!(!budget.take(start + GUEST_RENEW_GAP * 3));
     }
 }

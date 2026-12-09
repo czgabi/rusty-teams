@@ -95,6 +95,8 @@ pub fn banner_text(kind: BannerKind, last_sync: Option<DateTime<Utc>>) -> Banner
         },
         BannerKind::SignIn | BannerKind::UnsupportedAccount => {
             let key = match kind {
+                // Windows signs in in its own window, not in a browser.
+                BannerKind::SignIn if cfg!(windows) => "auth.banner.sign_in_window",
                 BannerKind::SignIn => "auth.banner.sign_in",
                 _ => "auth.banner.personal_account_unsupported",
             };
@@ -220,6 +222,13 @@ impl AppState {
         let kind = self.connection_banner.visible()?;
         let mut banner = banner_text(kind, self.last_sync);
         banner.leave = leave_label(kind, &self.orgs);
+        // On Windows only a guest org's sign-in window waits for the user: the button raises it.
+        if cfg!(windows)
+            && kind == BannerKind::SignIn
+            && self.browser_sign_in == BrowserSignInState::AwaitingSignIn
+        {
+            banner.action = Some(app_base::ui_locale::tr("auth.sign_in"));
+        }
         Some(banner)
     }
 

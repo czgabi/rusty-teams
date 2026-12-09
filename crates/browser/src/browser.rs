@@ -5,6 +5,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{Value, json};
+use session::guest_sign_in::GuestCheck;
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -521,15 +522,26 @@ impl Browser {
         ready
     }
 
-    /// True when the Teams page holds a fresh access token of `realm` that the refused guest call
-    /// can use, or one cached at or after `since_ms`. Any other fresh token of that tenant does
-    /// not count: MFA often leaves those in the cache.
-    pub async fn teams_guest_sign_in_ready(&self, realm: &str, since_ms: u64) -> bool {
-        if tenant_start_url(realm).is_none() {
-            return false;
-        }
-        let expression = crate::sign_in_ready::guest_page_expression(realm, since_ms);
-        self.teams_page_flag(&expression).await
+    /// True when the Teams page holds what finishes the guest sign-in of `check`
+    /// (`session::guest_sign_in::guest_sign_in_ready`).
+    pub async fn teams_guest_sign_in_ready(&self, check: &GuestCheck) -> bool {
+        self.teams_guest_report(&check.realm)
+            .await
+            .is_some_and(|report| {
+                crate::sign_in_ready::guest_sign_in_ready(
+                    &report,
+                    check,
+                    session::guest_sign_in::unix_millis(),
+                )
+            })
+    }
+
+    /// The Teams page's guest report for `realm` (`session::guest_sign_in::guest_page_expression`);
+    /// `None` without a loaded Teams tab.
+    pub async fn teams_guest_report(&self, realm: &str) -> Option<Value> {
+        tenant_start_url(realm)?;
+        let expression = crate::sign_in_ready::guest_page_expression(realm);
+        self.teams_page_value(&expression).await
     }
 
     async fn teams_page_tokens(&self) -> crate::sign_in_ready::PageTokens {
@@ -581,45 +593,35 @@ impl Browser {
             .map_or(PageTokens::None, |value| page_tokens(&value))
     }
 
-    async fn teams_page_flag(&self, expression: &str) -> bool {
-        let Ok(tabs) = self.tabs().await else {
-            return false;
-        };
-        let Some(tab) = targets::app_tab(&tabs, App::Teams) else {
-            return false;
-        };
+    async fn teams_page_value(&self, expression: &str) -> Option<Value> {
+        let tabs = self.tabs().await.ok()?;
+        let tab = targets::app_tab(&tabs, App::Teams)?;
         if tab.parked {
-            return false;
+            return None;
         }
-        let value = if let Some(bidi) = &self.inner.bidi {
+        if let Some(bidi) = &self.inner.bidi {
             let evaluate = tokio::time::timeout(
                 self.inner.timeouts.probe,
                 bidi.evaluate(&tab.id, expression),
             );
-            match evaluate.await {
-                Ok(Ok(value)) => value,
-                _ => return false,
-            }
-        } else {
-            let url = format!(
-                "ws://127.0.0.1:{}/devtools/page/{}",
-                self.inner.config.port, tab.id
-            );
-            let params = json!({
-                "expression": expression,
-                "returnByValue": true,
-                "awaitPromise": true
-            });
-            let Some(value) = cdp_call(&url, "Runtime.evaluate", params, self.inner.timeouts.probe)
-                .await
-                .ok()
-                .and_then(|value| value.pointer("/result/value").cloned())
-            else {
-                return false;
+            return match evaluate.await {
+                Ok(Ok(value)) => Some(value),
+                _ => None,
             };
-            value
-        };
-        crate::sign_in_ready::guest_sign_in_ready(&value)
+        }
+        let url = format!(
+            "ws://127.0.0.1:{}/devtools/page/{}",
+            self.inner.config.port, tab.id
+        );
+        let params = json!({
+            "expression": expression,
+            "returnByValue": true,
+            "awaitPromise": true
+        });
+        cdp_call(&url, "Runtime.evaluate", params, self.inner.timeouts.probe)
+            .await
+            .ok()
+            .and_then(|value| value.pointer("/result/value").cloned())
     }
 
     /// Closes the login pages of `tenants` (Chromium only; Firefox keeps them). Returns how many.
