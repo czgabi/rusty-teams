@@ -302,8 +302,7 @@ impl RenderEnv {
                     cx,
                 )
             });
-        let right_click_replies = !right_click_opens_actions && self.app.read(cx).right_click_reply;
-        let reply = (is_real && !message.deleted && right_click_replies).then(|| {
+        let reply = (is_real && !message.deleted && !right_click_opens_actions).then(|| {
             let (view, key, handle) = (view.clone(), message.key.clone(), window.window_handle());
             boxed(move |cx| {
                 let (view, key) = (view.clone(), key.clone());

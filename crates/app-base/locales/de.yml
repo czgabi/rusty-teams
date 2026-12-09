@@ -375,8 +375,6 @@ settings:
     density: Nachrichtendichte
     read_receipts: Lesebestätigungen
     message_actions: Nachrichtenaktionen per Rechtsklick anzeigen
-    right_click_reply: Antwort per Rechtsklick beginnen
-    right_click_reply_detail: "Ein Rechtsklick auf eine Nachricht zitiert sie im Antwortfeld, ein Rechtsklick auf die zitierte Nachricht entfernt das Zitat. Nur wenn Nachrichtenaktionen nicht per Rechtsklick angezeigt werden."
     muted_section: Stummgeschaltete Einträge in eigenem Abschnitt anzeigen
     enter_to: Beim Schreiben einer Nachricht führt Eingabetaste zu
     markdown: Nachrichten mit Mark-down formatieren
