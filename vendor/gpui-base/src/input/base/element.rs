@@ -3606,6 +3606,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                         || layout.line_height != prepaint.last_layout.line_height
                 });
             state.last_layout = Some(prepaint.last_layout.clone());
+            // Stored in paint: from here on the layout shows the edited text.
             state.layout_outdated = false;
             state.last_bounds = Some(bounds);
             state.last_cursor = Some(state.cursor());

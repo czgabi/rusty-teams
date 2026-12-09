@@ -52,7 +52,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// After an edit the last layout still shows the old text, so an x read
     /// from it belongs to another character (or, in a soft-wrapped paragraph
     /// whose wrap points moved, to another row). The anchor is dropped then;
-    /// the next Up/Down reads it from the layout of the edited text.
+    /// the next Up/Down after a paint reads it from the layout of the edited
+    /// text.
     pub(super) fn update_preferred_column(&mut self) {
         let anchor = if self.layout_outdated {
             None
@@ -233,6 +234,10 @@ impl<M: InputModeKind> InputBaseState<M> {
                     active_affinity = line_end_affinity;
                 }
                 let mut new_sel = *sel;
+                // A move between an edit and the next paint measured `anchor`
+                // on the layout of the old text: keep none, so the next
+                // vertical move reads the x afresh instead of keeping that one.
+                let anchor = if self.layout_outdated { None } else { anchor };
                 new_sel.place_at(self.cursor_boundary(offset, Bias::Left), anchor);
                 new_sel
             })

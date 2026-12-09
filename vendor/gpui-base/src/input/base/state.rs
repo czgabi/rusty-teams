@@ -407,7 +407,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) last_bounds: Option<Bounds<Pixels>>,
     pub(super) last_selected_range: Option<CursorSelection>,
     /// The text changed after `last_layout` was laid out: its rows still show
-    /// the old text until the next prepaint.
+    /// the old text until the element paints again. Set by the text replace
+    /// paths (`replace_text_in_range`, `replace_text_in_ranges`, marked text).
+    /// While set, no caret x (column anchor) is stored.
     pub(super) layout_outdated: bool,
     pub(super) selecting: bool,
     /// Anchor point of an in-progress columnar (block) selection.
@@ -3337,7 +3339,11 @@ impl<M: InputModeKind> InputBaseState<M> {
                 let range = self.normalize_token_range(new_sel.start..new_sel.end);
                 new_sel.start = range.start;
                 new_sel.end = range.end;
-                if !preserve_column {
+                if self.layout_outdated {
+                    // An x measured now comes from the text before the last
+                    // edit; the next move after a paint measures it afresh.
+                    new_sel.column_anchor = None;
+                } else if !preserve_column {
                     new_sel.column_anchor =
                         self.preferred_column_for_with_affinity(new_sel.cursor_offset(), affinity);
                 } else if new_sel.column_anchor.is_none() {
@@ -9198,11 +9204,10 @@ mod tests {
 
     #[gpui::test]
     fn test_up_down_keep_the_column_across_a_short_line(cx: &mut TestAppContext) {
-        // Rows start at 0, 9, 12 and 21; "ab" is shorter than column 4.
-        let text = "abcdefgh
-ab
-abcdefgh
-abcdefgh";
+        // Rows start at 0, 9, 12 and 21; "ab" is shorter than column 4. Every
+        // row starts with the same letters, so column 4 has the same x on each
+        // of them in any font.
+        let text = "abcdefgh\nab\nabcdefgh\nabcdefgh";
         let view = InputView::build_textarea(cx, move |state| state.rows(6).default_value(text));
         let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -9218,12 +9223,16 @@ abcdefgh";
                 state.up(&MoveUp, window, cx);
                 assert_eq!(state.cursor(), 4);
 
-                // Shift+Down keeps the same column, and Down after it too.
+                // Shift+Down onto the short line, then Down: the column of
+                // the first row, not the end of "ab" (14).
+                state.select_down(&SelectDown, window, cx);
+                assert_eq!(state.selected_range(), 4..11);
+                state.down(&MoveDown, window, cx);
+                assert_eq!(state.cursor(), 16);
+                state.set_selected_range(4..4, cx);
                 state.select_down(&SelectDown, window, cx);
                 state.select_down(&SelectDown, window, cx);
                 assert_eq!(state.selected_range(), 4..16);
-                state.down(&MoveDown, window, cx);
-                assert_eq!(state.cursor(), 25);
 
                 // A horizontal move takes the column it lands on.
                 state.set_selected_range(25..25, cx);
@@ -9236,8 +9245,7 @@ abcdefgh";
 
     #[gpui::test]
     fn test_up_with_a_selection_starts_from_its_start(cx: &mut TestAppContext) {
-        let text = "abcdefgh
-abcdefgh";
+        let text = "abcdefgh\nabcdefgh";
         let view = InputView::build_textarea(cx, move |state| state.rows(4).default_value(text));
         let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -9258,8 +9266,7 @@ abcdefgh";
 
     #[gpui::test]
     fn test_an_edit_does_not_keep_a_column_read_from_the_old_layout(cx: &mut TestAppContext) {
-        let text = "abcdefgh
-abcdefgh";
+        let text = "abcdefgh\nabcdefgh";
         let view = InputView::build_textarea(cx, move |state| state.rows(4).default_value(text));
         let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -9267,9 +9274,15 @@ abcdefgh";
             view.input.update(cx, |state, cx| {
                 state.set_selected_range(2..2, cx);
                 assert!(state.active_selection().column_anchor.is_some());
-                state.replace_text_in_range(None, "XY", window, cx);
+                // "abcdcdefgh": the first four letters stay those of the row
+                // below, so column 4 has one x there in any font.
+                state.replace_text_in_range(None, "cd", window, cx);
                 // The layout still shows "abcdefgh": no column from it.
                 assert!(state.layout_outdated);
+                assert_eq!(state.active_selection().column_anchor, None);
+                // A move before the next paint keeps none either.
+                state.left(&MoveLeft, window, cx);
+                state.right(&MoveRight, window, cx);
                 assert_eq!(state.active_selection().column_anchor, None);
             });
         });
@@ -9277,7 +9290,7 @@ abcdefgh";
         visual.update(|window, cx| {
             view.input.update(cx, |state, cx| {
                 assert!(!state.layout_outdated);
-                // "abXYcdefgh": the caret is at column 4, and so is Down.
+                assert_eq!(state.cursor(), 4);
                 state.down(&MoveDown, window, cx);
                 assert_eq!(state.cursor(), 11 + 4);
             });
