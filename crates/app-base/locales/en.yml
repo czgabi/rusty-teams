@@ -4,6 +4,7 @@ meta:
 common:
   cancel: Cancel
   save: Save
+  upload: Upload
   close: Close
   delete: Delete
   ok: OK
@@ -34,6 +35,9 @@ notice:
   refused_org: "Sign-in to %{name} did not finish, so your home organization is open. Switch to %{name} again to retry."
   switch_org_in_call: "Switching organizations restarts the app. Leave the call first."
   switch_org_failed: "Couldn't switch to %{name}. Try again."
+  personal_reaction_unavailable: "Not available on personal Teams Free yet: reaction not sent"
+  personal_delete_unavailable: "Not available on personal Teams Free yet: message not deleted"
+  personal_reply_unavailable: "Not available on personal Teams Free yet: only plain chat messages can be sent"
 settings:
   search:
     no_results: No settings found
@@ -180,6 +184,8 @@ settings:
     weekend_detail: What Today shows in Work week when today is not a work day
     weekend_next: Show next week
     weekend_this: Show this week
+    open_expanded: Open meeting details in the full view
+    open_expanded_detail: A click on a meeting skips the small card
     work_hours_not_saved: Work hours were not saved to your mailbox.
     connect_in_settings: Connect Google in Settings › Calendar
     google_label: Google
@@ -558,6 +564,7 @@ calls:
     camera_on_first: Turn your camera on first
     noise_suppression: Noise suppression
     music_mode: Music mode
+    mic_level: Microphone level
     push_to_talk: Unmuted - release Ctrl+Space to mute
     hand_raised: Hand raised
     hand_position: "Hand %{position}"
@@ -618,7 +625,6 @@ calendar:
     teams_meeting: Microsoft Teams meeting
     google_meet: Google Meet
     series: Series
-    invited_you: "%{name} invited you."
     accepted: Accepted
     declined: Declined
     tentative: Tentative
@@ -632,6 +638,11 @@ calendar:
     entire_series: Entire series
     join_link: Join link
     tracking: Tracking
+    rsvp: RSVP
+    accepted_of: "%{accepted} of %{total} accepted"
+    you_responded: You responded "%{reply}"
+    more_people: "and %{count} more"
+    attendees: Attendees
     organizer: Organizer
     required: Required
     optional: Optional
@@ -777,12 +788,19 @@ auth:
     personal_account_unsupported: Personal Microsoft accounts are not supported yet. Sign in with a work or school account. The app checks again once a minute.
     live_unavailable: Live updates unavailable
     last_synced: "Last synced %{time}"
+  email_prompt:
+    title: Sign in to Teams
+    hint: Enter your email so the app can tell a work or school account from a personal one.
+    placeholder: Email address
+    continue: Continue
+    checking: Checking…
 shell:
   settings_and_more: Settings and more
 status_menu:
   guest_org: "%{name} (Guest)"
   view_account: View account
   sign_out: "Sign out"
+  switch_account: Switch account
   set_status_message: Set status message
   resume_notifications: Resume notifications
   chat_list: Chat list
@@ -895,3 +913,9 @@ regional:
     pl: Poland
     se: Sweden
     us: United States
+text_viewer:
+  too_large: "This file is too large to preview (over %{size})."
+  download: Download
+  open_in_browser: Open in browser
+  cant_preview: This file can't be previewed.
+  failed: "Could not load the file: %{detail}"

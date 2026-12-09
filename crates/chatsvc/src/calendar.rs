@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use session::{ApiResponse, Method, Request, Session};
 
@@ -23,7 +24,7 @@ pub use schedule::{
 const QUERY_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 const NAIVE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.f";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ResponseType {
     Organizer,
     Accepted,
@@ -33,7 +34,7 @@ pub enum ResponseType {
     NotResponded,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ShowAs {
     Free,
     Tentative,
@@ -43,7 +44,7 @@ pub enum ShowAs {
     WorkingElsewhere,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CalendarSource {
     #[default]
     Outlook,
@@ -68,7 +69,7 @@ impl CalendarSource {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AttendeeResponseCounts {
     pub accepted: u32,
     pub declined: u32,
@@ -82,7 +83,7 @@ impl AttendeeResponseCounts {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventAttendee {
     pub name: String,
     pub address: Option<String>,
@@ -90,7 +91,8 @@ pub struct EventAttendee {
     pub required: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CalendarEvent {
     pub object_id: String,
     pub subject: String,
@@ -184,7 +186,7 @@ impl Default for CalendarEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DialIn {
     pub toll_number: String,
     pub conference_id: String,
@@ -497,11 +499,18 @@ fn attendee_response(label: &str) -> ResponseType {
 }
 
 /// Attendee roster from Graph (`emailAddress{name,address}`) or Teams MT (`name`, `address`).
+/// Rooms and equipment (`type: resource`) are not people and are left out, as in the Google roster.
 pub fn attendees_from_entry(entry: &Value) -> Vec<EventAttendee> {
     let Some(list) = entry.get("attendees").and_then(Value::as_array) else {
         return Vec::new();
     };
     list.iter()
+        .filter(|attendee| {
+            !attendee
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("resource"))
+        })
         .filter_map(|attendee| {
             let address = attendee
                 .pointer("/emailAddress/address")
@@ -761,6 +770,19 @@ mod tests {
     use session::Scope;
 
     use super::*;
+
+    #[test]
+    fn rooms_are_not_attendees() {
+        let entry = serde_json::json!({"attendees": [
+            {"type": "required", "status": {"response": "accepted"},
+             "emailAddress": {"name": "Mara Lindqvist", "address": "mara@example.com"}},
+            {"type": "resource", "status": {"response": "accepted"},
+             "emailAddress": {"name": "Room 4.01", "address": "room401@example.com"}},
+        ]});
+        let attendees = attendees_from_entry(&entry);
+        assert_eq!(attendees.len(), 1);
+        assert_eq!(attendees[0].name, "Mara Lindqvist");
+    }
 
     struct Canned {
         statuses: Vec<u16>,

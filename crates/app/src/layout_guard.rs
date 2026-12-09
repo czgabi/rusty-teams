@@ -174,6 +174,7 @@ mod frames {
 
     use crate::app_state::{AppHandle, AppState, Mode, Selection};
     use crate::call::{ActiveCall, CallModel, ConsultCall, ZoomStep};
+    use crate::channel_files::DownloadSource;
     use crate::demo;
     use crate::render::{CODE_BLOCK_TAG, CODE_BODY_TAG, CODE_LINE_TAG, CODE_LINES_TAG};
     use crate::settings::select_selector;
@@ -181,6 +182,7 @@ mod frames {
     use crate::settings_section::SettingsSection;
     use crate::user_activity::UserInput;
     use crate::views::activity_panel::ACTIVITY_PROPOSALS_TAG;
+    use crate::views::call_mic_meter::MIC_LEVEL_TAG;
     use crate::views::call_transcript::TranscriptPanel;
     use crate::views::call_view::CHAT_PANEL_TAG;
     use crate::views::call_window::CALL_WINDOW_TAG;
@@ -208,6 +210,10 @@ mod frames {
     };
     use crate::views::forward_dialog::{FORWARD_CARD_TAG, FORWARD_PREVIEW_TAG};
     use crate::views::group_name::{GROUP_NAME_BUTTON, GROUP_NAME_FORM};
+    use crate::views::group_picture::{
+        GROUP_PICTURE_BUTTON, GROUP_PICTURE_DIALOG, GROUP_PICTURE_PREVIEW, GROUP_PICTURE_SAVE,
+        GROUP_PICTURE_UPLOAD,
+    };
     use crate::views::message_row::{
         BUBBLE_META_TAGS, BUBBLE_TAGS, IMPORTANCE_LABEL_TAG, bubble_padding_y, select_box_selector,
     };
@@ -229,6 +235,11 @@ mod frames {
     };
     use crate::views::sidebar::chat_row_selector;
     use crate::views::status_menu::{OWN_AVATAR_DISC, TITLE_AVATAR_SIZE};
+    use crate::views::text_viewer::{
+        TEXT_VIEWER_BODY_TAG, TEXT_VIEWER_CLOSE_TAG, TEXT_VIEWER_DOWNLOAD_TAG,
+        TEXT_VIEWER_HEADER_TAG, TEXT_VIEWER_NAME_TAG, TEXT_VIEWER_OPEN_TAG, open_text_viewer,
+        open_with_text_for_test,
+    };
     use crate::views::widgets::{
         COUNT_BADGE, RAIL_BADGE, badge_ink_centre, badge_pill, badge_selector, badge_text_origin,
         badge_text_selector, count_badge,
@@ -242,6 +253,8 @@ mod frames {
         ITEMS_SELECTOR, icon_selector, item_selector as menu_item_selector,
         label_selector as menu_label_selector,
     };
+    use std::rc::Rc;
+    use teams_core::{FileCard, FileKind};
 
     fn runway_margin(width: f32) -> f32 {
         ((width - COMFY_RUNWAY_WIDTH) / 2.).max(0.)
@@ -758,6 +771,7 @@ mod frames {
                 demo: true,
                 read_only: false,
                 demo_sync: None,
+                ..Default::default()
             };
             let state = cx.new(|_| AppState::new(store, mode));
             install_globals(&state, UserInput::new(), cx);
@@ -1593,6 +1607,99 @@ mod frames {
     }
 
     #[gpui_kit::test]
+    fn the_mic_level_row_sits_in_the_mic_menu_and_keys_pass_over_it(cx: &mut TestAppContext) {
+        let (handle, app) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|_, cx| {
+            app.update(cx, |state, cx| {
+                let mut call = gallery_call();
+                let device = |index: u16, name: &str| calling::AudioDevice {
+                    index,
+                    guid: format!("guard-{index}"),
+                    name: name.to_owned(),
+                };
+                call.model.apply(CallUpdate::Devices(calling::DeviceLists {
+                    inputs: vec![device(0, "Headset Microphone"), device(1, "USB Microphone")],
+                    outputs: vec![device(0, "Headset")],
+                }));
+                call.model.apply(CallUpdate::Levels {
+                    local: 0.1,
+                    remote: 0.0,
+                });
+                state.call = Some(call);
+                state.call_mic = calling::MicSettings::default();
+                cx.notify();
+            })
+        });
+        let lit = visual.update(|_, cx| app.read(cx).call.as_ref().unwrap().model.mic_level);
+        assert!(lit > 0, "the level lights segments");
+        let mut call_visual = call_window_context(&mut visual);
+        call_visual.simulate_resize(size(px(1280.), px(800.)));
+        collect(&mut call_visual, Some(MIC_CONTROLS));
+        let mic = call_visual
+            .debug_bounds(MIC_CONTROLS)
+            .expect("mic controls rendered");
+        let chevron = point(mic.right() - px(6.), mic.center().y);
+        call_visual.simulate_click(chevron, Default::default());
+        collect(&mut call_visual, Some(MIC_LEVEL_TAG));
+        let menu = call_visual.debug_bounds(MENU).expect("mic menu open");
+        let meter = call_visual
+            .debug_bounds(MIC_LEVEL_TAG)
+            .expect("mic level row rendered");
+        let mut found = Vec::new();
+        if !contains(menu, meter) {
+            found.push(format!(
+                "level row {} leaves the menu {}",
+                describe(meter),
+                describe(menu)
+            ));
+        }
+        let rows = menu_rows(&mut call_visual);
+        let own = rows
+            .iter()
+            .find(|row| contains(row.item, meter))
+            .map(|row| row.index);
+        assert!(own.is_some(), "the level row sits in a menu row");
+        for row in rows.iter().filter(|row| Some(row.index) != own) {
+            if overlaps(row.item, meter) {
+                found.push(format!(
+                    "level row {} overlaps menu row {} {}",
+                    describe(meter),
+                    row.index,
+                    describe(row.item)
+                ));
+            }
+        }
+        let above = rows
+            .iter()
+            .filter(|row| row.item.bottom() <= meter.top())
+            .count();
+        assert!(above >= 4, "the level row sits under the microphones");
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        // First key: the label. Then Default device, the two microphones,
+        // and past the level row the automatic sensitivity switch.
+        for _ in 0..5 {
+            call_visual.simulate_keystrokes("down");
+        }
+        // The pointer resting on the level row does not take the pick away.
+        call_visual.simulate_mouse_move(meter.center(), None, Default::default());
+        call_visual.simulate_keystrokes("enter");
+        call_visual.run_until_parked();
+        let picked = visual.update(|_, cx| app.read(cx).call_mic.auto_gain);
+        visual.update(|_, cx| {
+            app.update(cx, |state, cx| {
+                state.call = None;
+                cx.notify();
+            })
+        });
+        assert!(
+            !picked,
+            "arrow keys and the pointer must pass over the level row"
+        );
+    }
+
+    #[gpui_kit::test]
     fn the_typing_bubble_stays_put_when_an_own_message_arrives(cx: &mut TestAppContext) {
         let (handle, app) = mount(cx);
         let mut visual = VisualTestContext::from_window(handle, cx);
@@ -2366,6 +2473,56 @@ mod frames {
         assert_eq!(title.as_deref(), Some("Release planninx y"));
     }
 
+    #[gpui_kit::test]
+    fn the_group_picture_dialog_centres_the_picture_above_upload_and_save(cx: &mut TestAppContext) {
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.select(Selection::Chat(MEMBERS_CHAT.to_owned()), cx)
+            })
+        });
+        collect(&mut visual, Some(GROUP_PICTURE_BUTTON));
+        let button = visual
+            .debug_bounds(GROUP_PICTURE_BUTTON)
+            .expect("group picture button rendered");
+        visual.simulate_click(button.center(), Default::default());
+        collect(&mut visual, Some(GROUP_PICTURE_DIALOG));
+        let dialog = visual
+            .debug_bounds(GROUP_PICTURE_DIALOG)
+            .expect("group picture dialog open");
+        let preview = visual.debug_bounds(GROUP_PICTURE_PREVIEW).expect("preview");
+        let upload = visual.debug_bounds(GROUP_PICTURE_UPLOAD).expect("upload");
+        let save = visual.debug_bounds(GROUP_PICTURE_SAVE).expect("save");
+        let inside = |part: Bounds<Pixels>| {
+            part.left() >= dialog.left() - px(TOLERANCE)
+                && part.right() <= dialog.right() + px(TOLERANCE)
+                && part.top() >= dialog.top() - px(TOLERANCE)
+                && part.bottom() <= dialog.bottom() + px(TOLERANCE)
+        };
+        for (name, part) in [("preview", preview), ("upload", upload), ("save", save)] {
+            assert!(
+                inside(part),
+                "{name} {part:?} outside the dialog {dialog:?}"
+            );
+        }
+        let off_centre = f32::from(preview.center().x - dialog.center().x).abs();
+        assert!(off_centre <= 1., "preview {off_centre}px off centre");
+        assert!(
+            upload.top() >= preview.bottom() && save.top() >= preview.bottom(),
+            "buttons {upload:?} {save:?} overlap the preview {preview:?}"
+        );
+        assert!(
+            upload.right() < save.left(),
+            "upload {upload:?} not left of save {save:?}"
+        );
+        assert!(
+            (f32::from(upload.left() - dialog.left())).abs() <= 1.
+                && (f32::from(dialog.right() - save.right())).abs() <= 1.,
+            "upload {upload:?} and save {save:?} not at the dialog edges {dialog:?}"
+        );
+    }
+
     const FORWARD_CHAT: &str = "demo-chat-release";
     const FORWARD_FOOTER_TAGS: [&str; 4] = [
         FORWARD_FOOTER_TAG,
@@ -2396,6 +2553,84 @@ mod frames {
                 .map(|record| record.message_id.clone())
                 .collect()
         })
+    }
+
+    const TEXT_VIEWER_TAGS: [&str; 6] = [
+        TEXT_VIEWER_HEADER_TAG,
+        TEXT_VIEWER_NAME_TAG,
+        TEXT_VIEWER_CLOSE_TAG,
+        TEXT_VIEWER_BODY_TAG,
+        TEXT_VIEWER_OPEN_TAG,
+        TEXT_VIEWER_DOWNLOAD_TAG,
+    ];
+
+    #[gpui_kit::test]
+    fn text_viewer_long_name_and_refusal_buttons_stay_apart(cx: &mut TestAppContext) {
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let card = FileCard {
+            name: format!("{}.exe", "long-file-name-".repeat(14)),
+            kind: FileKind::Other,
+            content_type: None,
+            size: Some(5 * 1024 * 1024),
+            open_url: "https://example.invalid/file.exe".to_owned(),
+        };
+        visual.update(|window, cx| {
+            open_text_viewer(
+                state,
+                card,
+                DownloadSource::Share,
+                Rc::new(|_, _| {}),
+                window,
+                cx,
+            )
+        });
+        for (width, height) in SIZES {
+            visual.simulate_resize(size(px(width), px(height)));
+            let window = Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(width), px(height)),
+            };
+            collect(&mut visual, Some(TEXT_VIEWER_DOWNLOAD_TAG));
+            let tags: Vec<Tag> = TEXT_VIEWER_TAGS
+                .iter()
+                .filter_map(|path| visual.debug_bounds(path).map(|bounds| (*path, bounds)))
+                .collect();
+            let found: Vec<String> = violations(&tags, window, &TEXT_VIEWER_TAGS)
+                .into_iter()
+                .map(|(key, message)| format!("text-viewer@{width}x{height}:{key}: {message}"))
+                .collect();
+            assert!(found.is_empty(), "{}", found.join("\n"));
+        }
+    }
+
+    /// GPUI's list forgets row heights on a width change; the viewer re-estimates them so the
+    /// scrollbar thumb does not shrink as rows get drawn.
+    #[gpui_kit::test]
+    fn text_viewer_scrollbar_counts_rows_not_yet_drawn(cx: &mut TestAppContext) {
+        let (handle, _state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let list = visual.update(|window, cx| {
+            open_with_text_for_test("x\n".repeat(1000).into_bytes(), window, cx)
+        });
+        let expected = 1000. * app_ui_kit::render::CODE_ROW_HEIGHT;
+        let mut widths = Vec::new();
+        for (width, height) in [(1280., 800.), (900., 700.)] {
+            visual.simulate_resize(size(px(width), px(height)));
+            for _ in 0..3 {
+                visual.run_until_parked();
+                visual.update(|window, _| window.refresh());
+            }
+            let total =
+                f32::from(list.max_offset_for_scrollbar().y + list.viewport_bounds().size.height);
+            assert!(
+                (total - expected).abs() < 40.,
+                "{width}x{height}: scrollbar content {total}, expected about {expected}"
+            );
+            widths.push(list.viewport_bounds().size.width);
+        }
+        // The second size must narrow the list, or the width-change wipe goes untested.
+        assert_ne!(widths[0], widths[1], "the resize kept the list width");
     }
 
     #[gpui_kit::test]
@@ -3972,6 +4207,23 @@ mod frames {
         assert_switch_rows_named(
             &mut call_window,
             &[gain_label(), noise_label(), "Music mode".into()],
+        );
+    }
+
+    /// The level row has no text, so it carries its own accessible name.
+    #[gpui_kit::test]
+    fn mic_menu_level_row_has_an_accessible_name(cx: &mut TestAppContext) {
+        let _english = english_ui();
+        let (mut call_window, _app) = open_mic_menu(cx);
+        collect(&mut call_window, Some(MIC_LEVEL_TAG));
+        let level = menu_item(&mut call_window, "Microphone level")
+            .expect("the mic level row has no accessible name");
+        let meter = call_window
+            .debug_bounds(MIC_LEVEL_TAG)
+            .expect("mic level row rendered");
+        assert!(
+            contains(level.bounds(), meter),
+            "the accessible name sits on another row"
         );
     }
 

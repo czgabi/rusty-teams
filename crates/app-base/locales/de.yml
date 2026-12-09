@@ -4,6 +4,7 @@ meta:
 common:
   cancel: Abbrechen
   save: Speichern
+  upload: Hochladen
   close: Schliessen
   delete: Löschen
   ok: OK
@@ -34,6 +35,9 @@ notice:
   refused_org: "Die Anmeldung bei %{name} wurde nicht abgeschlossen, darum ist deine Stammorganisation geöffnet. Wechsle erneut zu %{name}, um es nochmal zu versuchen."
   switch_org_in_call: "Der Wechsel der Organisation startet die App neu. Verlasse zuerst den Anruf."
   switch_org_failed: "Wechsel zu %{name} nicht möglich. Versuche es erneut."
+  personal_reaction_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Reaktion nicht gesendet"
+  personal_delete_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Nachricht nicht gelöscht"
+  personal_reply_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Es können nur einfache Chat-Nachrichten gesendet werden"
 settings:
   search:
     no_results: Keine Einstellungen gefunden
@@ -180,6 +184,8 @@ settings:
     weekend_detail: "Was Heute in der Arbeitswoche zeigt, wenn heute kein Arbeitstag ist"
     weekend_next: Nächste Woche zeigen
     weekend_this: Diese Woche zeigen
+    open_expanded: Besprechungsdetails in der vollen Ansicht öffnen
+    open_expanded_detail: Ein Klick auf eine Besprechung überspringt die kleine Karte
     work_hours_not_saved: Die Arbeitszeit wurde nicht im Postfach gespeichert.
     connect_in_settings: Google unter Einstellungen › Kalender verbinden
     google_label: Google
@@ -558,6 +564,7 @@ calls:
     camera_on_first: Kamera zuerst einschalten
     noise_suppression: Rauschunterdrückung
     music_mode: Musikmodus
+    mic_level: Mikrofonpegel
     push_to_talk: Entstummt – Strg+Leertaste loslassen zum Stummschalten
     hand_raised: Hand gehoben
     hand_position: "Hand %{position}"
@@ -618,7 +625,6 @@ calendar:
     teams_meeting: Microsoft Teams-Besprechung
     google_meet: Google Meet
     series: Serie
-    invited_you: "%{name} hat dich eingeladen."
     accepted: Angenommen
     declined: Abgelehnt
     tentative: Mit Vorbehalt
@@ -632,6 +638,11 @@ calendar:
     entire_series: Ganze Serie
     join_link: Beitrittslink
     tracking: Nachverfolgung
+    rsvp: Antworten
+    accepted_of: "%{accepted} von %{total} angenommen"
+    you_responded: Du hast „%{reply}“ geantwortet
+    more_people: "und %{count} weitere"
+    attendees: Teilnehmende
     organizer: Organisator
     required: Erforderlich
     optional: Optional
@@ -777,12 +788,19 @@ auth:
     personal_account_unsupported: Persönliche Microsoft-Konten werden noch nicht unterstützt. Melde dich mit einem Arbeits- oder Schulkonto an. Die App prüft etwa einmal pro Minute erneut.
     live_unavailable: Live-Updates nicht verfügbar
     last_synced: "Zuletzt synchronisiert %{time}"
+  email_prompt:
+    title: Bei Teams anmelden
+    hint: Gib deine E-Mail-Adresse ein, damit die App ein Arbeits- oder Schulkonto von einem persönlichen Konto unterscheiden kann.
+    placeholder: E-Mail-Adresse
+    continue: Weiter
+    checking: Wird geprüft…
 shell:
   settings_and_more: Einstellungen und mehr
 status_menu:
   guest_org: "%{name} (Gast)"
   view_account: Konto anzeigen
   sign_out: "Abmelden"
+  switch_account: Konto wechseln
   set_status_message: Statusmeldung festlegen
   resume_notifications: Benachrichtigungen fortsetzen
   chat_list: Chatliste
@@ -895,3 +913,9 @@ regional:
     pl: Polen
     se: Schweden
     us: Vereinigte Staaten
+text_viewer:
+  too_large: "Diese Datei ist zu gross für die Vorschau (über %{size})."
+  download: Herunterladen
+  open_in_browser: Im Browser öffnen
+  cant_preview: Für diese Datei gibt es keine Vorschau.
+  failed: "Die Datei konnte nicht geladen werden: %{detail}"

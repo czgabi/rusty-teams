@@ -12,6 +12,7 @@ use super::calendar_view::CalendarView;
 use super::call_pop_out::zoom_listener;
 use super::calls_page::CallsPage;
 use super::chat_pop_out;
+use super::cold_start_email::ColdStartEmailPrompt;
 use super::connection_banner::render_connection_banner;
 use super::conversation::{ConversationView, hosted_conversation};
 use super::dialog_overlay::render_task_dialog;
@@ -239,6 +240,8 @@ pub struct AppShell {
     open_target: Option<OpenTarget>,
     update: UpdateStatus,
     splash: Splash,
+    /// Cold-start email prompt (ADR 0031); `Some` only while [`Mode::needs_email_prompt`] holds.
+    email_prompt: Option<Entity<ColdStartEmailPrompt>>,
     toasts: NoticeToasts,
     user_input: Arc<UserInput>,
     _subscription: Subscription,
@@ -496,6 +499,13 @@ impl AppShell {
         let closing = notifications.clone();
         window.on_window_should_close(cx, move |_, cx| main_window_may_close(&closing, cx));
         let sidebar_width = sidebar_width::load(&state.read(cx).store);
+        // Cold start (ADR 0031): no account context and no existing Work browser profile yet,
+        // so ask for an email before any browser/backend starts.
+        let email_prompt = state
+            .read(cx)
+            .mode
+            .needs_email_prompt
+            .then(|| cx.new(|cx| ColdStartEmailPrompt::new(state.clone(), window, cx)));
         let mut shell = AppShell {
             state,
             rail,
@@ -526,6 +536,7 @@ impl AppShell {
             open_target,
             update: UpdateStatus::UpToDate,
             splash: Splash::default(),
+            email_prompt,
             toasts: NoticeToasts::default(),
             user_input,
             _subscription: subscription,
@@ -957,7 +968,7 @@ impl AppShell {
         };
         self.switcher = None;
         let app = self.state.clone();
-        let viewer = cx.new(|cx| ImageViewer::new(app, request, window, cx));
+        let viewer = cx.new(|cx| ImageViewer::new(app, request, true, window, cx));
         cx.subscribe_in(
             &viewer,
             window,
@@ -1039,6 +1050,11 @@ impl AppShell {
 
 impl AppShell {
     fn render_splash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.state.read(cx).mode.needs_email_prompt {
+            // The cold-start email prompt (ADR 0031) owns the screen instead; there is no
+            // backend/browser running yet for the splash's connection/browser-sign-in facts.
+            return None;
+        }
         let phase = if self.splash.is_up() {
             let opening = self.conversation.read(cx).opening_title();
             let state = self.state.read(cx);
@@ -1383,6 +1399,7 @@ impl Render for AppShell {
                                 let signing_in = matches!(
                                     state.connection,
                                     crate::backend::ConnectionState::LoginRequired
+                                        | crate::backend::ConnectionState::UnsupportedAccount
                                 ) || matches!(
                                     state.browser_sign_in,
                                     crate::browser_sign_in::BrowserSignInState::AwaitingSignIn
@@ -1652,6 +1669,7 @@ impl Render for AppShell {
                     )),
             )
             .children(splash)
+            .children(self.email_prompt.clone())
             .children(self.image_viewer.clone())
             .children(self.switcher.clone())
             .children(render_task_dialog(self.state.read(cx), cx))

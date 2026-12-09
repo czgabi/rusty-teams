@@ -1951,7 +1951,11 @@ impl NotificationCenter {
     }
 
     fn show_demo_toasts(&mut self, cx: &mut Context<Self>) {
+        let channels = self.app.read(cx).mode.capabilities().teams_and_channels;
         for incoming in demo_incoming() {
+            if !channels && matches!(incoming.kind, ChatKind::Channel { .. }) {
+                continue;
+            }
             let decision = Decision {
                 toast: true,
                 sound: false,

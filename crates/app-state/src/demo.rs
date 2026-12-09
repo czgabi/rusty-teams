@@ -26,7 +26,7 @@ use crate::message_actions::ForwardSource;
 static SEARCHABLE_GIFS: OnceLock<Vec<Gif>> = OnceLock::new();
 
 pub const DEMO_USER_ID: &str = "demo-me";
-const DEMO_USER_NAME: &str = "Dana Demo";
+pub(crate) const DEMO_USER_NAME: &str = "Dana Demo";
 const DEMO_USER_EMAIL: &str = "dana.demo@example.com";
 const DEMO_TIME_ZONE: &str = "W. Europe Standard Time";
 const PHOTO_SIZE: usize = 48;
@@ -867,7 +867,7 @@ pub fn activity_snapshot() -> ActivitySnapshot {
     }
 }
 
-pub fn seed(store: &Store) {
+fn seed_chats(store: &Store) {
     let chats: Vec<ChatRecord> = demo_chats()
         .into_iter()
         .map(|demo| ChatRecord {
@@ -895,6 +895,22 @@ pub fn seed(store: &Store) {
     for chat_id in MUTED_CHATS {
         let _ = store.set_chat_muted(chat_id, true);
     }
+}
+
+/// Personal demo: chats and messages only — no Teams/channel fixtures (ADR 0031).
+pub fn seed_personal(store: &Store) {
+    seed_chats(store);
+    let _ = store.set_meta("me_user_id", DEMO_USER_ID);
+    let _ = store.set_meta("me_display_name", DEMO_USER_NAME);
+    let _ = store.upsert_messages(&release_messages());
+    let _ = store.upsert_messages(&unread_messages());
+    let _ = store.upsert_messages(&priority_messages());
+    let _ = store.upsert_messages(&notes_messages());
+    let _ = store.set_meta("demo_personal", "1");
+}
+
+pub fn seed(store: &Store) {
+    seed_chats(store);
     let teams: Vec<TeamRecord> = DEMO_TEAMS
         .iter()
         .map(|(id, name, _)| TeamRecord {
@@ -2489,8 +2505,29 @@ fn shared_channel_messages(
             ),
             &format!("[{}]", reference("Rollout-Plan.pdf", 2_306_867)),
         ),
+        with_attachments(
+            message(
+                channel,
+                "t9",
+                None,
+                mara,
+                at(21, 9, 0),
+                "<p>The export parser.</p>",
+                "[]",
+                false,
+            ),
+            &format!(
+                "[{},{},{}]",
+                reference("parser.rs", 640),
+                reference("Dockerfile.dev", 380),
+                reference("tool.exe", 5_242_880)
+            ),
+        ),
     ]
 }
+
+/// The text the viewer shows for the demo file `parser.rs`.
+pub const DEMO_FILE_TEXT: &str = "use std::collections::HashMap;\n\n/// Counts the words in `text`. This comment is long on purpose, so that the viewer has a line to wrap over several rows.\nfn count_words(text: &str) -> HashMap<&str, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        *counts.entry(word).or_insert(0) += 1;\n    }\n    counts\n}\n\nfn main() {\n    let counts = count_words(\"to be or not to be\");\n    println!(\"{} distinct words\", counts.len());\n}\n";
 
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
@@ -2572,6 +2609,14 @@ fn encode_png(palette: &Palette) -> Vec<u8> {
             palette.background
         }
     })
+}
+
+/// A new url for a picture set on a demo group, never fetched: each change gets its own cache key.
+pub(crate) fn new_group_picture_url() -> String {
+    format!(
+        "https://eu-prod.asyncgw.teams.microsoft.com/v1/objects/0-demo-{}/views/avatar_fullsize",
+        Utc::now().timestamp_millis()
+    )
 }
 
 /// A rocket over a dusk sky, the kind of picture a team sets on its group chat.
