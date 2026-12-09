@@ -101,10 +101,10 @@ const DEMO_UPLOAD_STEP: Duration = Duration::from_millis(120);
 const DEMO_FAILURE_STEP: u8 = 6;
 const HISTORY_LIMIT: usize = 200;
 const PASTE_HINT_DURATION: Duration = Duration::from_secs(4);
-/// The reply strip's pop when the quote moves to another message: it grows by `REPLY_POP_INSET` on every side and
-/// settles back, a small scale pop GPUI cannot draw as a real transform.
+/// The reply strip's pop when the quote moves to another message: its backdrop grows by `REPLY_POP_INSET` on every
+/// side into space the strip keeps free and settles back, a small scale pop GPUI cannot draw as a real transform.
 const REPLY_POP: Duration = Duration::from_millis(180);
-const REPLY_POP_INSET: f32 = 2.5;
+const REPLY_POP_INSET: f32 = 1.5;
 const IMAGE_TOKEN_PREFIX: &str = "image-";
 
 pub fn bind_keys(cx: &mut App) {

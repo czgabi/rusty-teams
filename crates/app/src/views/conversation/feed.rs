@@ -210,7 +210,12 @@ impl ConversationView {
         composer.update(cx, |composer, cx| {
             match &kept {
                 Some(outgoing) => composer.restore(outgoing, window, cx),
-                None if changed => composer.set_text("", window, cx),
+                // Another thread without a kept draft starts empty: its quote starts a reply rather than moving
+                // the previous thread's quote (which would pop the strip).
+                None if changed => {
+                    composer.set_text("", window, cx);
+                    composer.set_reply(None, cx);
+                }
                 None => {}
             }
             if quote.is_some() || kept.is_none() {

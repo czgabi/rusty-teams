@@ -2114,7 +2114,9 @@ two https://c.d"
 
 #[test]
 fn reply_pop_counts_only_moves_from_one_quoted_message_to_another() {
-    let (start, later) = (std::time::Instant::now(), std::time::Instant::now());
+    // Two distinct instants, so the assertions can tell which change set the time.
+    let start = std::time::Instant::now();
+    let later = start + std::time::Duration::from_millis(1);
     // A reply that starts from nothing does not pop.
     assert_eq!(next_reply_pop((0, None), None, Some("a"), start), (0, None));
     // Quoting the same message again, or dropping the quote, does not pop.

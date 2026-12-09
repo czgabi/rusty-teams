@@ -239,14 +239,19 @@ impl Composer {
         let reply = self.reply.as_ref()?;
         let (pop_serial, popped_at) = self.reply_pop;
         let popping = popped_at.is_some_and(|at| at.elapsed() < REPLY_POP) && !cx.reduce_motion();
-        let strip = h_flex()
+        // The content never moves or resizes (no re-ellipsizing, stable ids for the close button); only the
+        // backdrop behind it pops. The slot keeps `REPLY_POP_INSET` free around the resting backdrop, so the pop
+        // stays inside it.
+        let inset = px(REPLY_POP_INSET);
+        let content = h_flex()
             .absolute()
-            .inset_0()
+            .top(inset)
+            .bottom(inset)
+            .left(inset)
+            .right(inset)
             .gap(px(12.))
             .items_center()
             .px(px(12.))
-            .rounded(theme::radius(10.))
-            .bg(theme::row_hover())
             .child(icon(IconName::Undo2, 14., theme::accent_text()))
             .child(
                 v_flex()
@@ -282,29 +287,38 @@ impl Composer {
                     .child(icon(IconName::Close, 14., theme::text_muted()))
                     .on_click(cx.listener(|this, _, _, cx| this.set_reply(None, cx))),
             );
-        // The strip sits absolutely in a fixed slot, so the pop grows it outward without moving the layout around it.
-        let strip = if popping {
-            strip
+        let backdrop = div()
+            .absolute()
+            .top(inset)
+            .bottom(inset)
+            .left(inset)
+            .right(inset)
+            .rounded(theme::radius(10.))
+            .bg(theme::row_hover());
+        let backdrop = if popping {
+            backdrop
                 .with_animation(
                     ElementId::Name(format!("reply-pop-{pop_serial}").into()),
                     Animation::new(REPLY_POP),
-                    |strip, delta| {
-                        let inset = px(-REPLY_POP_INSET * reply_pop_curve(delta));
-                        strip.top(inset).bottom(inset).left(inset).right(inset)
+                    |backdrop, delta| {
+                        let inset = px(REPLY_POP_INSET * (1. - reply_pop_curve(delta)));
+                        backdrop.top(inset).bottom(inset).left(inset).right(inset)
                     },
                 )
                 .into_any_element()
         } else {
-            strip.into_any_element()
+            backdrop.into_any_element()
         };
+        // Same footprint as the 52 px strip with its 8 px gap below, the free edge included.
         Some(
             div()
                 .relative()
                 .flex_none()
                 .w_full()
-                .h(px(52.))
-                .mb(px(8.))
-                .child(strip),
+                .h(px(52. + 2. * REPLY_POP_INSET))
+                .mb(px(8. - 2. * REPLY_POP_INSET))
+                .child(backdrop)
+                .child(content),
         )
     }
 }
