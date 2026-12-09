@@ -7,7 +7,7 @@ use crate::app_state::{Selection, selection_title};
 use crate::chat_settings_actions::shown_receipt;
 use crate::data::{existing_one_on_one, is_one_on_one, others};
 use crate::notice::short_error;
-use crate::people::{local_names, resolve_names};
+use crate::people::{Names, local_names, local_names_fingerprint, stored_names};
 use crate::read_state::{ReadTrigger, late_divider, plan_read};
 use crate::rows::{
     Delivery, MessageRow, Receipt, Row, RowContext, StartInfo, assign_series, changed_indices,
@@ -69,6 +69,7 @@ impl ConversationView {
             title,
             mode,
             loaded_count: 0,
+            oldest_loaded: None,
             has_older: false,
             more_cached: false,
             loading_older: false,
@@ -92,8 +93,12 @@ impl ConversationView {
         self.notice = None;
         self.scheduled_failure = None;
         self.app.update(cx, |state, cx| state.refresh_scheduled(cx));
+        // The sync state is set before the one reset build, so it already shows the loading rows.
+        let fetch = self.begin_fetch(cx);
         self.rebuild(true, cx);
-        self.start_fetch(cx);
+        if let Some(generation) = fetch {
+            self.launch_fetch(generation, cx);
+        }
         self.mark_read(ReadTrigger::Open, cx);
         self.refresh_pin_previews(cx);
         self.pinned_posts_expanded = false;
@@ -522,10 +527,49 @@ impl ConversationView {
         }
         state.engine.as_ref()?.first_unread_message_id(chat_id)
     }
+    pub(super) fn my_user_id(&self, cx: &App) -> Option<String> {
+        let mut constants = self.row_constants.borrow_mut();
+        if constants.my_user_id.is_none() {
+            // Not kept while unknown: it appears once sign-in finishes.
+            constants.my_user_id = self.app.read(cx).store.meta(META_USER_ID).ok().flatten();
+        }
+        constants.my_user_id.clone()
+    }
+    pub(super) fn skin_tone(&self, cx: &App) -> u8 {
+        *self
+            .row_constants
+            .borrow_mut()
+            .skin_tone
+            .get_or_insert_with(|| teams_core::skin_tone(&self.app.read(cx).store))
+    }
+    pub(super) fn known_names(&self, cx: &App) -> Arc<HashMap<String, String>> {
+        let mut constants = self.row_constants.borrow_mut();
+        let (names, _) = constants.names.get_or_insert_with(|| {
+            let app = self.app.read(cx);
+            let fingerprint =
+                local_names_fingerprint(app.directory.me.as_ref(), &app.sidebar.chats);
+            (Arc::new(local_names(app)), fingerprint)
+        });
+        names.clone()
+    }
+    /// Reads `my_user_id` and the skin tone again on next use. The names are rebuilt only when
+    /// `me` or a chat member changed, not on every unread or preview change of the chat list.
+    pub(super) fn forget_row_constants(&self, cx: &App) {
+        let mut constants = self.row_constants.borrow_mut();
+        constants.my_user_id = None;
+        constants.skin_tone = None;
+        if let Some((_, fingerprint)) = constants.names {
+            let app = self.app.read(cx);
+            if local_names_fingerprint(app.directory.me.as_ref(), &app.sidebar.chats) != fingerprint
+            {
+                constants.names = None;
+            }
+        }
+    }
     pub(super) fn row_context(&self, cx: &App) -> RowContext {
         let now = Local::now();
+        let names = Names::new(self.known_names(cx));
         let app = self.app.read(cx);
-        let names = local_names(app);
         let card_overrides = self
             .current
             .as_ref()
@@ -542,12 +586,12 @@ impl ConversationView {
         RowContext {
             offset: app_base::format::Zone::Local,
             today: now.date_naive(),
-            my_user_id: app.store.meta(META_USER_ID).ok().flatten(),
+            my_user_id: self.my_user_id(cx),
             names,
             pending_reactions: self.pending_reactions.clone(),
             card_overrides,
             translation,
-            skin_tone: teams_core::skin_tone(&app.store),
+            skin_tone: self.skin_tone(cx),
             meeting: self.meeting_info(app),
         }
     }
@@ -682,13 +726,11 @@ impl ConversationView {
     }
     pub(super) fn rebuild_plan(&self, reset: bool, cx: &App) -> Option<RebuildPlan> {
         let current = self.current.as_ref()?;
-        let limit = if reset {
-            current.loaded_limit
-        } else {
-            current
-                .loaded_limit
-                .max(current.loaded_count + GROWTH_HEADROOM)
-        };
+        // The window grows only when older rows are asked for (`loaded_limit`) or new ones arrive
+        // (`keep_from`), never by itself on each rebuild.
+        let limit = current.loaded_limit;
+        let keep_from = current.oldest_loaded.filter(|_| !reset);
+        let scrolled_up = keep_from.is_some() && self.scroller.read(cx).is_scrolled_up();
         let thread_root = match &current.mode {
             ViewMode::Thread(root_id) => Some(root_id.clone()),
             ViewMode::Flat | ViewMode::ThreadList => None,
@@ -711,6 +753,8 @@ impl ConversationView {
             syncing_messages: current.sync.messages,
             can_load_older: self.app.read(cx).engine.is_some(),
             start: self.start_info(cx),
+            keep_from,
+            scrolled_up,
         })
     }
     pub(super) fn complete_context(&self, records: &[MessageRecord], cx: &App) -> RowContext {
@@ -723,15 +767,15 @@ impl ConversationView {
             .chain(forward_sender_ids(records))
             .filter(|user_id| !context.names.contains_key(user_id))
             .collect();
-        for (user_id, name) in resolve_names(self.app.read(cx), &unnamed_ids) {
-            context.names.entry(user_id).or_insert(name);
+        // `context.names` already holds every locally known name, so only the store is left.
+        for (user_id, name) in stored_names(&self.app.read(cx).store, &unnamed_ids) {
+            context.names.insert_missing(user_id, name);
         }
         for record in records {
-            if let (Some(user_id), Some(name)) = (&record.sender_id, &record.sender_name) {
-                context
-                    .names
-                    .entry(user_id.clone())
-                    .or_insert_with(|| name.clone());
+            if let (Some(user_id), Some(name)) = (&record.sender_id, &record.sender_name)
+                && !context.names.contains_key(user_id)
+            {
+                context.names.insert_missing(user_id.clone(), name.clone());
             }
         }
         context
@@ -752,6 +796,11 @@ impl ConversationView {
         current.loaded_limit = plan.limit;
         if plan.thread_root.is_none() {
             current.loaded_count = records.len();
+        }
+        if plan.thread_root.is_none() && plan.window.is_none() {
+            // Rows kept past the limit because new ones arrived count as loaded from now on.
+            current.loaded_limit = current.loaded_limit.max(records.len());
+            current.oldest_loaded = records.first().map(|record| record.created_at);
         }
         current.has_older = built.has_older;
         current.more_cached = loaded.more_cached;
@@ -895,19 +944,47 @@ impl ConversationView {
         cx.notify();
     }
     pub(super) fn start_fetch(&mut self, cx: &mut Context<Self>) {
-        let state = self.app.read(cx);
-        let (engine, demo_sync) = (state.engine.clone(), state.mode.demo_sync);
-        if engine.is_none() && demo_sync.is_none() {
-            return;
-        }
-        let Some(current) = self.current.as_mut() else {
+        let Some(generation) = self.begin_fetch(cx) else {
             return;
         };
+        self.launch_fetch(generation, cx);
+        // Only an empty transcript looks different while syncing: it shows the loading rows.
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.sync.empty_cache)
+        {
+            self.rebuild(false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+    /// Marks the open conversation as syncing; [`Self::launch_fetch`] starts the request.
+    pub(super) fn begin_fetch(&mut self, cx: &App) -> Option<u64> {
+        let state = self.app.read(cx);
+        if state.engine.is_none() && state.mode.demo_sync.is_none() {
+            return None;
+        }
+        let current = self.current.as_mut()?;
         if current.fetched {
-            return;
+            return None;
         }
         current.fetched = true;
-        let is_chat = matches!(current.selection, Selection::Chat(_));
+        if current.sync.failed {
+            self.notice = None;
+        }
+        current.sync = SyncProgress {
+            messages: true,
+            receipts: matches!(current.selection, Selection::Chat(_)),
+            started_at: Utc::now(),
+            ..SyncProgress::default()
+        };
+        self.sync_generation += 1;
+        Some(self.sync_generation)
+    }
+    pub(super) fn launch_fetch(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let state = self.app.read(cx);
+        let (engine, demo_sync) = (state.engine.clone(), state.mode.demo_sync);
         let newest_cached = self
             .rows
             .borrow()
@@ -922,20 +999,11 @@ impl ConversationView {
             })
             .map(|message| message.created_at)
             .max();
-        let current = self.current.as_mut().expect("checked above");
-        if current.sync.failed {
-            self.notice = None;
-        }
-        current.sync = SyncProgress {
-            messages: true,
-            receipts: is_chat,
-            empty_cache: newest_cached.is_none(),
-            newest_cached,
-            started_at: Utc::now(),
-            ..SyncProgress::default()
+        let Some(current) = self.current.as_mut() else {
+            return;
         };
-        self.sync_generation += 1;
-        let generation = self.sync_generation;
+        current.sync.empty_cache = newest_cached.is_none();
+        current.sync.newest_cached = newest_cached;
         let conversation_id = current.selection.conversation_id().to_owned();
         match (engine, demo_sync) {
             (Some(engine), _) => {
@@ -952,8 +1020,6 @@ impl ConversationView {
             (None, None) => {}
         }
         self.schedule_progress(generation, cx);
-        self.rebuild(false, cx);
-        self.mark_read(ReadTrigger::Incoming, cx);
         self.refresh_receipts(generation, cx);
     }
     pub(super) fn simulate_sync(
@@ -1042,7 +1108,9 @@ impl ConversationView {
             Ok(Err(error)) => self.fail_sync(generation, short_error(&error), cx),
             Err(error) => self.fail_sync(generation, short_error(&error), cx),
         }
-        self.rebuild(false, cx);
+        // Off the UI thread. Each rebuild bumps the generation, so of this one and the
+        // MessagesChanged rebuild of the same fetch, whichever starts later is applied.
+        self.rebuild_in_background(cx);
         self.settle_progress(generation, cx);
     }
     pub(super) fn fail_sync(&mut self, generation: u64, error: String, cx: &mut Context<Self>) {
@@ -1089,7 +1157,7 @@ impl ConversationView {
         let Some(newest_cached) = newest_cached else {
             return;
         };
-        let Some(my_user_id) = self.row_context(cx).my_user_id else {
+        let Some(my_user_id) = self.my_user_id(cx) else {
             return;
         };
         let store = self.app.read(cx).store.clone();
@@ -1103,11 +1171,15 @@ impl ConversationView {
         if current.first_unread.is_some() || sending || current.mode != ViewMode::Flat {
             return;
         }
-        let limit = current
-            .loaded_limit
-            .max(current.loaded_count + GROWTH_HEADROOM);
+        // What arrived is the newest, so the newest `loaded_limit` rows hold it. Only when more
+        // than that arrived does the divider go to the oldest of them, where the window starts
+        // unless the user is scrolled up (see `window_load`).
         let records = store
-            .messages(current.selection.conversation_id(), None, limit)
+            .messages(
+                current.selection.conversation_id(),
+                None,
+                current.loaded_limit,
+            )
             .unwrap_or_default();
         current.first_unread = late_divider(
             records.iter().map(|record| {
@@ -1282,7 +1354,7 @@ impl ConversationView {
                     return;
                 };
                 sync.receipts = false;
-                this.rebuild(false, cx);
+                this.rebuild_in_background(cx);
                 this.settle_progress(generation, cx);
             })
             .ok();

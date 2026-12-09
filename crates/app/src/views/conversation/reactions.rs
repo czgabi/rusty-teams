@@ -5,7 +5,7 @@ use super::super::reaction_picker::PickHandler;
 use super::super::reaction_pills::{ReactionControls, ReactionPopover};
 use crate::emoticons;
 use crate::notice::short_error;
-use crate::people::resolve_names;
+use crate::people::stored_names;
 use crate::reaction_model::UNKNOWN_REACTOR;
 use crate::rows::{
     Row, api_reaction, apply_pending_reactions, has_own_reaction, own_reaction_glyph,
@@ -36,8 +36,16 @@ impl ConversationView {
         if unknown.is_empty() {
             return;
         }
-        let names = resolve_names(self.app.read(cx), &unknown);
-        if !names.is_empty() {
+        // Same lookup as `complete_context`: the kept names first, then the store.
+        let known = self.known_names(cx);
+        let missing: Vec<String> = unknown
+            .iter()
+            .filter(|user_id| !known.contains_key(*user_id))
+            .cloned()
+            .collect();
+        if missing.len() < unknown.len()
+            || !stored_names(&self.app.read(cx).store, &missing).is_empty()
+        {
             self.rebuild(false, cx);
         }
     }
@@ -157,7 +165,7 @@ impl ConversationView {
             self.show_notice(&message, cx);
             return ReactionAttempt::Blocked;
         }
-        let my_user_id = self.row_context(cx).my_user_id;
+        let my_user_id = self.my_user_id(cx);
         let Some(mut record) = store
             .messages_by_id(&conversation_id, &[message_id.to_owned()])
             .ok()
@@ -177,7 +185,7 @@ impl ConversationView {
         if only_add && !added {
             return ReactionAttempt::AlreadyThere;
         }
-        let skin_tone = teams_core::skin_tone(&store);
+        let skin_tone = self.skin_tone(cx);
         let wanted = if added {
             wanted
         } else {
@@ -299,7 +307,7 @@ impl ConversationView {
             );
         }
         if outcome.is_ok() {
-            let my_user_id = self.row_context(cx).my_user_id;
+            let my_user_id = self.my_user_id(cx);
             if let Some(mut record) = store
                 .messages_by_id(conversation_id, &[message_id.to_owned()])
                 .ok()

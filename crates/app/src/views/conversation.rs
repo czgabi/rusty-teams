@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
@@ -73,6 +74,7 @@ use crate::app_state::{AppEvent, AppState, Selection, selection_title};
 use crate::backend::Engine;
 use crate::card_state::CardScope;
 use crate::channel_files::DownloadSource;
+use crate::conversation_refresh::{WindowLoad, presence_concerns, window_load};
 use crate::demo_library::DemoLibrary;
 use crate::downloads::{self, ClickAction, DownloadKey, Downloads, PartFile, RevealTarget};
 use crate::emoji;
@@ -208,6 +210,8 @@ struct Current {
     mode: ViewMode,
     loaded_limit: usize,
     loaded_count: usize,
+    /// Oldest message of the last flat or thread-list load.
+    oldest_loaded: Option<DateTime<Utc>>,
     has_older: bool,
     more_cached: bool,
     loading_older: bool,
@@ -221,6 +225,17 @@ struct Current {
     sync: SyncProgress,
     detached: Option<DetachedWindow>,
     window_request: Option<String>,
+}
+
+/// Read once instead of on every rebuild, send and reaction. `my_user_id` and the skin tone are
+/// read again after chat-list, directory and refresh events; the names only when the people they
+/// come from changed (see `forget_row_constants`).
+#[derive(Default)]
+struct RowConstants {
+    my_user_id: Option<String>,
+    skin_tone: Option<u8>,
+    /// Every locally known name, with the `local_names_fingerprint` it was built at.
+    names: Option<(Arc<HashMap<String, String>>, u64)>,
 }
 
 struct ReactionDetails {
@@ -267,6 +282,11 @@ pub struct ConversationView {
     pending_outgoing: HashMap<String, Outgoing>,
     sent_previews: VecDeque<(String, Vec<LocalImage>)>,
     pending_reactions: PendingReactions,
+    row_constants: RefCell<RowConstants>,
+    /// Conversation and typists at the last Typing event that redrew this view.
+    shown_typing: (String, Vec<Face>),
+    /// The next Directory event only carries presence of people not shown here.
+    presence_elsewhere: bool,
     downloads: Downloads,
     hovered_message: Option<String>,
     hover_leave_serial: u64,
@@ -333,6 +353,10 @@ struct RebuildPlan {
     syncing_messages: bool,
     can_load_older: bool,
     start: Option<StartInfo>,
+    /// Oldest loaded message of a non-reset rebuild: rows from here on stay loaded.
+    keep_from: Option<DateTime<Utc>>,
+    /// The user reads older rows: they must not drop out however many new ones arrive.
+    scrolled_up: bool,
 }
 
 struct LoadedRecords {
@@ -350,6 +374,12 @@ struct BuiltRows {
 
 fn load_records(store: &store::Store, plan: &RebuildPlan) -> LoadedRecords {
     let sync_state = store.sync_state(&plan.conversation_id).ok().flatten();
+    // Chat rows older than the synced range are islands from jumps and stay out of the window.
+    let island_floor = plan
+        .is_chat
+        .then(|| sync_state.as_ref().and_then(|state| state.oldest_loaded))
+        .flatten();
+    let mut kept_window = false;
     let records = match (&plan.thread_root, plan.window) {
         (Some(root_id), _) => store
             .thread_messages(&plan.conversation_id, root_id)
@@ -357,20 +387,72 @@ fn load_records(store: &store::Store, plan: &RebuildPlan) -> LoadedRecords {
         (None, Some((oldest, newest, _, _))) => store
             .messages_between(&plan.conversation_id, oldest, newest)
             .unwrap_or_default(),
-        (None, None) if plan.is_chat => without_islands(
-            store
+        (None, None) => {
+            let mut records = store
                 .messages(&plan.conversation_id, None, plan.limit)
-                .unwrap_or_default(),
-            sync_state.as_ref().and_then(|state| state.oldest_loaded),
-        ),
-        (None, None) => store
-            .messages(&plan.conversation_id, None, plan.limit)
-            .unwrap_or_default(),
+                .unwrap_or_default();
+            // New messages pushed loaded rows out of the newest `limit`.
+            if let Some(keep_from) = plan.keep_from
+                && records.len() >= plan.limit
+                && records
+                    .first()
+                    .is_some_and(|record| record.created_at > keep_from)
+            {
+                let mut wider = store
+                    .messages(&plan.conversation_id, None, plan.limit + GROWTH_HEADROOM)
+                    .unwrap_or_default();
+                let times: Vec<DateTime<Utc>> =
+                    wider.iter().map(|record| record.created_at).collect();
+                match window_load(
+                    &times,
+                    plan.limit,
+                    GROWTH_HEADROOM,
+                    keep_from,
+                    plan.scrolled_up,
+                    if plan.is_chat {
+                        CHAT_OPEN_LIMIT
+                    } else {
+                        CHANNEL_OPEN_LIMIT
+                    },
+                ) {
+                    WindowLoad::Newest => {}
+                    WindowLoad::KeepFrom(start) => {
+                        kept_window = true;
+                        wider.drain(..start);
+                        records = wider;
+                    }
+                    WindowLoad::KeepAll => {
+                        kept_window = true;
+                        records = store
+                            .messages_between(
+                                &plan.conversation_id,
+                                keep_from,
+                                DateTime::<Utc>::MAX_UTC,
+                            )
+                            .unwrap_or_default();
+                    }
+                }
+            }
+            if plan.is_chat {
+                without_islands(records, island_floor)
+            } else {
+                records
+            }
+        }
     };
     LoadedRecords {
-        more_cached: plan.thread_root.is_none()
-            && plan.window.is_none()
-            && records.len() >= plan.limit,
+        more_cached: if kept_window {
+            // The window is not a newest-`limit` query here, so ask the store directly.
+            records.first().is_some_and(|oldest| {
+                store
+                    .messages(&plan.conversation_id, Some(oldest.created_at), 1)
+                    .ok()
+                    .and_then(|older| older.into_iter().next())
+                    .is_some_and(|older| island_floor.is_none_or(|floor| older.created_at >= floor))
+            })
+        } else {
+            plan.thread_root.is_none() && plan.window.is_none() && records.len() >= plan.limit
+        },
         records,
         sync_has_more: sync_state.as_ref().is_none_or(|state| state.has_more),
     }
@@ -837,6 +919,9 @@ impl ConversationView {
             pending_outgoing: HashMap::new(),
             sent_previews: VecDeque::new(),
             pending_reactions: HashMap::new(),
+            row_constants: RefCell::default(),
+            shown_typing: (String::new(), Vec::new()),
+            presence_elsewhere: false,
             downloads: Downloads::default(),
             hovered_message: None,
             hover_leave_serial: 0,
@@ -988,7 +1073,16 @@ impl ConversationView {
                 }
                 self.start_fetch(cx)
             }
+            AppEvent::Presence(user_ids) => {
+                self.presence_elsewhere = !self.presence_concerns_view(user_ids, cx);
+            }
             AppEvent::Directory => {
+                // The Presence event just before said nobody shown here changed.
+                if std::mem::take(&mut self.presence_elsewhere) {
+                    return;
+                }
+                // `me` comes from the directory.
+                self.forget_row_constants(cx);
                 self.refresh_reactor_names(cx);
                 cx.notify();
             }
@@ -1012,12 +1106,27 @@ impl ConversationView {
             | AppEvent::FollowedStatus { .. }
             | AppEvent::OrgMessage(_)
             | AppEvent::Call => {}
-            AppEvent::Refresh | AppEvent::LiveMeeting => cx.notify(),
+            AppEvent::Refresh => {
+                // A skin tone change arrives as a plain refresh.
+                self.forget_row_constants(cx);
+                cx.notify();
+            }
+            AppEvent::LiveMeeting => cx.notify(),
             AppEvent::Saved => cx.notify(),
             AppEvent::Translation | AppEvent::ChatSettings => self.rebuild(false, cx),
             AppEvent::Pins(conversation_id) => self.on_pins_changed(conversation_id, cx),
-            AppEvent::Typing => cx.notify(),
-            AppEvent::Scheduled => self.rebuild(false, cx),
+            AppEvent::Typing => {
+                let shown = self.typing_shown(cx);
+                if shown != self.shown_typing {
+                    self.shown_typing = shown;
+                    cx.notify();
+                }
+            }
+            AppEvent::Scheduled => {
+                if self.scheduled_concerns_current(cx) {
+                    self.rebuild(false, cx);
+                }
+            }
             AppEvent::Outbox(conversation_id) => {
                 let is_current = self
                     .current
@@ -1029,6 +1138,8 @@ impl ConversationView {
                 }
             }
             AppEvent::Sidebar => {
+                // Members and names come from the chat list; a sync may also bring the skin tone.
+                self.forget_row_constants(cx);
                 self.reload_channel_tabs(cx);
                 self.mark_read(ReadTrigger::Incoming, cx);
                 self.refresh_reactor_names(cx);
@@ -1067,6 +1178,58 @@ impl ConversationView {
                 self.restore_new_post(subject.clone(), window, cx)
             }
         }
+    }
+
+    /// The typists `render_typing_line` reads, keyed by the open conversation.
+    fn typing_shown(&self, cx: &App) -> (String, Vec<Face>) {
+        match self.current.as_ref().filter(|_| !self.draft_active) {
+            Some(current) => {
+                let conversation_id = current.selection.conversation_id();
+                (
+                    conversation_id.to_owned(),
+                    self.app.read(cx).typing.faces(conversation_id),
+                )
+            }
+            None => (String::new(), Vec::new()),
+        }
+    }
+
+    /// Whether a presence change of `user_ids` can change what this view shows: the open chat's
+    /// members, the authors of loaded messages and me. Panels that list other people always count.
+    fn presence_concerns_view(&self, user_ids: &[String], cx: &App) -> bool {
+        if user_ids.is_empty() {
+            return false;
+        }
+        if self.draft_active
+            || self.reaction_details.is_some()
+            || self.channel_details_open
+            || self.shared_active()
+            || self.recap_active()
+        {
+            return true;
+        }
+        let Some(current) = self.current.as_ref() else {
+            return false;
+        };
+        let app = self.app.read(cx);
+        let members = match &current.selection {
+            Selection::Chat(chat_id) => app.sidebar.chats.iter().find(|chat| &chat.id == chat_id),
+            Selection::Channel(_) => None,
+        }
+        .into_iter()
+        .flat_map(|chat| chat.members.iter())
+        .filter_map(|member| member.user_id.as_deref());
+        let rows = self.rows.borrow();
+        let authors = rows
+            .iter()
+            .flat_map(Row::messages)
+            .filter_map(|message| message.sender_id.as_deref());
+        presence_concerns(
+            user_ids,
+            app.directory.me.as_ref().map(|me| me.user_id.as_str()),
+            members,
+            authors,
+        )
     }
 
     fn render_typing_line(&self, cx: &App) -> Option<AnyElement> {
@@ -1170,7 +1333,7 @@ impl ConversationView {
 
     fn own_record(&self, message_id: &str, cx: &App) -> Option<MessageRecord> {
         let conversation_id = self.conversation_id()?;
-        let my_user_id = self.row_context(cx).my_user_id?;
+        let my_user_id = self.my_user_id(cx)?;
         self.app
             .read(cx)
             .store

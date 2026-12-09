@@ -103,7 +103,7 @@ mod tests {
             offset: offset().into(),
             today: today(),
             my_user_id: None,
-            names: HashMap::new(),
+            names: crate::people::Names::default(),
             pending_reactions: HashMap::new(),
             card_overrides: HashMap::new(),
             translation: TranslationContext::default(),

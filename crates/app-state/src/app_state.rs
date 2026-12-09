@@ -78,6 +78,8 @@ pub enum AppEvent {
     Images(Vec<String>),
     Jump,
     Status,
+    /// Presence of these people changed. The `Directory` event that follows is only about that.
+    Presence(Vec<String>),
     Directory,
     Cards(String),
     TaskDialog,
@@ -196,6 +198,8 @@ pub struct AppState {
     pub manage_team: Option<crate::manage_team::ManageTeam>,
     pub scheduled: Vec<ScheduledDraft>,
     pub scheduled_polling: bool,
+    /// Local date of the last scheduled poll: rows say "today" or "tomorrow".
+    pub scheduled_day: chrono::NaiveDate,
     pub saved: SavedSet,
     pub call_history: Vec<teams_core::CallLogEntry>,
     pub calendar_events: Vec<chatsvc::CalendarEvent>,
@@ -398,6 +402,7 @@ impl AppState {
             manage_team: None,
             scheduled: Vec::new(),
             scheduled_polling: false,
+            scheduled_day: chrono::Local::now().date_naive(),
             saved: SavedSet::default(),
             call_history: Vec::new(),
             calendar_events: Vec::new(),
@@ -671,14 +676,17 @@ impl AppState {
         };
         let previous = teams_core::skin_tone(&self.store);
         let _ = teams_core::store_account_skin_tone(&self.store, tone);
+        // Views that keep the skin tone read it again on this.
+        self.changed(cx);
         let Some(engine) = engine_or_demo else {
             return;
         };
         self.run_chat_action(
             "Skin tone",
             async move { engine.set_skin_tone(tone).await },
-            move |state, _| {
+            move |state, cx| {
                 let _ = teams_core::store_account_skin_tone(&state.store, previous);
+                state.changed(cx);
             },
             |_, _| {},
             cx,
@@ -1112,6 +1120,11 @@ impl AppState {
                 state.directory.save_presence(&state.store, &changed);
                 let loading_cleared = state.directory.settle_presence(&wanted);
                 if loading_cleared || !changed.is_empty() {
+                    let mut user_ids = changed;
+                    if loading_cleared {
+                        user_ids.extend(wanted);
+                    }
+                    cx.emit(AppEvent::Presence(user_ids));
                     cx.emit(AppEvent::Directory);
                     cx.notify();
                 }
@@ -1700,6 +1713,7 @@ impl AppState {
                 let changed = self.sync_presence();
                 self.announce_followed_changes(cx);
                 self.directory.save_presence(&self.store, &changed);
+                cx.emit(AppEvent::Presence(changed));
                 cx.emit(AppEvent::Directory);
                 cx.notify();
             }

@@ -22,6 +22,7 @@ pub use crate::call_rows::{
 use crate::call_rows::{CallClock, CallNames, CallSource, CallTimeline, call_card, roster_card};
 use crate::card_state::CardOverride;
 use crate::format;
+use crate::people::Names;
 use crate::reaction_model::{Reactor, UNKNOWN_REACTOR};
 use crate::render::blocks::{Inline, strip_image_placeholders};
 use crate::render::{Block, layout_blocks};
@@ -640,7 +641,7 @@ pub struct RowContext {
     pub offset: Zone,
     pub today: NaiveDate,
     pub my_user_id: Option<String>,
-    pub names: HashMap<String, String>,
+    pub names: Names,
     pub pending_reactions: PendingReactions,
     pub card_overrides: HashMap<String, CardOverride>,
     pub translation: TranslationContext,
@@ -1556,7 +1557,7 @@ mod tests {
             offset: FixedOffset::east_opt(0).unwrap().into(),
             today: NaiveDate::from_ymd_opt(2026, 10, 7).unwrap(),
             my_user_id: None,
-            names: HashMap::new(),
+            names: Names::default(),
             pending_reactions: HashMap::new(),
             card_overrides: HashMap::new(),
             translation: TranslationContext::default(),
