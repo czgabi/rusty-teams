@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use gpui_kit::Context;
 use serde_json::{Value, json};
 use store::{MessageRecord, OutboxRecord, OutboxState, OutboxTarget, Store, plain_text};
@@ -472,6 +472,14 @@ async fn personal_resend_record(
     };
 }
 
+/// The resend cutoff for a resend that starts at `now`. The store keeps `created_at` in whole
+/// milliseconds, so a row saved later in the same millisecond reads back earlier than `now`: the
+/// cutoff is cut to the millisecond too. (A rowid cutoff would miss a retry: its upsert keeps the
+/// row's old rowid but saves a new `created_at`.)
+fn resend_cutoff(now: DateTime<Utc>) -> DateTime<Utc> {
+    now.trunc_subsecs(3)
+}
+
 /// The rows saved before `cutoff`, by conversation in first-seen order.
 fn saved_before(
     records: Vec<OutboxRecord>,
@@ -513,7 +521,7 @@ impl AppState {
     /// saves its row and delivers it itself.
     fn resend_outbox_via_engine(&mut self, engine: Arc<Engine>, cx: &mut Context<Self>) {
         let store = self.store.clone();
-        let cutoff = Utc::now();
+        let cutoff = resend_cutoff(Utc::now());
         let (finished, mut finished_conversations) = tokio::sync::mpsc::unbounded_channel();
         runtime::handle().spawn(async move {
             let Ok(records) = store.sending_outbox() else {
@@ -608,6 +616,20 @@ mod tests {
             last_error: None,
             created_at: sent_at(second),
         }
+    }
+
+    #[test]
+    fn a_row_saved_in_the_millisecond_the_resend_starts_is_not_resent() {
+        let now = sent_at(20) + chrono::Duration::nanoseconds(1_500_000);
+        let cutoff = resend_cutoff(now);
+        assert_eq!(cutoff, sent_at(20) + chrono::Duration::milliseconds(1));
+        // Saved 100 ns after the start, read back from the store in whole milliseconds.
+        let saved = now + chrono::Duration::nanoseconds(100);
+        let mut row = sending("a1", "a", 0);
+        row.created_at = DateTime::from_timestamp_millis(saved.timestamp_millis()).unwrap();
+        assert!(saved_before(vec![row.clone()], cutoff).is_empty());
+        row.created_at = sent_at(20);
+        assert_eq!(saved_before(vec![row], cutoff).len(), 1);
     }
 
     #[test]
