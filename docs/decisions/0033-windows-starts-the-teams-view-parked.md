@@ -14,7 +14,7 @@ Options were: keep loading the full app first, start on the park page and never 
 ## Decision
 
 - When the WebView2 profile folder exists (an earlier run), the work Teams view starts on its park page. Calls into it wait until that page has loaded.
-- Ten seconds later the host loads the full Teams app, unless the tab already moved on (a sign-in, a wake, a guest sign-in). The navigation waits up to five seconds for running page calls, like parking does, and calls arriving during the load wait for it. A minute after that the tab parks as before.
+- Ten seconds later the host loads the full Teams app, unless the tab already moved on (a sign-in, a wake) or a guest sign-in is under way. The navigation waits for running page calls like parking does: as long as a call holds the tab, and up to five minutes for a page call that never answers. Calls arriving during the load wait for it. A minute after that the tab parks as before.
 - A first run, and Teams Free (ADR 0031), start on the full app as before.
 - Nothing checks the cache up front. An empty cache, a missing `msal.cache.encryption` cookie or an expired refresh token give the session no token on the park page; it then wakes the tab, which loads the full app, as it does for a parked tab today.
 

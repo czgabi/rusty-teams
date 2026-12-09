@@ -49,7 +49,8 @@ const FULL_APP_TIMER: usize = 5;
 /// The full Teams app loads this long after a parked start, once the first sync had the CPU.
 const FULL_APP_DELAY_MS: u32 = 10_000;
 const FULL_APP_RETRY_MS: u32 = 1_000;
-const MAX_FULL_APP_WAITS: u32 = 5;
+/// As long as parking waits for running page calls (5 checks a minute apart).
+const MAX_FULL_APP_WAITS: u32 = 300;
 const LOGIN_PROMPT_INTERVAL: Duration = Duration::from_secs(600);
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 800;
@@ -507,18 +508,28 @@ fn source_of(webview: &ICoreWebView2) -> String {
 }
 
 /// Loads the full Teams app on a tab that started parked. A sign-in, a wake or a guest sign-in
-/// that moved the tab on already did it.
+/// that moved the tab on already did it; a guest sign-in that is about to move it does too.
 fn load_full_app(shared: &Shared, app: App) {
-    if shared.sleep.borrow().asleep() || !app.is_park_url(&current_url(shared, app)) {
+    if shared.guest.borrow().is_some()
+        || shared.sleep.borrow().asleep()
+        || !app.is_park_url(&current_url(shared, app))
+    {
         return;
     }
     let Some(webview) = webview_of(shared, app) else {
         return;
     };
-    // The navigation ends the page context of a running call, as parking does.
+    // The navigation ends the page context of running calls, so it waits for them as parking
+    // does: as long as the tab is held, and up to MAX_FULL_APP_WAITS checks for a call whose
+    // page promise never settles.
+    let gate = shared.park_gate.borrow();
+    let held = gate.held(app);
     let waits = shared.full_app_waits.get();
-    if shared.park_gate.borrow().in_flight(app) > 0 && waits < MAX_FULL_APP_WAITS {
-        shared.full_app_waits.set(waits + 1);
+    let busy = !held && gate.in_flight(app) > 0 && waits < MAX_FULL_APP_WAITS;
+    if held || busy {
+        if busy {
+            shared.full_app_waits.set(waits + 1);
+        }
         unsafe {
             SetTimer(
                 Some(shared.windows[&app]),
@@ -529,6 +540,7 @@ fn load_full_app(shared: &Shared, app: App) {
         };
         return;
     }
+    drop(gate);
     (shared.config.log)("perf: webview2 full Teams app loading");
     shared.sleep.borrow_mut().starting(app);
     set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);

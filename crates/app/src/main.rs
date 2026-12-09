@@ -35,6 +35,14 @@ mod windows_guest_sign_in;
 
 pub use state::*;
 
+/// A startup milestone logged only the first time this line runs (the main window reopens).
+macro_rules! first_milestone {
+    ($what:literal) => {{
+        static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        diagnostics::milestone_once(&FIRST, format_args!($what));
+    }};
+}
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -647,27 +655,19 @@ fn main() {
                     let state = state.clone();
                     let store = state.read(cx).store.clone();
                     let options = main_window_options(&store, cx);
-                    static OPENING: std::sync::atomic::AtomicBool =
-                        std::sync::atomic::AtomicBool::new(false);
-                    diagnostics::milestone_once(&OPENING, format_args!("main window opening"));
+                    first_milestone!("main window opening");
                     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-                        static NATIVE: std::sync::atomic::AtomicBool =
-                            std::sync::atomic::AtomicBool::new(false);
-                        diagnostics::milestone_once(&NATIVE, format_args!("native window ready"));
+                        first_milestone!("native window ready");
                         cx.new(|cx| {
                             window_placement::track_main_window(store, window, cx);
                             let shell = AppShell::new(state, open_target, startup, window, cx);
-                            static BUILT: std::sync::atomic::AtomicBool =
-                                std::sync::atomic::AtomicBool::new(false);
-                            diagnostics::milestone_once(&BUILT, format_args!("shell built"));
+                            first_milestone!("shell built");
                             shell
                         })
                     });
                     match opened {
                         Ok((handle, _)) => {
-                            static CREATED: std::sync::atomic::AtomicBool =
-                                std::sync::atomic::AtomicBool::new(false);
-                            diagnostics::milestone_once(&CREATED, format_args!("window created"));
+                            first_milestone!("window created");
                             Some(handle.into())
                         }
                         Err(error) => {
