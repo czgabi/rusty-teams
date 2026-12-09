@@ -213,6 +213,11 @@ impl ConversationView {
                 None => {}
             }
             if quote.is_some() || kept.is_none() {
+                // A reply box opening on another thread shows its quote fresh: drop what the composer held (the
+                // previous thread's quote, or the kept draft's), so the new quote does not pop as if it had moved.
+                if changed {
+                    composer.set_reply(None, cx);
+                }
                 composer.set_reply(quote, cx);
             }
             composer.focus(window, cx);

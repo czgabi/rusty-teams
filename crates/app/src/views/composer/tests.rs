@@ -1,6 +1,6 @@
 use super::{
     ComposerEvent, EnterKeyBehavior, UpArrowBehavior, active_mention, enter_behavior,
-    enter_starts_line, submitted_text, up_arrow_event,
+    enter_starts_line, next_reply_pop, submitted_text, up_arrow_event,
 };
 
 #[test]
@@ -2110,4 +2110,27 @@ two https://c.d"
             assert!(!composer.files_allowed());
         });
     }
+}
+
+#[test]
+fn reply_pop_counts_only_moves_from_one_quoted_message_to_another() {
+    // Two distinct instants, so the assertions can tell which change set the time.
+    let start = std::time::Instant::now();
+    let later = start + std::time::Duration::from_millis(1);
+    // A reply that starts from nothing does not pop.
+    assert_eq!(next_reply_pop((0, None), None, Some("a"), start), (0, None));
+    // Quoting the same message again, or dropping the quote, does not pop.
+    assert_eq!(
+        next_reply_pop((0, None), Some("a"), Some("a"), later),
+        (0, None)
+    );
+    assert_eq!(next_reply_pop((0, None), Some("a"), None, later), (0, None));
+    assert_eq!(next_reply_pop((0, None), None, None, later), (0, None));
+    // Another message pops with a new serial, so the animation starts over.
+    let first = next_reply_pop((0, None), Some("a"), Some("b"), start);
+    assert_eq!(first, (1, Some(start)));
+    assert_eq!(
+        next_reply_pop(first, Some("b"), Some("c"), later),
+        (2, Some(later))
+    );
 }

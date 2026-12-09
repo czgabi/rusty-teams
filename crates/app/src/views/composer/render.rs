@@ -13,6 +13,7 @@ use super::COMPOSER_STACKED_ACTIONS_TAG;
 use super::LINK_PREVIEW_DEBOUNCE;
 use super::SEND_DIVIDER_HEIGHT;
 use super::STACKED_ACTIONS_WIDTH;
+use super::{REPLY_POP, REPLY_POP_INSET};
 
 use super::super::actions::{
     COMPOSER_KEY_CONTEXT, DeleteTable, DeleteTableColumn, DeleteTableRow, EditLastMessage,
@@ -235,16 +236,39 @@ impl Composer {
     }
     pub(super) fn render_reply_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let reply = self.reply.as_ref()?;
+        let (pop_serial, popped_at) = self.reply_pop;
+        let popping = popped_at.is_some_and(|at| at.elapsed() < REPLY_POP) && !cx.reduce_motion();
+        // Only the backdrop pops; the content never moves or resizes (no re-ellipsizing, and the close button keeps
+        // its element id, so a hover or press on it survives the pop). At rest the backdrop fills the strip exactly.
+        let backdrop = div()
+            .absolute()
+            .inset_0()
+            .rounded(px(10.))
+            .bg(theme::row_hover());
+        let backdrop = if popping {
+            backdrop
+                .with_animation(
+                    ElementId::Name(format!("reply-pop-{pop_serial}").into()),
+                    Animation::new(REPLY_POP),
+                    |backdrop, delta| {
+                        let inset = px(-REPLY_POP_INSET * reply_pop_curve(delta));
+                        backdrop.top(inset).bottom(inset).left(inset).right(inset)
+                    },
+                )
+                .into_any_element()
+        } else {
+            backdrop.into_any_element()
+        };
         Some(
             h_flex()
+                .relative()
                 .w_full()
                 .h(px(52.))
                 .mb(px(8.))
                 .gap(px(12.))
                 .items_center()
                 .px(px(12.))
-                .rounded(px(10.))
-                .bg(theme::row_hover())
+                .child(backdrop)
                 .child(icon(IconName::Undo2, 14., theme::accent_text()))
                 .child(
                     v_flex()
@@ -281,6 +305,17 @@ impl Composer {
                         .on_click(cx.listener(|this, _, _, cx| this.set_reply(None, cx))),
                 ),
         )
+    }
+}
+
+/// Snappy out, softer back: the backdrop reaches full size in the first third (ease-out), then settles to rest.
+fn reply_pop_curve(delta: f32) -> f32 {
+    const PEAK: f32 = 0.3;
+    if delta < PEAK {
+        1. - (1. - delta / PEAK).powi(3)
+    } else {
+        let back = (delta - PEAK) / (1. - PEAK);
+        1. - back * back * (3. - 2. * back)
     }
 }
 
