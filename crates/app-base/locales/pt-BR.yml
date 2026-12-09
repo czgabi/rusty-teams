@@ -205,8 +205,8 @@ settings:
     confirm_quit_in_call_detail_macos: "Pergunta antes que ⌘Q, Encerrar na barra de menus ou fechar a janela encerre uma chamada em andamento"
     ask_where_to_save: Sempre perguntar onde salvar arquivos
     ask_where_to_save_detail: Mostra uma caixa de diálogo para salvar cada arquivo baixado. Desativado salva na pasta Downloads
-    org_view: "Ao trocar de organização"
-    org_view_detail: "Também quando o app é iniciado. Os rascunhos são sempre mantidos."
+    org_view: "Ao abrir o Rusty Teams ou trocar de organização"
+    org_view_detail: "Os rascunhos são mantidos em qualquer caso."
     org_view_return: "Voltar para onde parei"
     org_view_fresh: "Começar do zero"
     sign_in_browser: Navegador da sessão do Teams

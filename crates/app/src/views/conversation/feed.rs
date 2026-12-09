@@ -434,7 +434,7 @@ impl ConversationView {
         }
     }
 
-    /// Opens the thread a start returned to (`AppShell::restore_last_view`) once its channel is
+    /// Opens the thread a start returned to (`AppShell::resume_saved_view`) once its channel is
     /// open in the main window. One for another conversation is dropped.
     pub(super) fn apply_pending_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pinned || self.app.read(cx).pending_thread.is_none() {

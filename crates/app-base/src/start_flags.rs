@@ -22,9 +22,11 @@ const ONE_SHOT_WITH_VALUE: [&str; 10] = [
     JOIN_FLAG,
     CALL_FLAG,
 ];
-const ONE_SHOT: [&str; 5] = [
+/// `--channels-tab` too: kept, it would win over the last view on every restart (`last_view`).
+const ONE_SHOT: [&str; 6] = [
     "--switcher",
     "--reply-last",
+    "--channels-tab",
     HANG_UP_FLAG,
     ADMIT_ALL_FLAG,
     UNMUTE_FLAG,
@@ -109,6 +111,7 @@ mod tests {
             "--switcher",
             "--query",
             "standup",
+            "--channels-tab",
             HANG_UP_FLAG,
             "--database",
             "cache.sqlite3",

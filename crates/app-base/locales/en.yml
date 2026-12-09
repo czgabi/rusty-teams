@@ -205,8 +205,8 @@ settings:
     confirm_quit_in_call_detail_macos: "Asks before ⌘Q, Quit in the menu bar or closing the window ends a running call"
     ask_where_to_save: Always ask where to save files
     ask_where_to_save_detail: Shows a save dialog for each file you download. Off saves to your Downloads folder
-    org_view: "When switching organizations"
-    org_view_detail: "Also when the app starts. Drafts are always kept."
+    org_view: "When Rusty Teams opens or switches organizations"
+    org_view_detail: "Your drafts are kept either way."
     org_view_return: "Return to where I left off"
     org_view_fresh: "Start fresh"
     sign_in_browser: Teams session browser

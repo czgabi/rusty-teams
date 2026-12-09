@@ -241,6 +241,8 @@ pub struct AppShell {
     sidebar_width_file: Option<std::path::PathBuf>,
     /// While the divider is dragged: how far right of the column's edge the pointer grabbed it.
     sidebar_grab: Option<f32>,
+    /// A start returned to a tab whose effects wait for the window to be active (`resume_saved_view`).
+    tab_entry_pending: bool,
     open_target: Option<OpenTarget>,
     update: UpdateStatus,
     splash: Splash,
@@ -493,6 +495,9 @@ impl AppShell {
         });
         let activation_observation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                if this.tab_entry_pending {
+                    cx.notify();
+                }
                 this.state
                     .update(cx, |state, cx| state.refresh_calendar(cx));
             } else {
@@ -546,6 +551,7 @@ impl AppShell {
             saved_sidebar_width: sidebar_width,
             sidebar_width_file,
             sidebar_grab: None,
+            tab_entry_pending: false,
             open_target,
             update: UpdateStatus::UpToDate,
             splash: Splash::default(),
@@ -561,9 +567,15 @@ impl AppShell {
             _activation_observation: activation_observation,
             _appearance_observation: appearance_observation,
         };
-        // A start target (a toast's `--open-conversation`, `--open`) wins over the last view.
-        if !reopened && shell.open_target.is_none() {
-            shell.restore_last_view(cx);
+        // Any start target wins over the last view: `--open-conversation` (a toast of another
+        // org), `--open`, `--open-channel`, and `--type`/`--reply-last`, which act on the chat
+        // `--open` names. A window reopened from the tray keeps what this run shows.
+        if !reopened
+            && shell.open_target.is_none()
+            && startup.composer_text.is_none()
+            && !startup.reply_to_last
+        {
+            shell.resume_saved_view(cx);
         }
         shell.apply_open_target(cx);
         shell
@@ -705,25 +717,19 @@ impl AppShell {
     }
 
     /// Returns to where the last run of this org left off (an org switch restarts the app, ADR
-    /// 0017), before the first frame, so a warm start already shows that conversation.
-    fn restore_last_view(&mut self, cx: &mut Context<Self>) {
+    /// 0017), before the first frame, so a warm start already shows that conversation. The tab's
+    /// own effects (e.g. marking activity seen) wait until the window is first active, so a start
+    /// hidden in the tray does not count unseen activity as seen.
+    fn resume_saved_view(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.state.read(cx).restorable_view() else {
             return;
         };
-        let (chat, channel) = (view.chat.clone(), view.channel.clone());
-        self.state.update(cx, |state, cx| {
-            state.shown_view.chat = view.chat;
-            state.shown_view.channel = view.channel;
-            if let Some(selection) = view.selection {
-                state.pending_thread = view
-                    .thread
-                    .map(|root| (selection.conversation_id().to_owned(), root));
-                state.select(selection, cx);
-            }
-        });
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.restore(view.tab.into(), chat, channel, cx)
-        });
+        let tab = view.tab;
+        self.state
+            .update(cx, |state, cx| state.resume_view(view, cx));
+        self.tab_entry_pending = self
+            .sidebar
+            .update(cx, |sidebar, cx| sidebar.resume_tab(tab, cx));
     }
 
     fn apply_open_target(&mut self, cx: &mut Context<Self>) {
@@ -1395,6 +1401,11 @@ fn sidebar_resize_handle(
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tab_entry_pending && window.is_window_active() {
+            self.tab_entry_pending = false;
+            let sidebar = self.sidebar.clone();
+            cx.defer(move |cx| sidebar.update(cx, |sidebar, cx| sidebar.enter_tab(cx)));
+        }
         let open_dialogs = [
             self.state.read(cx).task_dialog.is_some(),
             self.forward_dialog.is_some(),

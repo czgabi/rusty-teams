@@ -21,7 +21,6 @@ use super::avatar::{spec_avatar, team_avatar, with_presence};
 use super::channel_admin_dialogs::{confirm_delete_channel, open_edit_channel_dialog};
 use super::chat_menu::{ChatMenuTarget, MenuContext, chat_menu};
 use super::create_channel_dialog::open_create_channel_dialog;
-use super::last_views::LastViews;
 use super::scroll_edge::{scroll_offset, with_top_edge};
 use super::section_dialog::{SectionNameTarget, open_section_name_dialog};
 use super::widgets::{count_badge, icon, menu_icon, page_header, symbol, unread_marker};
@@ -36,7 +35,6 @@ use crate::chat_filter::{ChatFilter, filtered_sections, has_no_matches};
 use crate::data::{AvatarState, Directory, is_pending_folder};
 use crate::format;
 use crate::i18n::{tr, tr_args};
-use crate::last_view::ViewTab;
 use crate::local_previews::LocalPreview;
 use crate::notice::truncated;
 use crate::sidebar_model::{
@@ -99,52 +97,16 @@ fn chat_row_height(compact: bool) -> f32 {
     if compact { 32. } else { ROW_HEIGHT }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SidebarTab {
-    Activity,
-    Chats,
-    Channels,
-    Calendar,
-    Calls,
-    Agents,
-}
+pub use crate::last_view::SidebarTab;
 
-impl From<SidebarTab> for ViewTab {
-    fn from(tab: SidebarTab) -> ViewTab {
-        match tab {
-            SidebarTab::Activity => ViewTab::Activity,
-            SidebarTab::Chats => ViewTab::Chats,
-            SidebarTab::Channels => ViewTab::Channels,
-            SidebarTab::Calendar => ViewTab::Calendar,
-            SidebarTab::Calls => ViewTab::Calls,
-            SidebarTab::Agents => ViewTab::Agents,
-        }
-    }
-}
-
-impl From<ViewTab> for SidebarTab {
-    fn from(tab: ViewTab) -> SidebarTab {
-        match tab {
-            ViewTab::Activity => SidebarTab::Activity,
-            ViewTab::Chats => SidebarTab::Chats,
-            ViewTab::Channels => SidebarTab::Channels,
-            ViewTab::Calendar => SidebarTab::Calendar,
-            ViewTab::Calls => SidebarTab::Calls,
-            ViewTab::Agents => SidebarTab::Agents,
-        }
-    }
-}
-
-impl SidebarTab {
-    fn title(self) -> String {
-        match self {
-            SidebarTab::Activity => tr("rail.activity"),
-            SidebarTab::Chats => tr("rail.chat"),
-            SidebarTab::Channels => tr("rail.teams"),
-            SidebarTab::Calendar => tr("rail.calendar"),
-            SidebarTab::Calls => tr("rail.calls"),
-            SidebarTab::Agents => tr("rail.agents"),
-        }
+fn tab_title(tab: SidebarTab) -> String {
+    match tab {
+        SidebarTab::Activity => tr("rail.activity"),
+        SidebarTab::Chats => tr("rail.chat"),
+        SidebarTab::Channels => tr("rail.teams"),
+        SidebarTab::Calendar => tr("rail.calendar"),
+        SidebarTab::Calls => tr("rail.calls"),
+        SidebarTab::Agents => tr("rail.agents"),
     }
 }
 
@@ -395,7 +357,6 @@ pub struct SidebarView {
     channel_filter_subscription: Option<Subscription>,
     filter_input: Option<Entity<InputState>>,
     filter_subscription: Option<Subscription>,
-    last_views: LastViews,
     _activity_observation: Subscription,
     _subscription: Subscription,
     _agent_observation: Option<Subscription>,
@@ -457,12 +418,9 @@ impl SidebarView {
     ) -> Self {
         let subscription = cx.subscribe(&state, |this, state, event: &AppEvent, cx| {
             if matches!(event, AppEvent::Selection) {
-                if let Some(selection) = &state.read(cx).selection {
-                    this.last_views.remember(selection);
-                }
                 if state.read(cx).new_chat {
                     this.tab = SidebarTab::Chats;
-                    state.update(cx, |state, _| state.shown_view.tab = ViewTab::Chats);
+                    state.update(cx, |state, _| state.shown_view.tab = SidebarTab::Chats);
                 }
                 this.expand_team_of_selection(cx);
             }
@@ -498,7 +456,7 @@ impl SidebarView {
         } else {
             SidebarTab::Chats
         };
-        state.update(cx, |state, _| state.shown_view.tab = tab.into());
+        state.update(cx, |state, _| state.shown_view.tab = tab);
         let collapsed_teams = load_collapsed_teams(&state.read(cx).store);
         let activity = activity_panel.read(cx).activity();
         let activity_observation = cx.observe(&activity, |view, _, cx| {
@@ -531,7 +489,6 @@ impl SidebarView {
             channel_filter_subscription: None,
             filter_input: None,
             filter_subscription: None,
-            last_views: LastViews::default(),
             _activity_observation: activity_observation,
             _subscription: subscription,
             _agent_observation: agent_observation,
@@ -574,56 +531,61 @@ impl SidebarView {
     }
 
     pub fn open_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
-        self.show_tab(tab, true, cx);
+        self.show_tab(tab, cx);
     }
 
-    /// Starts where the last run of this org left off (`AppShell::restore_last_view`): the chat and
-    /// the channel each list showed, and `tab` without changing the open conversation.
-    pub fn restore(
-        &mut self,
-        tab: SidebarTab,
-        chat: Option<String>,
-        channel: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(chat) = chat {
-            self.last_views.remember(&Selection::Chat(chat));
+    /// A start that returns to the last view (`AppShell::resume_saved_view`): shows `tab` without
+    /// opening a conversation and without its effects (marking activity seen, loading the calendar
+    /// or call history); [`Self::enter_tab`] runs those once the window is first active. `false`
+    /// when this org or build has no such tab.
+    pub fn resume_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) -> bool {
+        if !self.tab_available(tab, cx) {
+            return false;
         }
-        if let Some(channel) = channel {
-            self.last_views.remember(&Selection::Channel(channel));
+        if self.tab != tab {
+            self.tab = tab;
+            self.state.update(cx, |state, _| state.shown_view.tab = tab);
+            cx.emit(SidebarEvent::TabChanged);
+            cx.notify();
         }
-        self.show_tab(tab, false, cx);
+        true
     }
 
-    /// `restore_conversation`: the tab opens the conversation it showed last (or its first one).
-    fn show_tab(&mut self, tab: SidebarTab, restore_conversation: bool, cx: &mut Context<Self>) {
+    fn tab_available(&self, tab: SidebarTab, cx: &App) -> bool {
         if tab == SidebarTab::Agents && !crate::agents::agents_enabled(cx) {
-            return;
+            return false;
         }
         if tab == SidebarTab::Calendar && !self.state.read(cx).calendar_available() {
-            return;
+            return false;
         }
         let caps = self.state.read(cx).mode.capabilities();
-        if (tab == SidebarTab::Channels && !caps.teams_and_channels)
-            || (tab == SidebarTab::Calls && !caps.calls())
-        {
+        !((tab == SidebarTab::Channels && !caps.teams_and_channels)
+            || (tab == SidebarTab::Calls && !caps.calls()))
+    }
+
+    fn show_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
+        if !self.tab_available(tab, cx) {
             return;
         }
         let changed = self.tab != tab;
         self.tab = tab;
         if changed {
             self.state.update(cx, |state, _| {
-                state.shown_view.tab = tab.into();
+                state.shown_view.tab = tab;
                 if tab != SidebarTab::Calendar {
                     state.close_calendar();
                 }
             });
-            if restore_conversation {
-                self.restore_last_view(tab, cx);
-            }
+            self.reopen_conversation(tab, cx);
             cx.emit(SidebarEvent::TabChanged);
         }
-        match tab {
+        self.enter_tab(cx);
+        cx.notify();
+    }
+
+    /// What showing the current tab does besides drawing it.
+    pub fn enter_tab(&mut self, cx: &mut Context<Self>) {
+        match self.tab {
             SidebarTab::Calls => self.state.update(cx, |state, cx| {
                 state.refresh_call_history(cx);
                 state.refresh_calendar(cx);
@@ -635,17 +597,14 @@ impl SidebarView {
             }
             _ => {}
         }
-        cx.notify();
     }
 
-    fn restore_last_view(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
+    /// A switch to `tab` opens the conversation that list showed last (or its first one).
+    fn reopen_conversation(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
         let first_channel_id = self.first_channel_id(cx);
         let state = self.state.read(cx);
-        if let Some(current) = &state.selection {
-            self.last_views.remember(current);
-        }
         let first_chat_id = state.sidebar.chats.first().map(|chat| chat.id.as_str());
-        if let Some(selection) = self.last_views.restore(
+        if let Some(selection) = state.shown_view.conversation_for(
             tab,
             state.selection.as_ref(),
             first_chat_id,
@@ -2383,7 +2342,7 @@ impl Render for SidebarView {
                 v_flex()
                     .flex_none()
                     .child(
-                        page_header(&self.tab.title())
+                        page_header(&tab_title(self.tab))
                             .child(self.chat_list_menu_button(cx))
                             .child(self.filter_toggle_button(cx))
                             .child(self.new_chat_button(cx)),
@@ -2394,14 +2353,14 @@ impl Render for SidebarView {
                 v_flex()
                     .flex_none()
                     .child(
-                        page_header(&self.tab.title())
+                        page_header(&tab_title(self.tab))
                             .child(self.channel_list_menu_button(cx))
                             .child(self.channel_filter_button(cx))
                             .child(self.new_channel_items_button(cx)),
                     )
                     .child(self.channel_filter_bar(cx)),
             ),
-            SidebarTab::Agents => Some(page_header(&self.tab.title())),
+            SidebarTab::Agents => Some(page_header(&tab_title(self.tab))),
             SidebarTab::Activity | SidebarTab::Calls | SidebarTab::Calendar => None,
         };
         v_flex()

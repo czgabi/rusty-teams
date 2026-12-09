@@ -67,7 +67,6 @@ pub mod image_viewer;
 pub mod image_viewer_host;
 pub mod join_dialog;
 pub mod jumbo_emoji;
-mod last_views;
 pub mod link_preview;
 pub mod manage_team_page;
 pub mod meeting_proposal_card;
