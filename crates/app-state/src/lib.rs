@@ -44,6 +44,7 @@ pub mod last_view;
 pub mod local_previews;
 pub mod manage_team;
 pub mod message_actions;
+pub mod nav_history;
 pub mod notice;
 pub mod notify;
 mod org_actions;

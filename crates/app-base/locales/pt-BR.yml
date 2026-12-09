@@ -829,6 +829,8 @@ auth:
     continue: "Continuar"
     checking: "Verificando…"
 shell:
+  back: Voltar
+  forward: Avançar
   settings_and_more: Configurações e mais
 status_menu:
   guest_org: "%{name} (Convidado)"

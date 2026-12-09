@@ -1116,6 +1116,19 @@ impl Render for ImageViewer {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.end_drag(cx)),
             )
+            // The mouse back button closes the viewer like a browser leaves a picture; it does
+            // not step the window's history behind it. Forward does nothing here.
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ImageViewerEvent::Close);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ImageViewerEvent::Close)))
             .child(
                 div()

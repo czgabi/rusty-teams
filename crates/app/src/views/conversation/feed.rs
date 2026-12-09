@@ -429,9 +429,41 @@ impl ConversationView {
                 _ => None,
             });
         if self.app.read(cx).shown_view.thread != thread {
-            self.app
-                .update(cx, |state, _| state.shown_view.thread = thread);
+            // Notified: the shell's back/forward history takes a thread as a place.
+            self.app.update(cx, |state, cx| {
+                state.shown_view.thread = thread;
+                cx.notify();
+            });
         }
+    }
+
+    /// Back/forward in the main window: shows the thread of `root`, or the channel's posts for
+    /// `None`, when `conversation_id` is the conversation open here. False when it is not (the
+    /// shell then selects it with a pending thread).
+    pub(crate) fn show_thread_in(
+        &mut self,
+        conversation_id: &str,
+        root: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.pinned
+            || self.draft_active
+            || self.conversation_id().as_deref() != Some(conversation_id)
+        {
+            return false;
+        }
+        let shown = match self.current.as_ref().map(|current| &current.mode) {
+            Some(ViewMode::Thread(shown)) => Some(shown.clone()),
+            _ => None,
+        };
+        if shown != root {
+            match root {
+                Some(root) => self.open_thread(root, window, cx),
+                None => self.back_to_threads(cx),
+            }
+        }
+        true
     }
 
     /// Opens the thread a start returned to (`AppShell::resume_saved_view`) once its channel is

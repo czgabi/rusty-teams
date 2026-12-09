@@ -44,6 +44,8 @@ actions!(
         ClearChatFilters,
         PreviousConversation,
         NextConversation,
+        NavigateBack,
+        NavigateForward,
         JumpToLastReadOrNewest,
         GoToComposeBox,
         ReplyToLastMessage,
@@ -79,6 +81,20 @@ actions!(
         ZoomReset
     ]
 );
+
+pub const BACK_LABEL: &str = "Go back";
+pub const FORWARD_LABEL: &str = "Go forward";
+/// Like a browser. Alt+Left/Right moves by word in a macOS text field, so macOS takes Cmd+[ / ].
+const BACK_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-["
+} else {
+    "alt-left"
+};
+const FORWARD_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-]"
+} else {
+    "alt-right"
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -161,6 +177,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(Navigation, GlobalOverTextFields, "Open Agents", "ctrl-6", Some("cmd-6"), OpenAgents),
     shortcut!(Navigation, GlobalOverTextFields, "Previous chat or channel", "alt-up", None, PreviousConversation),
     shortcut!(Navigation, GlobalOverTextFields, "Next chat or channel", "alt-down", None, NextConversation),
+    shortcut!(Navigation, GlobalOverTextFields, BACK_LABEL, BACK_KEYS, None, NavigateBack),
+    shortcut!(Navigation, GlobalOverTextFields, FORWARD_LABEL, FORWARD_KEYS, None, NavigateForward),
     shortcut!(Navigation, GlobalOverTextFields, "Go to previous unread conversation", "ctrl-alt-up", None, PreviousUnreadConversation),
     shortcut!(Navigation, GlobalOverTextFields, "Go to next unread conversation", "ctrl-alt-down", None, NextUnreadConversation),
     shortcut!(Navigation, GlobalOverTextFields, "Go to a specific chat or channel", "ctrl-g", Some("cmd-g"), OpenSwitcher),
@@ -274,6 +292,8 @@ pub fn display_keys(keys: &str) -> String {
             "shift" => "Shift".to_owned(),
             "up" => "Up".to_owned(),
             "down" => "Down".to_owned(),
+            "left" => "Left".to_owned(),
+            "right" => "Right".to_owned(),
             "enter" => "Enter".to_owned(),
             "space" => "Space".to_owned(),
             "=" => "Plus".to_owned(),
@@ -455,6 +475,7 @@ mod tests {
         }
         assert_eq!(display_keys("ctrl-shift-a"), "Ctrl+Shift+A");
         assert_eq!(display_keys("alt-up"), "Alt+Up");
+        assert_eq!(display_keys("alt-left"), "Alt+Left");
         assert_eq!(display_keys("ctrl-."), "Ctrl+.");
         assert_eq!(display_keys("ctrl-space"), "Ctrl+Space");
         assert_eq!(display_keys("alt-shift-="), "Alt+Shift+Plus");

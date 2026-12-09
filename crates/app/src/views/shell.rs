@@ -23,14 +23,15 @@ use super::notice_toast::NoticeToasts;
 use super::profile_card::{ProfileCard, ProfileCardEvent};
 use super::quick_view_pane::{QuickViewEvent, QuickViewPane};
 use super::rail::RailView;
+use super::shortcuts::keys_for_label;
 use super::shortcuts::{
-    ClearChatFilters, DeclineCall, FilterMeetingChats, FilterMutedChats, FilterNonMeetingChats,
-    FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast, JumpToLastReadOrNewest,
-    NextConversation, OpenActivity, OpenAgents, OpenCalendar, OpenCallsTab, OpenChannelsTab,
-    OpenChatFilter, OpenChatsTab, OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat,
-    PreviousConversation, PushToTalk, Scope, ShowShortcuts, StartAudioCall, StartVideoCall,
-    ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn,
-    ZoomShareOut, ZoomShareReset,
+    BACK_LABEL, ClearChatFilters, DeclineCall, FORWARD_LABEL, FilterMeetingChats, FilterMutedChats,
+    FilterNonMeetingChats, FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast,
+    JumpToLastReadOrNewest, NavigateBack, NavigateForward, NextConversation, OpenActivity,
+    OpenAgents, OpenCalendar, OpenCallsTab, OpenChannelsTab, OpenChatFilter, OpenChatsTab,
+    OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat, PreviousConversation, PushToTalk,
+    Scope, ShowShortcuts, StartAudioCall, StartVideoCall, ToggleCallCamera, ToggleCallHand,
+    ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn, ZoomShareOut, ZoomShareReset,
 };
 use super::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use super::sidebar::{SidebarEvent, SidebarTab, SidebarView};
@@ -38,7 +39,7 @@ use super::splash::{self, Phase, Splash, StartupFacts};
 use super::status_menu::{own_status_button, settings_more_button};
 use super::status_message_dialog::{StatusMessageDialog, StatusMessageDialogEvent};
 use super::switcher::{Switcher, SwitcherEvent, candidates_from};
-use super::title_bar::{mode_label, render_title_bar, update_button};
+use super::title_bar::{history_buttons, mode_label, render_title_bar, update_button};
 use super::window_zoom::{WindowZoom, change_zoom};
 use crate::activity::ActivityCenter;
 use crate::agents::{AgentRunsEvent, StartDialog, StartDialogEvent, StartRequest};
@@ -46,6 +47,7 @@ use crate::app_state::{AppEvent, AppState, QuickView, Selection, selection_for};
 use crate::call::{CallMedia, CallWindows, ZoomStep};
 use crate::chat_filter::ChatFilterPill;
 use crate::data::AvatarState;
+use crate::nav_history::{Direction, NavHistory, Place};
 use crate::notice::NoticeAction;
 use crate::notify::NotificationCenter;
 use crate::settings::{SettingsDialog, SettingsDialogEvent};
@@ -241,6 +243,10 @@ pub struct AppShell {
     sidebar_width_file: Option<std::path::PathBuf>,
     /// While the divider is dragged: how far right of the column's edge the pointer grabbed it.
     sidebar_grab: Option<f32>,
+    /// Back/forward through the places this window showed (this process only).
+    history: NavHistory,
+    history_record_queued: bool,
+    _history_observations: [Subscription; 2],
     /// A start returned to a tab whose effects wait for the window to be active (`resume_saved_view`).
     tab_entry_pending: bool,
     open_target: Option<OpenTarget>,
@@ -523,6 +529,11 @@ impl AppShell {
             .mode
             .needs_email_prompt
             .then(|| cx.new(|cx| ColdStartEmailPrompt::new(state.clone(), window, cx)));
+        // A place change notifies the state (selection, thread) or the sidebar (tab).
+        let history_observations = [
+            cx.observe(&state, |this, _, cx| this.queue_history_record(cx)),
+            cx.observe(&sidebar, |this, _, cx| this.queue_history_record(cx)),
+        ];
         let mut shell = AppShell {
             state,
             rail,
@@ -551,6 +562,9 @@ impl AppShell {
             saved_sidebar_width: sidebar_width,
             sidebar_width_file,
             sidebar_grab: None,
+            history: NavHistory::default(),
+            history_record_queued: false,
+            _history_observations: history_observations,
             tab_entry_pending: false,
             open_target,
             update: UpdateStatus::UpToDate,
@@ -1057,6 +1071,117 @@ impl AppShell {
         });
     }
 
+    /// Notes the shown place once the current changes settle: a tab switch and the conversation it
+    /// reopens, or a selection and the thread its view opens, come in one go.
+    fn queue_history_record(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.history_record_queued, true) {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            this.update(cx, |this, cx| this.record_place(cx)).ok();
+        });
+    }
+
+    fn record_place(&mut self, cx: &mut Context<Self>) {
+        self.history_record_queued = false;
+        let state = self.state.read(cx);
+        let place = Place::shown(
+            state.shown_view.tab,
+            state.selection.as_ref(),
+            state.shown_view.thread.as_ref(),
+        );
+        // A list tab with nothing open yet (before the start opens a chat) is no place to return to.
+        let conversation_tab = !matches!(place.tab, SidebarTab::Calendar | SidebarTab::Calls);
+        if conversation_tab && place.open.is_none() {
+            return;
+        }
+        let before = self.history_state();
+        self.history.record(place);
+        if self.history_state() != before {
+            cx.notify();
+        }
+    }
+
+    fn history_state(&self) -> (bool, bool) {
+        (
+            self.history.can_go(Direction::Back),
+            self.history.can_go(Direction::Forward),
+        )
+    }
+
+    /// Back/forward (mouse side buttons, Alt+Left/Right, the title bar arrows). Instant: the place
+    /// is selected from the cached lists like a click in them. Back closes the image viewer
+    /// instead; behind any other dialog nothing moves.
+    fn navigate(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.image_viewer.is_some() {
+            if direction == Direction::Back {
+                self.close_image_viewer(window, cx);
+            }
+            return;
+        }
+        if self.navigation_blocked(cx) {
+            return;
+        }
+        let state = self.state.read(cx);
+        let exists = |place: &Place| {
+            place.open.as_ref().is_none_or(|open| {
+                selection_for(&state.sidebar, open.conversation_id()).as_ref() == Some(open)
+            })
+        };
+        let place = self.history.step(direction, exists);
+        if let Some(place) = place {
+            self.go_to_place(place, window, cx);
+            // Also when nothing changes, so the step's arrival is noted.
+            self.queue_history_record(cx);
+        }
+        cx.notify();
+    }
+
+    fn navigation_blocked(&self, cx: &App) -> bool {
+        self.switcher.is_some()
+            || self.forward_dialog.is_some()
+            || self.status_dialog.is_some()
+            || self.calendar_event_peek.is_some()
+            || self.shortcuts_dialog.is_some()
+            || self.agent_dialog.is_some()
+            || self.settings_dialog.is_some()
+            || self.profile_card.is_some()
+            || self.email_prompt.is_some()
+            || self.state.read(cx).task_dialog.is_some()
+    }
+
+    fn go_to_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let Place { tab, open, thread } = place;
+        let shown = self.sidebar.update(cx, |sidebar, cx| {
+            let shown = sidebar.resume_tab(tab, cx);
+            if shown {
+                sidebar.enter_tab(cx);
+            }
+            shown
+        });
+        if !shown {
+            return;
+        }
+        if tab != SidebarTab::Calendar {
+            self.state.update(cx, |state, _| state.close_calendar());
+        }
+        let Some(open) = open else {
+            return;
+        };
+        let conversation_id = open.conversation_id().to_owned();
+        let shown_here = self.conversation.update(cx, |conversation, cx| {
+            conversation.show_thread_in(&conversation_id, thread.clone(), window, cx)
+        });
+        self.state.update(cx, |state, cx| {
+            let opens = state.new_chat || state.selection.as_ref() != Some(&open);
+            if opens && !shown_here {
+                state.pending_thread = thread.map(|root| (conversation_id, root));
+            }
+            state.select(open, cx);
+        });
+    }
+
     fn close_image_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.image_viewer.take().is_some() {
             window.focus(&self.focus_handle, cx);
@@ -1500,6 +1625,14 @@ impl Render for AppShell {
             crate::active_appearance::current(cx).app_icon,
             store::account::current(),
             mode_label(state.mode),
+            Some(history_buttons(
+                nav_tooltip("shell.back", BACK_LABEL),
+                nav_tooltip("shell.forward", FORWARD_LABEL),
+                self.history.can_go(Direction::Back),
+                self.history.can_go(Direction::Forward),
+                cx.listener(|this, _, window, cx| this.navigate(Direction::Back, window, cx)),
+                cx.listener(|this, _, window, cx| this.navigate(Direction::Forward, window, cx)),
+            )),
             [
                 update_button(
                     &self.update,
@@ -1649,6 +1782,12 @@ impl Render for AppShell {
                     sidebar.select_adjacent(Step::Previous, cx)
                 });
             }))
+            .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
+                this.navigate(Direction::Back, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
+                this.navigate(Direction::Forward, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NextConversation, window, cx| {
                 this.close_image_viewer(window, cx);
                 this.sidebar
@@ -1725,6 +1864,7 @@ impl Render for AppShell {
             .text_color(theme::text())
             .text_size(px(14.))
             .child(crate::frame_log::probe("first"))
+            .child(mouse_navigation(cx.entity().downgrade()))
             .child(user_activity::input_probe(self.user_input.clone()))
             .child(app_ui_kit::long_press::long_press_right_click())
             .child(
@@ -1761,6 +1901,43 @@ impl Render for AppShell {
             .children(self.profile_card.clone())
             .child(crate::frame_log::probe("last"))
     }
+}
+
+fn nav_tooltip(key: &str, shortcut_label: &str) -> Option<SharedString> {
+    let label = crate::i18n::tr(key);
+    Some(match keys_for_label(shortcut_label) {
+        Some(keys) => format!("{label} ({keys})").into(),
+        None => label.into(),
+    })
+}
+
+/// The mouse side buttons step back and forward on release, like a browser, wherever the pointer
+/// is. Painted first, so its bubble listener runs last: the image viewer handles the button
+/// itself, and a release that ended a middle-click autoscroll never arrives.
+fn mouse_navigation(shell: WeakEntity<AppShell>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let shell = shell.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                let MouseButton::Navigate(direction) = event.button else {
+                    return;
+                };
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let direction = match direction {
+                    NavigationDirection::Back => Direction::Back,
+                    NavigationDirection::Forward => Direction::Forward,
+                };
+                shell
+                    .update(cx, |shell, cx| shell.navigate(direction, window, cx))
+                    .ok();
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// A chat to open at start (`--open`, the restart of an org switch) keeps the splash until its

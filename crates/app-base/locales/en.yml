@@ -829,6 +829,8 @@ auth:
     continue: Continue
     checking: Checking…
 shell:
+  back: Back
+  forward: Forward
   settings_and_more: Settings and more
 status_menu:
   guest_org: "%{name} (Guest)"

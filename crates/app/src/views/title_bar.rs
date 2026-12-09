@@ -2,7 +2,8 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{TitleBar, h_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, TitleBar, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -126,6 +127,36 @@ pub fn update_button(
     )
 }
 
+/// Back and forward through the places the main window showed (Teams has them left of its
+/// search box). `back` / `forward`: the step is possible, else the arrow is shown disabled.
+pub fn history_buttons(
+    back: Option<SharedString>,
+    forward: Option<SharedString>,
+    can_back: bool,
+    can_forward: bool,
+    on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_forward: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let arrow = |id: &'static str, icon: IconName, tooltip: Option<SharedString>, enabled: bool| {
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(icon)
+            .disabled(!enabled)
+            .when_some(tooltip, |button, tooltip| button.tooltip(tooltip))
+    };
+    h_flex()
+        .debug_selector(|| "shell/title-bar/history".into())
+        .flex_none()
+        .gap(px(2.))
+        .occlude()
+        .child(arrow("title-back", IconName::ArrowLeft, back, can_back).on_click(on_back))
+        .child(
+            arrow("title-forward", IconName::ArrowRight, forward, can_forward).on_click(on_forward),
+        )
+        .into_any_element()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SearchSpan {
     left: f32,
@@ -157,6 +188,7 @@ struct TitleBarRow {
     app_icon: AppIcon,
     account: Option<&'static str>,
     mode_label: Option<&'static str>,
+    history: Option<AnyElement>,
     controls: Vec<AnyElement>,
     on_search: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
     on_close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
@@ -164,11 +196,13 @@ struct TitleBarRow {
 
 /// `on_close` runs for the close button the app draws itself on Linux with client-side
 /// decorations. Every other close (the window manager's button, and on Windows the drawn button,
-/// which is a native caption control) goes through `on_window_should_close`.
+/// which is a native caption control) goes through `on_window_should_close`. `history`: the
+/// back/forward arrows ([`history_buttons`]) after the app name.
 pub fn render_title_bar(
     app_icon: AppIcon,
     account: Option<&'static str>,
     mode_label: Option<&'static str>,
+    history: Option<AnyElement>,
     controls: impl IntoIterator<Item = AnyElement>,
     on_search: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -177,6 +211,7 @@ pub fn render_title_bar(
         app_icon,
         account,
         mode_label,
+        history,
         controls: controls.into_iter().collect(),
         on_search: Box::new(on_search),
         on_close: Rc::new(on_close),
@@ -261,7 +296,8 @@ impl RenderOnce for TitleBarRow {
                     .child(app_base::APP_NAME),
             )
             .children(self.account.map(account_pill))
-            .children(self.mode_label.map(mode_pill));
+            .children(self.mode_label.map(mode_pill))
+            .children(self.history);
         let trailing = h_flex()
             .debug_selector(|| "shell/title-bar/trailing".into())
             .flex_none()
@@ -360,6 +396,7 @@ mod tests {
                     AppIcon::ALL[0],
                     Some("work"),
                     Some("Demo"),
+                    None,
                     [
                         update_button(&UpdateStatus::Ready, move |_, _, _| {
                             restarts.set(restarts.get() + 1)
