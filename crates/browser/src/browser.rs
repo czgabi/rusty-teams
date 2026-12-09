@@ -159,11 +159,7 @@ pub fn tenant_start_url(tenant_id: &str) -> Option<String> {
 }
 
 fn tenant_url(tenant_id: &str, mcas: bool) -> Option<String> {
-    let is_tenant_id = !tenant_id.is_empty()
-        && tenant_id
-            .chars()
-            .all(|character| character.is_ascii_hexdigit() || character == '-');
-    is_tenant_id.then(|| format!("{}?tenantId={tenant_id}", App::Teams.start_url(mcas)))
+    session::guest_sign_in::tenant_start_url(tenant_id, mcas)
 }
 
 /// The normal start URLs, with Teams pointed at `tenant_id` so a later load stays in that org.

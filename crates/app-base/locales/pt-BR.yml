@@ -31,7 +31,6 @@ common:
   quit: Encerrar
 notice:
   generic_detail: "Algo deu errado: %{detail}"
-  refused_org_no_sign_in: "%{name} solicita um login que o Rusty Teams ainda não consegue exibir aqui, então sua organização inicial está aberta"
   refused_org: "O login em %{name} não foi concluído, então sua organização inicial está aberta. Mude para %{name} novamente para tentar de novo."
   switch_org_in_call: "Trocar de organização reinicia o app. Saia da chamada primeiro."
   switch_org_failed: "Não foi possível mudar para %{name}. Tente novamente."

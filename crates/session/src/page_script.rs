@@ -43,6 +43,21 @@ impl Session {
         args: &Value,
         force_refresh: bool,
     ) -> Result<Value> {
+        self.run_with_token_since(app, scope, body, args, force_refresh, None)
+            .await
+    }
+
+    /// [`Session::run_with_token`] for a lookup that started at `asked`: a guest refusal noted
+    /// since then answers it without asking the page again.
+    pub(crate) async fn run_with_token_since(
+        &self,
+        app: App,
+        scope: &Scope,
+        body: &str,
+        args: &Value,
+        force_refresh: bool,
+        asked: Option<tokio::time::Instant>,
+    ) -> Result<Value> {
         let marker_at = FETCH_SCRIPT
             .find(TOKEN_MARKER)
             .expect("fetch.js contains the token marker");
@@ -62,19 +77,32 @@ impl Session {
             head = &FETCH_SCRIPT[..marker_at]
         );
         let expression = format!("({script})({payload})");
+        let evaluate = || async {
+            match asked {
+                Some(asked) => {
+                    self.evaluate_token_lookup(app, &expression, scope, asked)
+                        .await
+                }
+                None => self.evaluate_in(app, &expression).await,
+            }
+        };
         // Right after launch the app tab can still hold a document without storage access; it settles within a second.
-        let outcome = match self.evaluate_in(app, &expression).await {
+        let outcome = match evaluate().await {
             Err(Error::Cdp(text)) if text.contains(LOADING_DOCUMENT_DENIAL) => {
                 tokio::time::sleep(LOADING_DOCUMENT_WAIT).await;
-                self.evaluate_in(app, &expression).await
+                evaluate().await
             }
             outcome => outcome,
         }?
         .ok_or(Error::NoAppTab)?;
         if outcome.get("noToken").and_then(Value::as_bool) == Some(true) {
+            let remembered = crate::session::is_remembered_refusal(&outcome);
             let outcome: Outcome = serde_json::from_value(outcome)
                 .map_err(|error| Error::Cdp(format!("unexpected page answer: {error}")))?;
             let reason = outcome.refresh_error.unwrap_or_default();
+            if !remembered {
+                self.note_refusal(scope, &reason);
+            }
             if reason.starts_with(NOT_GRANTED_PREFIX) {
                 return Err(Error::LoginRequired(format!(
                     "{app} app is not granted {scope}"
@@ -93,6 +121,7 @@ impl Session {
                 detail,
             });
         }
+        self.forget_refusal(scope);
         Ok(outcome)
     }
 

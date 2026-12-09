@@ -1,6 +1,7 @@
 mod app;
 mod error;
 mod events;
+pub mod guest_sign_in;
 mod http;
 pub mod msal_key;
 mod native;

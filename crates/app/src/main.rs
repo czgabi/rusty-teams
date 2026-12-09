@@ -30,6 +30,8 @@ mod settings;
 mod sign_out;
 mod views;
 mod window_placement;
+#[cfg(windows)]
+mod windows_guest_sign_in;
 
 pub use state::*;
 
@@ -195,6 +197,7 @@ fn transport(
             },
         });
         task_dialog::install_host(transport.clone());
+        windows_guest_sign_in::install(transport.clone());
         return transport;
     }
     #[cfg(not(windows))]
@@ -474,6 +477,8 @@ fn main() {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 linux_browser::attach_ui_events(ui_events.clone());
                 #[cfg(windows)]
+                windows_guest_sign_in::attach_ui_events(ui_events.clone());
+                #[cfg(windows)]
                 let transport = transport(
                     endpoint.as_deref(),
                     database.as_deref(),
@@ -603,6 +608,15 @@ fn main() {
                         if let backend::BackendEvent::GuestOrgRefused(tenant_id) = &event
                             && !state.read_with(cx, |state, _| state.in_call())
                             && linux_browser::request_guest_sign_in(tenant_id)
+                        {
+                            continue;
+                        }
+                        #[cfg(windows)]
+                        windows_guest_sign_in::note_backend_event(&event);
+                        #[cfg(windows)]
+                        if let backend::BackendEvent::GuestOrgRefused(tenant_id) = &event
+                            && !state.read_with(cx, |state, _| state.in_call())
+                            && windows_guest_sign_in::request_guest_sign_in(tenant_id)
                         {
                             continue;
                         }

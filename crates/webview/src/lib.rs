@@ -30,7 +30,7 @@ pub use host::{HostConfig, start};
 #[cfg(windows)]
 pub use main_embed::{EmbedHost, MainEmbed};
 #[cfg(windows)]
-pub use transport::{HostState, WebViewTransport};
+pub use transport::{GuestSignIn, HostState, WebViewTransport};
 
 #[cfg(windows)]
 pub(crate) const FORWARDED_EVENTS: [&str; 2] = ["Runtime.bindingCalled", "Page.frameNavigated"];

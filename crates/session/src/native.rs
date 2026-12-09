@@ -82,6 +82,7 @@ impl NativeHttp {
         requests: &[&Request],
         scope: &Scope,
         force_refresh: bool,
+        asked: tokio::time::Instant,
     ) -> Option<Vec<ApiResponse>> {
         if !requests.iter().all(|request| eligible(request)) {
             return None;
@@ -89,7 +90,7 @@ impl NativeHttp {
         let credential = if requests.iter().all(|request| request.anonymous) {
             None
         } else {
-            Some(self.token(session, scope, force_refresh).await?)
+            Some(self.token(session, scope, force_refresh, asked).await?)
         };
         if let Some(trace) = current() {
             trace.set_phase(Phase::Answer);
@@ -113,6 +114,7 @@ impl NativeHttp {
         session: &Session,
         scope: &Scope,
         force_refresh: bool,
+        asked: tokio::time::Instant,
     ) -> Option<(App, String)> {
         let trace = current();
         if !force_refresh && let Some(held) = self.held(scope) {
@@ -124,7 +126,14 @@ impl NativeHttp {
         let started = tokio::time::Instant::now();
         for app in App::ALL {
             let Ok(Value::String(token)) = session
-                .run_with_token(app, scope, TOKEN_BODY, &json!({}), force_refresh)
+                .run_with_token_since(
+                    app,
+                    scope,
+                    TOKEN_BODY,
+                    &json!({}),
+                    force_refresh,
+                    Some(asked),
+                )
                 .await
             else {
                 continue;

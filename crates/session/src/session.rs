@@ -100,6 +100,10 @@ pub struct Session {
     token_waits: Arc<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     native: Option<Arc<NativeHttp>>,
     tenant: Option<Arc<str>>,
+    /// Resource -> when this guest tenant last refused the refresh token, and its answer. Token
+    /// lookups that were already waiting for the tab then take that answer instead of asking the
+    /// page again: they queue on one tab, and each answer costs the page a refused token request.
+    refusals: Arc<std::sync::Mutex<HashMap<String, (Instant, String)>>>,
 }
 
 impl Session {
@@ -134,6 +138,7 @@ impl Session {
             force_refresh: Arc::new(AtomicUsize::new(0)),
             no_token_until: Arc::default(),
             token_waits: Arc::default(),
+            refusals: Arc::default(),
         })
     }
 
@@ -163,6 +168,7 @@ impl Session {
             force_refresh: Arc::new(AtomicUsize::new(0)),
             no_token_until: Arc::default(),
             token_waits: Arc::default(),
+            refusals: Arc::default(),
             tenant: Some(tenant_id.to_ascii_lowercase().into()),
             ..self.clone()
         }
@@ -347,6 +353,7 @@ impl Session {
         requests: &[&Request],
         scope: &Scope,
     ) -> Result<(Vec<ApiResponse>, Path)> {
+        let asked = Instant::now();
         if let Some(native) = &self.native
             && let Some(results) = native
                 .run(
@@ -354,6 +361,7 @@ impl Session {
                     requests,
                     scope,
                     self.force_refresh.load(Ordering::SeqCst) > 0,
+                    asked,
                 )
                 .await
         {
@@ -363,7 +371,10 @@ impl Session {
             trace.set_phase(Phase::Page);
         }
         let mut search = TokenSearch::default();
-        if let Some(results) = self.run_in_any_tab(requests, scope, &mut search).await? {
+        if let Some(results) = self
+            .run_in_any_tab(requests, scope, &mut search, asked)
+            .await?
+        {
             return Ok((results, Path::Page));
         }
         if search.ungranted.len() == self.config.apps.len() {
@@ -381,11 +392,7 @@ impl Session {
             });
         }
         // A guest tenant's refusal does not heal by waiting, and a reload would reload the home org's tabs.
-        let refused_guest = self.tenant().is_some()
-            && search
-                .refresh_error
-                .as_deref()
-                .is_some_and(crate::error::is_refusal);
+        let refused_guest = self.refused_in_tenant(&search);
         if !refused_guest {
             // One caller per scope reloads and waits; the rest queue here, then see its result or the cooldown.
             let turn = self
@@ -406,7 +413,9 @@ impl Session {
                         trace.set_phase(Phase::Page);
                     }
                     // The caller ahead of us may have found the token.
-                    if let Some(results) = self.run_in_any_tab(requests, scope, &mut search).await?
+                    if let Some(results) = self
+                        .run_in_any_tab(requests, scope, &mut search, asked)
+                        .await?
                     {
                         return Ok((results, Path::Page));
                     }
@@ -428,9 +437,14 @@ impl Session {
                 while Instant::now() < deadline {
                     sleep(self.config.token_poll).await;
                     self.drop_all().await;
-                    if let Some(results) = self.run_in_any_tab(requests, scope, &mut search).await?
+                    if let Some(results) = self
+                        .run_in_any_tab(requests, scope, &mut search, asked)
+                        .await?
                     {
                         return Ok((results, Path::Page));
+                    }
+                    if self.refused_in_tenant(&search) {
+                        break;
                     }
                 }
                 self.no_token_until.lock().unwrap().insert(
@@ -464,12 +478,16 @@ impl Session {
         requests: &[&Request],
         scope: &Scope,
         search: &mut TokenSearch,
+        asked: Instant,
     ) -> Result<Option<Vec<ApiResponse>>> {
         let payload = self.payload(requests, scope);
         let expression = format!("({})({payload})", FETCH_SCRIPT.as_str());
         let has_write = requests.iter().any(|request| request.method != Method::Get);
         for app in self.config.apps.iter().copied() {
-            let outcome = match self.evaluate_in(app, &expression).await {
+            let outcome = match self
+                .evaluate_token_lookup(app, &expression, scope, asked)
+                .await
+            {
                 Ok(Some(value)) => value,
                 Ok(None) => continue,
                 Err(error) => {
@@ -480,9 +498,11 @@ impl Session {
                     continue;
                 }
             };
+            let remembered = is_remembered_refusal(&outcome);
             let outcome: Outcome = serde_json::from_value(outcome)
                 .map_err(|error| Error::Cdp(format!("unexpected page answer: {error}")))?;
             if let Some(results) = outcome.results {
+                self.forget_refusal(scope);
                 return Ok(Some(results.into_iter().map(WireResult::into).collect()));
             }
             if let Some(page) = &outcome.page {
@@ -495,6 +515,9 @@ impl Session {
             if let Some(reason) = outcome.refresh_error {
                 if reason.starts_with(NOT_GRANTED_PREFIX) {
                     search.ungranted.insert(app);
+                }
+                if !remembered {
+                    self.note_refusal(scope, &reason);
                 }
                 keep_refresh_error(&mut search.refresh_error, &format!("{app}: {reason}"));
             }
@@ -574,6 +597,33 @@ impl Session {
 
     pub(crate) async fn evaluate_in(&self, app: App, expression: &str) -> Result<Option<Value>> {
         let mut slot = self.tabs[&app].lock().await;
+        self.evaluate_locked(&mut slot, app, expression).await
+    }
+
+    /// [`Session::evaluate_in`] for a token lookup that started at `asked`: when this guest tenant
+    /// refused the scope's refresh token since, the answer is that refusal, as the page gives it.
+    pub(crate) async fn evaluate_token_lookup(
+        &self,
+        app: App,
+        expression: &str,
+        scope: &Scope,
+        asked: Instant,
+    ) -> Result<Option<Value>> {
+        let mut slot = self.tabs[&app].lock().await;
+        if let Some(reason) = self.refusal_since(scope, asked) {
+            return Ok(Some(
+                json!({"noToken": true, "refreshError": reason, REMEMBERED_REFUSAL: true}),
+            ));
+        }
+        self.evaluate_locked(&mut slot, app, expression).await
+    }
+
+    async fn evaluate_locked(
+        &self,
+        slot: &mut Option<TabControl>,
+        app: App,
+        expression: &str,
+    ) -> Result<Option<Value>> {
         if slot.is_none() {
             let Some((control, _)) = self.transport.open(app, false).await? else {
                 return Ok(None);
@@ -588,6 +638,44 @@ impl Session {
             *slot = None;
         }
         outcome.map(Some)
+    }
+
+    /// A guest tenant refused the refresh token: that does not heal by waiting or reloading.
+    fn refused_in_tenant(&self, search: &TokenSearch) -> bool {
+        self.tenant().is_some()
+            && search
+                .refresh_error
+                .as_deref()
+                .is_some_and(crate::error::is_refusal)
+    }
+
+    pub(crate) fn note_refusal(&self, scope: &Scope, reason: &str) {
+        if self.tenant.is_some() && crate::error::is_refusal(reason) {
+            self.refusals.lock().unwrap().insert(
+                scope.resource.to_string(),
+                (Instant::now(), reason.to_owned()),
+            );
+        }
+    }
+
+    pub(crate) fn forget_refusal(&self, scope: &Scope) {
+        if self.tenant.is_some() {
+            self.refusals
+                .lock()
+                .unwrap()
+                .remove(scope.resource.as_ref());
+        }
+    }
+
+    /// The refusal of `scope`'s resource noted at or after `asked`. A lookup that starts later
+    /// asks the page again, so a sign-in that finished in the meantime is seen at once.
+    fn refusal_since(&self, scope: &Scope, asked: Instant) -> Option<String> {
+        self.refusals
+            .lock()
+            .unwrap()
+            .get(scope.resource.as_ref())
+            .filter(|(noted, _)| *noted >= asked)
+            .map(|(_, reason)| reason.clone())
     }
 
     async fn drop_connection(&self, app: App) {
@@ -672,6 +760,14 @@ fn native_http(config: &SessionConfig) -> Option<Arc<NativeHttp>> {
         .then(|| NativeHttp::new(config.evaluate_timeout, MAX_DOWNLOAD_BYTES))
         .flatten()
         .map(Arc::new)
+}
+
+/// Marks an answer [`Session::evaluate_token_lookup`] gave from a noted refusal: it does not
+/// count as a new refusal, so the note does not outlive the lookups that were waiting for it.
+const REMEMBERED_REFUSAL: &str = "rememberedRefusal";
+
+pub(crate) fn is_remembered_refusal(answer: &Value) -> bool {
+    answer.get(REMEMBERED_REFUSAL).is_some()
 }
 
 /// The first error, unless a later one is a refusal: that decides what the app does next.
@@ -773,6 +869,37 @@ mod tests {
         assert_eq!(tenant_of(&home), Value::Null);
         assert_eq!(tenant_of(&guest), json!("aaaa-guest"));
         assert_eq!(home.tenant(), None);
+    }
+
+    #[tokio::test]
+    async fn lookups_waiting_for_the_tab_take_a_guest_refusal_and_later_ones_ask_again() {
+        let tab = ScriptedTab::answering(vec![json!({"noToken": true, "refreshError": "x"})]);
+        let home = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let guest = home.in_tenant("aaaa-01");
+        let scope = Scope::graph("User.Read");
+        let waiting = Instant::now();
+        guest.note_refusal(&scope, "invalid_grant: AADSTS70043");
+        let answer = guest
+            .evaluate_token_lookup(App::Teams, "1", &scope, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer["refreshError"], json!("invalid_grant: AADSTS70043"));
+        assert!(is_remembered_refusal(&answer));
+        assert!(tab.expressions().is_empty());
+        let later = Instant::now() + Duration::from_millis(1);
+        let answer = guest
+            .evaluate_token_lookup(App::Teams, "2", &scope, later)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!is_remembered_refusal(&answer));
+        assert_eq!(tab.expressions(), ["2"]);
+        // The home tenant notes no refusals: its sign-in window can heal them.
+        home.note_refusal(&scope, "invalid_grant");
+        assert_eq!(home.refusal_since(&scope, waiting), None);
     }
 
     fn forced_in(expression: &str) -> bool {

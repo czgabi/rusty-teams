@@ -34,6 +34,11 @@ pub(crate) enum UiRequest {
         held: bool,
     },
     Retry,
+    /// Shows the Teams view on `url` until the page holds a fresh token of `realm`.
+    GuestSignIn {
+        url: String,
+        realm: String,
+    },
     OpenDialog {
         id: u64,
         spec: DialogSpec,
@@ -50,6 +55,20 @@ pub struct HostState {
     pub ready: bool,
     pub failure: Option<String>,
     pub urls: HashMap<App, String>,
+    pub guest_sign_in: GuestSignIn,
+}
+
+/// The sign-in window of a guest org (ADR 0017).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GuestSignIn {
+    #[default]
+    Idle,
+    /// The window shows that tenant's Teams, where its sign-in (e.g. MFA) appears.
+    Shown,
+    /// The page holds a token of that tenant; the window is hidden again.
+    Finished,
+    /// The window was closed, or could not be shown.
+    Abandoned,
 }
 
 pub struct WebViewTransport {
@@ -85,6 +104,20 @@ impl WebViewTransport {
         };
         let _ = self.send(UiRequest::OpenDialog { id, spec, events });
         (handle, receiver)
+    }
+
+    /// Opens the sign-in window on `url`, a guest tenant's Teams, and keeps it up until the page
+    /// holds a fresh token of `realm`. Progress shows in [`HostState::guest_sign_in`].
+    pub fn sign_in_to_tenant(&self, realm: &str, url: String) -> bool {
+        self.send(UiRequest::GuestSignIn {
+            url,
+            realm: realm.to_owned(),
+        })
+        .is_ok()
+    }
+
+    pub fn host_state(&self) -> watch::Receiver<HostState> {
+        self.state.clone()
     }
 
     fn send(&self, request: UiRequest) -> Result<()> {
@@ -196,6 +229,7 @@ mod tests {
                 .iter()
                 .map(|&(app, url)| (app, url.to_owned()))
                 .collect(),
+            guest_sign_in: GuestSignIn::Idle,
         }
     }
 
