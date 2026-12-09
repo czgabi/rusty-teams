@@ -532,28 +532,140 @@ pub(crate) fn text_rows_extent(text_layout: &TextLayout, line_height: Pixels) ->
     (top, last_row_top + line_height)
 }
 
+#[cfg(test)]
 fn points_for_multi_click(
     runs: &[TextSelectionRun],
     position: Point<Pixels>,
     click_count: usize,
 ) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    unit_for_multi_click(runs, position, click_count).map(|unit| (unit.start, unit.end))
+}
+
+/// What a double click (a word) or a triple click (a line) selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectionUnit {
+    Word,
+    Line,
+}
+
+impl SelectionUnit {
+    fn for_click_count(click_count: usize) -> Option<Self> {
+        match click_count {
+            2 => Some(Self::Word),
+            3.. => Some(Self::Line),
+            _ => None,
+        }
+    }
+
+    fn range_at(self, text: &str, offset: usize) -> Option<Range<usize>> {
+        match self {
+            Self::Word => word_range_at(text, offset),
+            Self::Line => Some(line_range_at(text, offset)),
+        }
+    }
+}
+
+/// One word or line of a run, with where it starts and ends in window
+/// coordinates.
+#[derive(Clone, Debug)]
+struct UnitHit {
+    run_order: u64,
+    range: Range<usize>,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+}
+
+impl UnitHit {
+    fn in_run(run: &TextSelectionRun, range: Range<usize>) -> Option<Self> {
+        Some(Self {
+            run_order: run.document_order,
+            start: run.layout.position_for_index(range.start)?,
+            end: run.layout.position_for_index(range.end)?,
+            range,
+        })
+    }
+}
+
+fn unit_for_multi_click(
+    runs: &[TextSelectionRun],
+    position: Point<Pixels>,
+    click_count: usize,
+) -> Option<UnitHit> {
     let run = runs.iter().find(|run| run.bounds.contains(&position))?;
     if run.text.len() != run.layout.len() {
         return None;
     }
     let offset = run.layout.index_for_position(position).ok()?;
-    let range = match click_count {
-        2 => word_range_at(&run.text, offset)?,
-        3.. => line_range_at(&run.text, offset),
-        _ => return None,
-    };
+    let range = SelectionUnit::for_click_count(click_count)?.range_at(&run.text, offset)?;
     if range.is_empty() {
         return None;
     }
-    Some((
-        run.layout.position_for_index(range.start)?,
-        run.layout.position_for_index(range.end)?,
-    ))
+    UnitHit::in_run(run, range)
+}
+
+/// The word or line under a pointer that drags on after a double or triple
+/// click. Unlike the click itself, the pointer need not be on a character: it
+/// may be past the end of a row, between two runs or below the text, and then
+/// the unit of the closest run and character counts.
+fn unit_under_drag(
+    runs: &[TextSelectionRun],
+    position: Point<Pixels>,
+    unit: SelectionUnit,
+) -> Option<UnitHit> {
+    let distance = |run: &TextSelectionRun| {
+        let bounds = run.bounds;
+        let axis = |value: Pixels, low: Pixels, high: Pixels| {
+            if value < low {
+                low - value
+            } else if value > high {
+                value - high
+            } else {
+                px(0.)
+            }
+        };
+        (
+            axis(position.y, bounds.top(), bounds.bottom()),
+            axis(position.x, bounds.left(), bounds.right()),
+        )
+    };
+    let run = runs.iter().min_by(|a, b| {
+        distance(a)
+            .partial_cmp(&distance(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.document_order.cmp(&b.document_order))
+    })?;
+    if run.text.is_empty() || run.text.len() != run.layout.len() {
+        return None;
+    }
+    let text = run.text.as_ref();
+    let offset = match run.layout.index_for_position(position) {
+        Ok(offset) => offset,
+        Err(offset) => {
+            let mut offset = offset.min(text.len());
+            while !text.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            // Past the end of a row the closest boundary is the line break, the
+            // end of the text or the first character of the next visual row;
+            // the pointer is still on this row's last character.
+            let next_row = run
+                .layout
+                .position_for_index(offset)
+                .is_some_and(|start| start.y > position.y);
+            let at_break = offset == text.len() || text[offset..].starts_with('\n') || next_row;
+            if offset > 0 && at_break && !text[..offset].ends_with('\n') {
+                offset = text[..offset]
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(index, _)| index);
+            }
+            offset
+        }
+    };
+    let range = unit
+        .range_at(text, offset)
+        .unwrap_or_else(|| offset.min(text.len())..offset.min(text.len()));
+    UnitHit::in_run(run, range)
 }
 
 fn point_in_selection_band(
@@ -1094,6 +1206,21 @@ impl TouchSelection {
     }
 }
 
+/// A double or triple click whose button is still held.
+///
+/// Like a Windows text field or a browser, a drag after it moves the free end
+/// by whole words (or lines) and keeps the clicked unit selected, also when it
+/// goes backwards: the anchor then moves to the end of that unit.
+#[derive(Clone)]
+struct UnitDrag {
+    unit: SelectionUnit,
+    participant: WeakEntity<SelectableTextState>,
+    run_order: u64,
+    range: Range<usize>,
+    start: SelectionEndpoint,
+    end: SelectionEndpoint,
+}
+
 /// Window-local generic text-selection state.
 #[derive(Default)]
 struct WindowSelectionState {
@@ -1115,6 +1242,9 @@ struct WindowSelectionState {
     /// bounces stretch and snap back on every tick.
     auto_scroll_stall: (Option<(Bounds<Pixels>, Point<Pixels>)>, u8),
     touch: TouchSelection,
+    /// The word or line a double or triple click selected while its button is
+    /// still held: a drag then grows the selection by whole units.
+    unit_drag: Option<UnitDrag>,
     /// This entity, so that touch changes can notify observers from paths that
     /// only hold an [`App`].
     entity_id: Option<EntityId>,
@@ -1340,6 +1470,7 @@ impl WindowSelectionState {
     /// Ends the current gesture and keeps its selection visible.
     pub fn end(&mut self, cx: &mut App) {
         self.pending_extension_anchor = None;
+        self.unit_drag = None;
         if !self.is_selecting {
             return;
         }
@@ -1363,6 +1494,7 @@ impl WindowSelectionState {
         self.anchor = None;
         self.cursor = None;
         self.pending_extension_anchor = None;
+        self.unit_drag = None;
         self.is_selecting = false;
         self.did_hit_text = false;
         if self.touch.reset() {
@@ -1483,6 +1615,7 @@ impl WindowSelectionState {
         self.anchor = None;
         self.cursor = None;
         self.pending_extension_anchor = None;
+        self.unit_drag = None;
         self.is_selecting = false;
         self.did_hit_text = false;
         if self.touch.reset() {
@@ -1793,10 +1926,14 @@ impl WindowSelectionState {
         }
     }
 
+    /// Selects the word (`click_count` 2) or line (3 and more) under
+    /// `position`. With `drag`, the button is still held and a drag that
+    /// follows grows the selection by whole words or lines.
     fn select_at(
         &mut self,
         position: Point<Pixels>,
         click_count: usize,
+        drag: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -1814,35 +1951,109 @@ impl WindowSelectionState {
         else {
             return;
         };
-        let points = points_for_multi_click(&participant.read(cx).runs, position, click_count);
-        let Some((anchor, cursor)) = points else {
+        let Some(hit) = unit_for_multi_click(&participant.read(cx).runs, position, click_count)
+        else {
             return;
         };
-        let Some(registration) = self.participants.get(&participant.entity_id()) else {
+        let (Some(anchor), Some(cursor)) = (
+            self.text_endpoint(&participant, hit.start, true, cx),
+            self.text_endpoint(&participant, hit.end, true, cx),
+        ) else {
             return;
         };
-        let content_key_resolver = participant.read(cx).content_key_resolver.clone();
-        let to_endpoint = |point: Point<Pixels>| {
-            let content_point = point
-                - registration.registration.bounds.origin
-                - registration.registration.scroll_offset;
-            SelectionEndpoint {
-                participant: Some(participant.downgrade()),
-                point: content_point,
-                inside: true,
-                inside_text: true,
-                content_key: None,
-                content_key_resolver: content_key_resolver
-                    .clone()
-                    .map(|resolver| (resolver, content_point)),
-            }
-        };
-        self.anchor = Some(to_endpoint(anchor));
-        self.cursor = Some(to_endpoint(cursor));
+        self.unit_drag = drag
+            .then(|| SelectionUnit::for_click_count(click_count))
+            .flatten()
+            .map(|unit| UnitDrag {
+                unit,
+                participant: participant.downgrade(),
+                run_order: hit.run_order,
+                range: hit.range,
+                start: anchor.clone(),
+                end: cursor.clone(),
+            });
+        self.anchor = Some(anchor);
+        self.cursor = Some(cursor);
         self.did_hit_text = true;
-        self.is_selecting = false;
+        // A held button keeps the gesture alive, so that a drag extends it
+        // and the release ends it.
+        self.is_selecting = self.unit_drag.is_some();
         participant.update(cx, |state, cx| state.focus(window, cx));
         self.publish_snapshots(cx);
+    }
+
+    /// An endpoint on `participant`'s text at the window point `point`.
+    fn text_endpoint(
+        &self,
+        participant: &Entity<SelectableTextState>,
+        point: Point<Pixels>,
+        inside: bool,
+        cx: &App,
+    ) -> Option<SelectionEndpoint> {
+        let registration = self.participants.get(&participant.entity_id())?;
+        let content_point = point
+            - registration.registration.bounds.origin
+            - registration.registration.scroll_offset;
+        Some(SelectionEndpoint {
+            participant: Some(participant.downgrade()),
+            point: content_point,
+            inside,
+            inside_text: true,
+            content_key: None,
+            content_key_resolver: participant
+                .read(cx)
+                .content_key_resolver
+                .clone()
+                .map(|resolver| (resolver, content_point)),
+        })
+    }
+
+    /// The anchor and cursor of a drag that follows a double or triple click,
+    /// with the pointer's raw `endpoint` at `position`.
+    ///
+    /// The cursor snaps outward to the word or line under the pointer, in
+    /// whichever participant the pointer is over, and the clicked unit stays
+    /// selected: dragging forward anchors at its start, backward at its end.
+    /// `None` when no unit drag is active.
+    fn unit_drag_endpoints(
+        &self,
+        endpoint: &SelectionEndpoint,
+        position: Point<Pixels>,
+        cx: &App,
+    ) -> Option<(SelectionEndpoint, SelectionEndpoint)> {
+        let drag = self.unit_drag.as_ref()?;
+        let order = |id: EntityId| {
+            self.participants
+                .get(&id)
+                .map(|registration| registration.registration.document_order)
+        };
+        let anchor_order = order(drag.participant.entity_id())?;
+        let Some(participant) = endpoint.participant.as_ref().and_then(WeakEntity::upgrade) else {
+            return Some((drag.start.clone(), endpoint.clone()));
+        };
+        let Some(cursor_order) = order(participant.entity_id()) else {
+            return Some((drag.start.clone(), endpoint.clone()));
+        };
+        let hit = unit_under_drag(&participant.read(cx).runs, position, drag.unit);
+        let Some(hit) = hit else {
+            // A participant without laid-out text: no unit to snap to.
+            return Some(if cursor_order < anchor_order {
+                (drag.end.clone(), endpoint.clone())
+            } else {
+                (drag.start.clone(), endpoint.clone())
+            });
+        };
+        let key = |offset: usize| (cursor_order, hit.run_order, offset);
+        let anchor_key = |offset: usize| (anchor_order, drag.run_order, offset);
+        if key(hit.range.start) < anchor_key(drag.range.start) {
+            let cursor = self.text_endpoint(&participant, hit.start, endpoint.inside, cx)?;
+            Some((drag.end.clone(), cursor))
+        } else if key(hit.range.end) <= anchor_key(drag.range.end) {
+            Some((drag.start.clone(), drag.end.clone()))
+        } else {
+            let cursor = self.text_endpoint(&participant, hit.end, endpoint.inside, cx)?;
+            Some((drag.start.clone(), cursor))
+        }
     }
 
     #[cfg(test)]
@@ -1906,7 +2117,12 @@ impl WindowSelectionState {
         }
         let endpoint = self.endpoint(position, window, cx);
         self.did_hit_text |= endpoint.inside_text;
-        self.cursor = Some(endpoint);
+        if let Some((anchor, cursor)) = self.unit_drag_endpoints(&endpoint, position, cx) {
+            self.anchor = Some(anchor);
+            self.cursor = Some(cursor);
+        } else {
+            self.cursor = Some(endpoint);
+        }
         if window.is_none() {
             self.update_participant_auto_scroll(position, cx);
         }
@@ -2696,7 +2912,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
             }
             let touch = GlobalState::is_touch_press(cx);
             state.update(cx, |state, cx| {
-                state.select_at(event.position, event.click_count, window, cx);
+                state.select_at(event.position, event.click_count, !touch, window, cx);
                 // A double tap is touch's other way to select a word, and it
                 // gets the handles and the menu like a long press does.
                 if touch {
@@ -2741,7 +2957,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
             let handlers = state.update(cx, |state, cx| state.prepare_for_mouse_down(false, cx));
             dispatch_clear_handlers(handlers, cx);
             let selected = state.update(cx, |state, cx| {
-                state.select_at(event.start_position, 2, window, cx);
+                state.select_at(event.start_position, 2, false, window, cx);
                 state.anchor.is_some()
             });
             if !selected {
@@ -4538,5 +4754,247 @@ mod tests {
             selection.update_runs(&[text_run(0, text, layout)], cx);
             assert_eq!(TextSelection::selected_text(window, cx), "alpha beta");
         });
+    }
+
+    /// Presses `click_count` times at `press` on a single-run view, drags the
+    /// held button through `moves` and returns the selection after each move.
+    fn multi_click_drag(
+        text: &str,
+        click_count: usize,
+        press: usize,
+        moves: &[usize],
+        cx: &mut TestAppContext,
+    ) -> Vec<String> {
+        let (text, layout) = laid_out_runs(&[text], cx).pop().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| DoubleSelectionElementView {
+            selection: TextSelectionHandle::new("", cx),
+        });
+        let refresh = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let selection = view.read(cx).selection.clone();
+                selection.update_runs(&[text_run(0, text.clone(), layout.clone())], cx);
+                TextSelection::selected_text(window, cx)
+            })
+        };
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        refresh(cx);
+        let at = |index: usize| layout.position_for_index(index).unwrap() + point(px(1.), px(1.));
+        for count in 1..=click_count {
+            cx.simulate_event(MouseDownEvent {
+                position: at(press),
+                modifiers: gpui::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: count,
+                first_mouse: false,
+            });
+            if count < click_count {
+                cx.simulate_event(MouseUpEvent {
+                    position: at(press),
+                    modifiers: gpui::Modifiers::default(),
+                    button: MouseButton::Left,
+                    click_count: count,
+                });
+            }
+        }
+        let mut selections = Vec::new();
+        for &index in moves {
+            cx.simulate_mouse_move(
+                at(index),
+                Some(MouseButton::Left),
+                gpui::Modifiers::default(),
+            );
+            selections.push(refresh(cx));
+        }
+        cx.simulate_event(MouseUpEvent {
+            position: at(*moves.last().unwrap_or(&press)),
+            modifiers: gpui::Modifiers::default(),
+            button: MouseButton::Left,
+            click_count,
+        });
+        selections.push(refresh(cx));
+        selections
+    }
+
+    #[gpui::test]
+    fn double_click_drag_extends_message_text_by_whole_words(cx: &mut TestAppContext) {
+        // "alpha beta gamma": press in "beta", drag into "gamma", back inside
+        // "beta", then backwards into "alpha": the clicked word stays.
+        let selections = multi_click_drag("alpha beta gamma", 2, 7, &[13, 8, 2], cx);
+        assert_eq!(
+            selections,
+            ["beta gamma", "beta", "alpha beta", "alpha beta"]
+        );
+    }
+
+    #[gpui::test]
+    fn triple_click_drag_extends_message_text_by_whole_lines(cx: &mut TestAppContext) {
+        let selections = multi_click_drag("first line\nsecond line\nthird", 3, 14, &[25, 2], cx);
+        assert_eq!(
+            selections,
+            [
+                "second line\nthird",
+                "first line\nsecond line",
+                "first line\nsecond line"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn plain_drag_after_a_double_click_selects_characters_again(cx: &mut TestAppContext) {
+        let (text, layout) = laid_out_runs(&["alpha beta gamma"], cx).pop().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| DoubleSelectionElementView {
+            selection: TextSelectionHandle::new("", cx),
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let selection = view.read(cx).selection.clone();
+            selection.update_runs(&[text_run(0, text.clone(), layout.clone())], cx);
+        });
+        let at = |index: usize| layout.position_for_index(index).unwrap() + point(px(1.), px(1.));
+        for count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: at(7),
+                modifiers: gpui::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: at(7),
+                modifiers: gpui::Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: count,
+            });
+        }
+        // A new single press after the release starts a character drag.
+        cx.simulate_event(MouseDownEvent {
+            position: at(7),
+            modifiers: gpui::Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_move(at(13), Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            let selection = view.read(cx).selection.clone();
+            selection.update_runs(&[text_run(0, text, layout)], cx);
+            assert_eq!(TextSelection::selected_text(window, cx), "eta ga");
+        });
+    }
+
+    /// Registers a participant whose only run is `run`, the way a painted
+    /// message does.
+    fn register_run(
+        selection_state: &mut WindowSelectionState,
+        run: &TextSelectionRun,
+        document_order: u64,
+        cx: &mut gpui::App,
+    ) -> TextSelectionHandle {
+        let selection = TextSelectionHandle::new("", cx);
+        let bounds = run.bounds();
+        selection_state.register_participant(
+            selection.clone(),
+            TextSelectionRegistration::new(
+                Hitbox {
+                    id: HitboxId::placeholder(),
+                    bounds,
+                    content_mask: ContentMask { bounds },
+                    behavior: HitboxBehavior::Normal,
+                },
+                bounds,
+            )
+            .with_scope(TextSelectionScopeId::default())
+            .with_document_order(document_order)
+            .with_text_bounds(vec![bounds]),
+            cx,
+        );
+        selection.update_runs(std::slice::from_ref(run), cx);
+        selection
+    }
+
+    /// What `select_at` sets up for a double click at `index` of `run`.
+    fn start_word_drag(
+        selection_state: &mut WindowSelectionState,
+        selection: &TextSelectionHandle,
+        run: &TextSelectionRun,
+        index: usize,
+        cx: &mut gpui::App,
+    ) {
+        let position = run.layout().position_for_index(index).unwrap() + point(px(1.), px(1.));
+        let hit = unit_for_multi_click(std::slice::from_ref(run), position, 2).unwrap();
+        let start = selection_state
+            .text_endpoint(&selection.0, hit.start, true, cx)
+            .unwrap();
+        let end = selection_state
+            .text_endpoint(&selection.0, hit.end, true, cx)
+            .unwrap();
+        selection_state.unit_drag = Some(UnitDrag {
+            unit: SelectionUnit::Word,
+            participant: selection.downgrade(),
+            run_order: hit.run_order,
+            range: hit.range,
+            start: start.clone(),
+            end: end.clone(),
+        });
+        selection_state.anchor = Some(start);
+        selection_state.cursor = Some(end);
+        selection_state.did_hit_text = true;
+        selection_state.is_selecting = true;
+    }
+
+    #[gpui::test]
+    fn word_drag_crosses_into_the_next_and_previous_message(cx: &mut TestAppContext) {
+        let mut laid_out = laid_out_runs(&["alpha beta", "gamma delta"], cx);
+        let (second_text, second_layout) = laid_out.pop().unwrap();
+        let (first_text, first_layout) = laid_out.pop().unwrap();
+        let first_run = text_run(0, first_text, first_layout.clone());
+        let second_run = text_run(0, second_text, second_layout.clone());
+        let at = |layout: &TextLayout, index: usize| {
+            layout.position_for_index(index).unwrap() + point(px(1.), px(1.))
+        };
+        cx.update(|cx| {
+            let mut selection_state = WindowSelectionState::default();
+            let first = register_run(&mut selection_state, &first_run, 0, cx);
+            let second = register_run(&mut selection_state, &second_run, 1, cx);
+            let selected = |selection_state: &mut WindowSelectionState, cx: &mut gpui::App| {
+                first.update_runs(std::slice::from_ref(&first_run), cx);
+                second.update_runs(std::slice::from_ref(&second_run), cx);
+                selection_state.selected_text(cx)
+            };
+
+            // Forward from "beta" into the middle of "delta".
+            start_word_drag(&mut selection_state, &first, &first_run, 7, cx);
+            selection_state.update(at(&second_layout, 8), cx);
+            assert_eq!(selected(&mut selection_state, cx), "beta\ngamma delta");
+
+            // Backward from "gamma" into the middle of "alpha".
+            start_word_drag(&mut selection_state, &second, &second_run, 2, cx);
+            selection_state.update(at(&first_layout, 1), cx);
+            assert_eq!(selected(&mut selection_state, cx), "alpha beta\ngamma");
+        });
+    }
+
+    #[gpui::test]
+    fn word_drag_past_the_end_of_a_row_takes_its_last_word(cx: &mut TestAppContext) {
+        let (text, layout) = laid_out_runs(&["alpha beta"], cx).pop().unwrap();
+        let run = text_run(0, text, layout.clone());
+        let end = layout.position_for_index(10).unwrap();
+        let past_end = point(end.x + px(30.), end.y + px(1.));
+        let below = point(px(1.), layout.bounds().bottom() + px(30.));
+
+        for position in [past_end, below] {
+            let hit =
+                unit_under_drag(std::slice::from_ref(&run), position, SelectionUnit::Word).unwrap();
+            assert_eq!(hit.range, 6..10);
+        }
+        let hit = unit_under_drag(
+            std::slice::from_ref(&run),
+            point(px(-20.), layout.bounds().top() - px(30.)),
+            SelectionUnit::Word,
+        )
+        .unwrap();
+        assert_eq!(hit.range, 0..5);
     }
 }
