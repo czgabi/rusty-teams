@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::error::Result;
-use crate::models::{MessageImportance, MessageRecord, RecentScope, UNKNOWN_USER_NAME};
+use crate::models::{MessageImportance, MessageRecord, RecentScope, UNKNOWN_USER_NAME, Upserted};
 use crate::search::index_message;
-use crate::store::Store;
+use crate::store::{Store, json_ids};
 use crate::time::{from_millis, optional_from_millis, optional_to_millis, to_millis};
 
 const MESSAGE_COLUMNS: &str = "conversation_id, message_id, reply_to_id, sender_id, sender_name, created_at, \
@@ -14,9 +14,23 @@ const MESSAGE_COLUMNS: &str = "conversation_id, message_id, reply_to_id, sender_
 
 impl Store {
     pub fn upsert_messages(&self, messages: &[MessageRecord]) -> Result<()> {
+        self.upsert_changed_messages(messages).map(|_| ())
+    }
+
+    /// Writes only the rows the upsert would change and reindexes search only where the searchable
+    /// text changed. The stored rows are read in the write transaction, so the comparison cannot
+    /// miss a write made in between.
+    pub fn upsert_changed_messages(&self, messages: &[MessageRecord]) -> Result<Upserted> {
+        let mut upserted = Upserted::default();
+        if messages.is_empty() {
+            return Ok(upserted);
+        }
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
         {
+            let mut stored = stored_messages(&transaction, messages)?;
+            // Rows new in this call, so a later copy replaces the added row.
+            let mut added_at: HashMap<(String, String), usize> = HashMap::new();
             let mut upsert = transaction.prepare_cached(&format!(
                 "INSERT INTO messages ({MESSAGE_COLUMNS})
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
@@ -34,6 +48,17 @@ impl Store {
                         THEN messages.links_json ELSE excluded.links_json END"
             ))?;
             for message in messages {
+                let key = (message.conversation_id.clone(), message.message_id.clone());
+                let previous = stored.get(&key);
+                let after = as_persisted(message, previous);
+                if previous == Some(&after) {
+                    continue;
+                }
+                let reindex = previous.is_none_or(|previous| {
+                    previous.body_html != after.body_html
+                        || previous.sender_name != after.sender_name
+                        || previous.deleted != after.deleted
+                });
                 upsert.execute(params![
                     message.conversation_id,
                     message.message_id,
@@ -53,10 +78,29 @@ impl Store {
                     message.call_event_json,
                     message.importance.stored(),
                 ])?;
-                index_message(&transaction, message)?;
+                upserted.counts.written += 1;
+                if reindex {
+                    index_message(&transaction, &after)?;
+                    upserted.counts.reindexed += 1;
+                }
+                let is_new = previous.is_none();
+                stored.insert(key.clone(), after.clone());
+                if let Some(&index) = added_at.get(&key) {
+                    upserted.added[index] = after;
+                } else if is_new {
+                    added_at.insert(key, upserted.added.len());
+                    upserted.added.push(after);
+                } else {
+                    upserted.updated.retain(|known| {
+                        known.conversation_id != after.conversation_id
+                            || known.message_id != after.message_id
+                    });
+                    upserted.updated.push(after);
+                }
             }
         }
-        Ok(transaction.commit()?)
+        transaction.commit()?;
+        Ok(upserted)
     }
 
     pub fn clear_message_subject(&self, conversation_id: &str, message_id: &str) -> Result<()> {
@@ -336,20 +380,10 @@ impl Store {
         message_ids: &[String],
     ) -> Result<HashMap<String, MessageRecord>> {
         let connection = self.read()?;
-        let mut statement = connection.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE conversation_id = ?1 AND message_id IN (SELECT value FROM json_each(?2))"
-        ))?;
-        let ids = serde_json::to_string(message_ids).unwrap_or_else(|_| "[]".to_owned());
-        let rows = statement.query_map(
-            params_from_iter([conversation_id, ids.as_str()]),
-            message_from_row,
-        )?;
         let mut found = HashMap::new();
-        for row in rows {
-            let message = row?;
+        messages_with_ids(&connection, conversation_id, message_ids, |message| {
             found.insert(message.message_id.clone(), message);
-        }
+        })?;
         Ok(found)
     }
 
@@ -456,6 +490,68 @@ impl Store {
     }
 }
 
+/// The stored rows of `messages`, keyed by (conversation, message), in one query per conversation.
+fn stored_messages(
+    connection: &Connection,
+    messages: &[MessageRecord],
+) -> Result<HashMap<(String, String), MessageRecord>> {
+    let mut by_conversation: HashMap<&str, Vec<String>> = HashMap::new();
+    for message in messages {
+        by_conversation
+            .entry(message.conversation_id.as_str())
+            .or_default()
+            .push(message.message_id.clone());
+    }
+    let mut found = HashMap::new();
+    for (conversation_id, ids) in by_conversation {
+        messages_with_ids(connection, conversation_id, &ids, |message| {
+            found.insert(
+                (message.conversation_id.clone(), message.message_id.clone()),
+                message,
+            );
+        })?;
+    }
+    Ok(found)
+}
+
+/// Hands each stored row of `conversation_id` whose id is in `message_ids` to `each`.
+fn messages_with_ids(
+    connection: &Connection,
+    conversation_id: &str,
+    message_ids: &[String],
+    mut each: impl FnMut(MessageRecord),
+) -> Result<()> {
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages
+         WHERE conversation_id = ?1 AND message_id IN (SELECT value FROM json_each(?2))"
+    ))?;
+    let ids = json_ids(message_ids);
+    for row in statement.query_map(params![conversation_id, ids], message_from_row)? {
+        each(row?);
+    }
+    Ok(())
+}
+
+/// The row `upsert_changed_messages` leaves for `message` over `previous`: times in whole
+/// milliseconds and the columns the upsert keeps (`subject`, `importance`, empty `links_json`).
+fn as_persisted(message: &MessageRecord, previous: Option<&MessageRecord>) -> MessageRecord {
+    let mut after = message.clone();
+    after.created_at = from_millis(to_millis(message.created_at));
+    after.edited_at = optional_from_millis(optional_to_millis(message.edited_at));
+    if let Some(previous) = previous {
+        if after.subject.is_none() {
+            after.subject.clone_from(&previous.subject);
+        }
+        if after.importance.stored().is_none() {
+            after.importance = previous.importance;
+        }
+        if matches!(after.links_json.as_str(), "" | "[]") {
+            after.links_json.clone_from(&previous.links_json);
+        }
+    }
+    after
+}
+
 fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageRecord> {
     Ok(MessageRecord {
         conversation_id: row.get(0)?,
@@ -476,4 +572,161 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageRecord> {
         call_event_json: row.get(15)?,
         importance: MessageImportance::from_stored(row.get::<_, Option<String>>(16)?.as_deref()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+    use crate::models::UpsertCounts;
+
+    fn at(minute: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 8, 9, minute, 0).unwrap()
+    }
+
+    fn message(message_id: &str, minute: u32) -> MessageRecord {
+        MessageRecord {
+            conversation_id: "c1".to_owned(),
+            message_id: message_id.to_owned(),
+            sender_id: Some("user-ada".to_owned()),
+            sender_name: Some("Ada Example".to_owned()),
+            created_at: at(minute),
+            body_html: format!("<p>message {message_id}</p>"),
+            attachments_json: "[]".to_owned(),
+            reactions_json: "[]".to_owned(),
+            mentions_json: "[]".to_owned(),
+            links_json: r#"[{"url":"https://example.com"}]"#.to_owned(),
+            subject: Some("Plans".to_owned()),
+            importance: MessageImportance::High,
+            ..MessageRecord::default()
+        }
+    }
+
+    fn total_changes(store: &Store) -> u64 {
+        store.lock().unwrap().total_changes()
+    }
+
+    #[test]
+    fn an_unchanged_page_changes_no_row() {
+        let store = Store::open_in_memory().unwrap();
+        let mut page = vec![message("m1", 1), message("m2", 2)];
+        store.upsert_changed_messages(&page).unwrap();
+        // Sub-millisecond times and a listing without links, subject or importance.
+        page[0].created_at += chrono::Duration::nanoseconds(400);
+        page[1].links_json = String::new();
+        page[1].subject = None;
+        page[1].importance = MessageImportance::Normal;
+        let before = total_changes(&store);
+        assert_eq!(
+            store.upsert_changed_messages(&page).unwrap(),
+            Upserted::default()
+        );
+        assert_eq!(total_changes(&store), before);
+    }
+
+    #[test]
+    fn every_stored_field_counts_as_a_change() {
+        type Change = fn(&mut MessageRecord);
+        // (field, change, reindexed)
+        let changes: [(&str, Change, bool); 14] = [
+            (
+                "reply_to_id",
+                |m| m.reply_to_id = Some("m0".to_owned()),
+                false,
+            ),
+            (
+                "sender_id",
+                |m| m.sender_id = Some("user-bob".to_owned()),
+                false,
+            ),
+            (
+                "sender_name",
+                |m| m.sender_name = Some("Bob".to_owned()),
+                true,
+            ),
+            ("created_at", |m| m.created_at = at(9), false),
+            ("edited_at", |m| m.edited_at = Some(at(9)), false),
+            ("deleted", |m| m.deleted = true, true),
+            (
+                "body_html",
+                |m| m.body_html = "<p>edited</p>".to_owned(),
+                true,
+            ),
+            (
+                "attachments_json",
+                |m| m.attachments_json = r#"[{"id":"f"}]"#.to_owned(),
+                false,
+            ),
+            (
+                "reactions_json",
+                |m| m.reactions_json = r#"[{"key":"like"}]"#.to_owned(),
+                false,
+            ),
+            (
+                "mentions_json",
+                |m| m.mentions_json = r#"[{"id":0}]"#.to_owned(),
+                false,
+            ),
+            (
+                "sender_application_id",
+                |m| m.sender_application_id = Some("app".to_owned()),
+                false,
+            ),
+            (
+                "links_json",
+                |m| m.links_json = r#"[{"url":"https://other.example"}]"#.to_owned(),
+                false,
+            ),
+            ("subject", |m| m.subject = Some("Other".to_owned()), false),
+            (
+                "call_event_json",
+                |m| m.call_event_json = Some("{}".to_owned()),
+                false,
+            ),
+        ];
+        for (field, change, reindexed) in changes {
+            let store = Store::open_in_memory().unwrap();
+            store.upsert_changed_messages(&[message("m1", 1)]).unwrap();
+            let mut changed = message("m1", 1);
+            change(&mut changed);
+            let upserted = store.upsert_changed_messages(&[changed.clone()]).unwrap();
+            assert_eq!(
+                upserted.counts,
+                UpsertCounts {
+                    written: 1,
+                    reindexed: usize::from(reindexed),
+                },
+                "{field}"
+            );
+            assert!(upserted.added.is_empty(), "{field}");
+            assert_eq!(upserted.updated, [changed], "{field}");
+        }
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_changed_messages(&[message("m1", 1)]).unwrap();
+        let mut urgent = message("m1", 1);
+        urgent.importance = MessageImportance::Urgent;
+        let upserted = store.upsert_changed_messages(&[urgent.clone()]).unwrap();
+        assert_eq!(upserted.updated, [urgent], "importance");
+    }
+
+    #[test]
+    fn the_rows_written_come_back_as_stored() {
+        let store = Store::open_in_memory().unwrap();
+        let stored = message("m1", 1);
+        store.upsert_changed_messages(&[stored.clone()]).unwrap();
+        let mut listed = message("m1", 1);
+        listed.body_html = "<p>edited</p>".to_owned();
+        listed.links_json = "[]".to_owned();
+        listed.subject = None;
+        listed.created_at += chrono::Duration::nanoseconds(400);
+        let new = message("m2", 2);
+        let upserted = store
+            .upsert_changed_messages(&[listed, new.clone(), new.clone()])
+            .unwrap();
+        assert_eq!(upserted.added, [new]);
+        let mut expected = stored;
+        expected.body_html = "<p>edited</p>".to_owned();
+        assert_eq!(upserted.updated, [expected]);
+    }
 }

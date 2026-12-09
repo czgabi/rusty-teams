@@ -159,6 +159,23 @@ impl MessageImportance {
     }
 }
 
+/// What [`crate::Store::upsert_changed_messages`] did: rows written and search entries rebuilt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpsertCounts {
+    pub written: usize,
+    pub reindexed: usize,
+}
+
+/// The rows [`crate::Store::upsert_changed_messages`] wrote, as stored (times in whole
+/// milliseconds, kept subject, importance and links). A row repeated in one call is listed
+/// once, as new when it was not stored before.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Upserted {
+    pub counts: UpsertCounts,
+    pub added: Vec<MessageRecord>,
+    pub updated: Vec<MessageRecord>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecentScope {
     pub conversation_id: String,
