@@ -1032,11 +1032,25 @@ fn selectable_body(select: RowSelect, index: usize, body: impl IntoElement) -> S
             Some(reason) => row.tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(reason).build(window, cx)
             }),
-            None => row.cursor_pointer().on_click(move |_, _, cx| {
+            None => row.cursor_pointer().on_click(move |event, window, cx| {
                 cx.stop_propagation();
-                toggle(cx)
+                if !selects_text(event, window, cx) {
+                    toggle(cx)
+                }
             }),
         })
+}
+
+/// Whether a click on a clickable message area is part of selecting its text: the second
+/// click of a double-click, or the release of a drag that selected text. It does not act.
+pub(super) fn selects_text(event: &ClickEvent, window: &mut Window, cx: &mut App) -> bool {
+    match event {
+        ClickEvent::Mouse(_) => {
+            event.click_count() > 1
+                || !gpui_kit::base::TextSelection::selected_text(window, cx).is_empty()
+        }
+        _ => false,
+    }
 }
 
 pub fn select_box(checked: bool, blocked: bool, index: usize) -> Div {

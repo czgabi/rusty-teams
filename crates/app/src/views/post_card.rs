@@ -515,7 +515,11 @@ pub fn post_in_channel_card(
         .rounded(theme::radius(CARD_RADIUS))
         .bg(theme::row_hover())
         .cursor_pointer()
-        .on_click(move |_, window, cx| open(window, cx))
+        .on_click(move |event, window, cx| {
+            if !super::message_row::selects_text(event, window, cx) {
+                open(window, cx)
+            }
+        })
         .child(
             h_flex()
                 .gap(px(AVATAR_GAP))
