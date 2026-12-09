@@ -19,6 +19,9 @@ pub struct AppSettings {
     /// Width of the list column next to the rail (`app_ui_kit::sidebar_width`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
+    /// Our own opt-in: the chat list leaves out meeting chats without recent activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_quiet_meeting_chats: Option<bool>,
     /// Keys this version does not know (a newer one wrote them), kept on every write.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,

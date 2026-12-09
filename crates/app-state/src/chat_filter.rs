@@ -198,9 +198,11 @@ pub fn filtered_sections(
         .map(|folder| folder.id.clone())
         .chain([MUTED_ID.to_owned(), OTHERS_ID.to_owned()])
         .collect();
+    // A filter finds every chat, quiet meeting chats included.
     let unpaged = SectionInput {
         chats: &chats,
         expanded_lists: &every_list,
+        hide_quiet_meetings: false,
         ..*input
     };
     build_sections(&unpaged)
@@ -210,6 +212,7 @@ pub fn filtered_sections(
             hidden_count: 0,
             list_expanded: false,
             show_empty_hint: false,
+            quiet_meetings: 0,
             ..section
         })
         .collect()
@@ -370,6 +373,9 @@ mod tests {
             typing: &NO_TYPING,
             now: Utc.with_ymd_and_hms(2026, 10, 17, 12, 0, 0).unwrap(),
             offset: FixedOffset::east_opt(0).unwrap().into(),
+            hide_quiet_meetings: false,
+            open_chat_id: None,
+            opened_chats: &expanded,
         };
         let filter = ChatFilter {
             text: "release".into(),

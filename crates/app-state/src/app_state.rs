@@ -238,6 +238,13 @@ pub struct AppState {
     pub chat_settings: teams_core::ChatSettingsDocument,
     pub markdown_mode: bool,
     pub actions_on_right_click: bool,
+    /// Our own opt-in: the chat list leaves out meeting chats without recent activity.
+    pub hide_quiet_meeting_chats: bool,
+    /// The user revealed the hidden meeting chats for this session.
+    pub quiet_meeting_chats_shown: bool,
+    /// Chats opened this session, in the main window or a pop-out; they stay in the list even
+    /// when they are quiet meeting chats, so a chat does not vanish once the user moves on.
+    pub opened_chats: HashSet<String>,
     pub demo_chat_desktop: HashMap<String, teams_core::DesktopNotifications>,
     pub call_share_motion: bool,
     pub call_share_standout: bool,
@@ -342,6 +349,11 @@ impl AppState {
         let markdown_mode = crate::chat_settings_actions::stored_markdown_mode(&store);
         let actions_on_right_click =
             crate::chat_settings_actions::stored_actions_on_right_click(&store);
+        let hide_quiet_meeting_chats =
+            crate::chat_settings_actions::stored_hide_quiet_meeting_chats(
+                &store,
+                app_base::app_settings::path().as_deref(),
+            );
         let calendar_prefs = crate::call::calendar_prefs::load_calendar_prefs(&store);
         let regional_prefs = crate::regional_format::load_regional_prefs(&store);
         let mut state = AppState {
@@ -435,6 +447,9 @@ impl AppState {
             chat_settings,
             markdown_mode,
             actions_on_right_click,
+            hide_quiet_meeting_chats,
+            quiet_meeting_chats_shown: false,
+            opened_chats: HashSet::new(),
             demo_chat_desktop: HashMap::new(),
             call_share_motion: false,
             call_share_standout: false,
@@ -1455,6 +1470,9 @@ impl AppState {
             return;
         }
         let conversation_id = selection.conversation_id().to_owned();
+        if let Selection::Chat(chat_id) = &selection {
+            self.opened_chats.insert(chat_id.clone());
+        }
         self.selection = Some(selection);
         self.keep_unread = None;
         self.forward_selection = None;

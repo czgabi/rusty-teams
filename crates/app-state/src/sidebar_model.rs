@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use app_base::format::Zone;
 use app_ui_kit::widgets::Unread;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use store::{
     ChannelNotificationLevel, ChannelRecord, ChatRecord, MessageImportance, Sidebar, SidebarTeam,
     is_bot_id,
 };
-use teams_core::{ChatSection, chat_picture_key, is_event_preview};
+use teams_core::{ChatSection, MEETING_CHAT_KIND, chat_picture_key, is_event_preview};
 
 use crate::app_state::chat_title;
 use crate::data::{
@@ -38,6 +38,8 @@ pub fn deleted_chat_preview() -> String {
     tr("sidebar.chat_message_deleted")
 }
 const GROUP_KIND: &str = "group";
+/// How long a meeting chat stays in the list without a message once quiet meeting chats are hidden.
+pub const QUIET_MEETING_AFTER: TimeDelta = TimeDelta::days(14);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Preview {
@@ -102,6 +104,8 @@ pub struct Section {
     pub hidden_count: usize,
     pub list_expanded: bool,
     pub show_empty_hint: bool,
+    /// Quiet meeting chats left out of this section, for the row that shows them.
+    pub quiet_meetings: usize,
 }
 
 pub struct SectionInput<'a> {
@@ -112,6 +116,29 @@ pub struct SectionInput<'a> {
     pub typing: &'a TypingState,
     pub now: DateTime<Utc>,
     pub offset: Zone,
+    /// Our own opt-in (Settings > Chats): leave out meeting chats without recent activity.
+    pub hide_quiet_meetings: bool,
+    /// The open chat, which stays in the list even when it is a quiet meeting chat.
+    pub open_chat_id: Option<&'a str>,
+    /// Chats opened this session (main window or pop-out), which stay in the list too.
+    pub opened_chats: &'a HashSet<String>,
+}
+
+/// A meeting chat whose last message is older than [`QUIET_MEETING_AFTER`] and that is neither
+/// unread nor open nor opened this session. A meeting chat without any message stays: that is
+/// usually a meeting still to come. Chats in Favorites or an own folder are never asked: the
+/// user put them there.
+fn is_quiet_meeting(chat: &ChatRecord, input: &SectionInput<'_>) -> bool {
+    input.hide_quiet_meetings
+        && chat.kind.eq_ignore_ascii_case(MEETING_CHAT_KIND)
+        && !chat.unread
+        && input.open_chat_id != Some(chat.id.as_str())
+        && !input.opened_chats.contains(&chat.id)
+        && [chat.last_message_at, chat.preview_at]
+            .into_iter()
+            .flatten()
+            .max()
+            .is_some_and(|last| input.now - last > QUIET_MEETING_AFTER)
 }
 
 pub fn preview_for(chat: &ChatRecord, me: Option<&Person>) -> Preview {
@@ -439,13 +466,23 @@ pub fn build_sections(input: &SectionInput<'_>) -> Vec<Section> {
     let settings = &input.directory.section_settings;
     let mut muted = Vec::new();
     let mut rest = Vec::new();
+    let (mut quiet_muted, mut quiet_rest) = (0, 0);
     for chat in input
         .chats
         .iter()
         .filter(|chat| !placed.contains(chat.id.as_str()))
     {
+        let in_muted = chat.muted && settings.enabled(ChatSection::Muted);
+        if is_quiet_meeting(chat, input) {
+            if in_muted {
+                quiet_muted += 1;
+            } else {
+                quiet_rest += 1;
+            }
+            continue;
+        }
         let item = chat_item(chat, input, None);
-        if chat.muted && settings.enabled(ChatSection::Muted) {
+        if in_muted {
             muted.push(item);
         } else {
             rest.push(item);
@@ -466,8 +503,9 @@ pub fn build_sections(input: &SectionInput<'_>) -> Vec<Section> {
         rest,
         input,
     ));
-    let mut muted = (!muted.is_empty()).then(|| {
-        section(
+    let mut muted = (!muted.is_empty()).then(|| Section {
+        quiet_meetings: quiet_muted,
+        ..section(
             folder_id(FolderKind::Muted, MUTED_ID),
             tr("sidebar.pill.muted"),
             SectionKind::Muted,
@@ -475,6 +513,10 @@ pub fn build_sections(input: &SectionInput<'_>) -> Vec<Section> {
             input,
         )
     });
+    // Without a Muted section its hidden meeting chats are counted with the other chats.
+    if let Some(others) = &mut others {
+        others.quiet_meetings = quiet_rest + if muted.is_none() { quiet_muted } else { 0 };
+    }
     let mut sections = Vec::new();
     for (folder, section) in input.directory.folders.iter().zip(&mut built) {
         match folder.kind {
@@ -716,6 +758,7 @@ fn section(
         show_empty_hint: items.is_empty()
             && !collapsed
             && matches!(kind, SectionKind::Favorites | SectionKind::Folder),
+        quiet_meetings: 0,
         id,
         name,
         kind,
@@ -829,7 +872,146 @@ mod tests {
             typing,
             now: Utc.with_ymd_and_hms(2026, 10, 7, 12, 0, 0).unwrap(),
             offset: chrono::FixedOffset::east_opt(0).unwrap().into(),
+            hide_quiet_meetings: false,
+            open_chat_id: None,
+            opened_chats: &NO_EXPANDED,
         }
+    }
+
+    #[test]
+    fn quiet_meeting_chats_leave_the_list_only_when_asked_and_not_when_unread_open_or_pinned() {
+        let old = Some(Utc.with_ymd_and_hms(2026, 9, 1, 9, 0, 0).unwrap());
+        let quiet = |id: &str, unread: bool| ChatRecord {
+            last_message_at: old,
+            ..chat(id, "meeting", unread)
+        };
+        let chats = [
+            meeting_chat("recent"),
+            quiet("quiet", false),
+            quiet("unread", true),
+            quiet("open", false),
+            quiet("opened", false),
+            quiet("pinned", false),
+            ChatRecord {
+                last_message_at: None,
+                preview_at: None,
+                ..meeting_chat("upcoming")
+            },
+            ChatRecord {
+                last_message_at: old,
+                ..chat("old-group", "group", false)
+            },
+        ];
+        let directory = sectioned_directory(
+            false,
+            vec![folder("fav", FolderKind::Favorites, &["pinned"])],
+        );
+        let collapsed = HashSet::new();
+        let opened = HashSet::from(["opened".to_owned()]);
+        let build = |hide: bool| {
+            build_sections(&SectionInput {
+                hide_quiet_meetings: hide,
+                open_chat_id: Some("open"),
+                opened_chats: &opened,
+                ..input(&chats, &directory, &collapsed)
+            })
+        };
+        let shown = |sections: &[Section]| {
+            visible_chat_ids(sections)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let all = build(false);
+        assert_eq!(
+            shown(&all),
+            [
+                "pinned",
+                "recent",
+                "quiet",
+                "unread",
+                "open",
+                "opened",
+                "upcoming",
+                "old-group"
+            ]
+        );
+        assert!(all.iter().all(|section| section.quiet_meetings == 0));
+        let hidden = build(true);
+        assert_eq!(
+            shown(&hidden),
+            [
+                "pinned",
+                "recent",
+                "unread",
+                "open",
+                "opened",
+                "upcoming",
+                "old-group"
+            ]
+        );
+        let others = hidden
+            .iter()
+            .find(|section| section.kind == SectionKind::Others)
+            .unwrap();
+        assert_eq!(others.quiet_meetings, 1);
+    }
+
+    #[test]
+    fn quiet_muted_meeting_chats_are_counted_in_their_section() {
+        let old = Some(Utc.with_ymd_and_hms(2026, 9, 1, 9, 0, 0).unwrap());
+        let quiet_muted = |id: &str| ChatRecord {
+            last_message_at: old,
+            muted: true,
+            ..meeting_chat(id)
+        };
+        let chats = [
+            quiet_muted("muted-meeting"),
+            muted_chat("muted-group"),
+            ChatRecord {
+                last_message_at: old,
+                ..meeting_chat("quiet")
+            },
+        ];
+        let collapsed = HashSet::new();
+        let count = |muted_section: bool| {
+            let directory = sectioned_directory(muted_section, Vec::new());
+            let sections = build_sections(&SectionInput {
+                hide_quiet_meetings: true,
+                ..input(&chats, &directory, &collapsed)
+            });
+            let ids = visible_chat_ids(&sections)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let counts = sections
+                .iter()
+                .map(|section| (section.kind, section.quiet_meetings))
+                .collect::<Vec<_>>();
+            (ids, counts)
+        };
+        assert_eq!(
+            count(true),
+            (
+                vec!["muted-group".to_owned()],
+                vec![(SectionKind::Others, 1), (SectionKind::Muted, 1)]
+            )
+        );
+        assert_eq!(
+            count(false),
+            (
+                vec!["muted-group".to_owned()],
+                vec![(SectionKind::Others, 2)]
+            )
+        );
+        let only_hidden = [quiet_muted("muted-meeting")];
+        let directory = sectioned_directory(true, Vec::new());
+        let sections = build_sections(&SectionInput {
+            hide_quiet_meetings: true,
+            ..input(&only_hidden, &directory, &collapsed)
+        });
+        assert_eq!(section_ids(&sections), [OTHERS_ID]);
+        assert_eq!(sections[0].quiet_meetings, 1);
     }
 
     #[test]
