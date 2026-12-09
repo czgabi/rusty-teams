@@ -49,15 +49,12 @@ impl Orgs {
 
     /// A missing or unreadable file is the home tenant with no known orgs.
     pub fn load(path: &Path) -> Orgs {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        crate::support::load_json(path)
     }
 
+    /// Atomic, so a quit mid-write cannot leave a broken file that reads as the home tenant.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, bytes)
+        crate::support::save_json(path, self)
     }
 
     /// The active org when it is a guest tenant, the only case that needs its own tokens and cache.

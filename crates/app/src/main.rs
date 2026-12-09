@@ -328,6 +328,8 @@ fn main() {
     // one still shows, and claims the per-user services once that one has exited.
     let mut handover = None;
     if !arguments.demo && arguments.database.is_none() {
+        // Demo and `--database` runs keep app-wide settings in their own cache (ADR 0034).
+        app_base::app_settings::enable();
         handover = arguments.handover;
         let relaunch_value = std::env::var(updater::RELAUNCH_ENV).ok();
         if let Some(value) = &relaunch_value {

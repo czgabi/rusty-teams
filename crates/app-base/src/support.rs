@@ -166,6 +166,40 @@ pub fn local_data_dir() -> Option<PathBuf> {
     store::account::project_dirs().map(|directories| directories.data_local_dir().to_path_buf())
 }
 
+/// Reads a JSON file beside the caches (`orgs.json`, `app-settings.json`). A missing, unreadable
+/// or broken file reads as the default; a broken one is noted in the diagnostics log.
+pub fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                diagnostics::record(format!("{} not read: {error}", path.display()));
+            }
+            return T::default();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        diagnostics::record(format!(
+            "{} not readable, using defaults: {error}",
+            path.display()
+        ));
+        T::default()
+    })
+}
+
+/// Writes a JSON file through a temporary file in the same folder and a rename, so quitting or
+/// crashing mid-write leaves the old file or the new one, never a broken one.
+pub fn save_json<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    let directory = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(&bytes)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 pub fn diagnostics_log_path() -> Option<PathBuf> {
     local_data_dir().map(|root| root.join(diagnostics::DIAGNOSTICS_FILE))
 }
@@ -396,6 +430,21 @@ pub fn readme_text() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_files_round_trip_and_a_missing_or_broken_one_reads_as_the_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nested").join("settings.json");
+        assert_eq!(load_json::<Vec<String>>(&path), Vec::<String>::new());
+        save_json(&path, &vec!["a".to_owned()]).unwrap();
+        assert_eq!(load_json::<Vec<String>>(&path), ["a"]);
+        save_json(&path, &vec!["b".to_owned()]).unwrap();
+        assert_eq!(load_json::<Vec<String>>(&path), ["b"]);
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(load_json::<Vec<String>>(&path), Vec::<String>::new());
+        let leftovers = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(leftovers, 1, "no temporary file stays behind");
+    }
 
     fn sample_client() -> ClientInfo {
         ClientInfo {

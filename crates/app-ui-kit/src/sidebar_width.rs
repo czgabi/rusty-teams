@@ -1,11 +1,11 @@
 //! Width of the list column next to the rail (chats, teams, activity, calls, ...), which the
 //! user drags to resize. Our own setting, the same in every org: kept in the app-wide settings
-//! file, or in the cache when there is none (demo).
+//! file (ADR 0034), or in the cache when there is none (demo, `--database`).
 
 use std::cell::Cell;
 use std::path::Path;
 
-use app_base::app_settings;
+use app_base::app_settings::AppSettings;
 
 use store::Store;
 
@@ -61,12 +61,17 @@ pub fn load(store: &Store, app_wide: Option<&Path>) -> f32 {
     let Some(path) = app_wide else {
         return load_cached(store).unwrap_or(SIDEBAR_WIDTH);
     };
-    if let Some(width) = app_settings::read(path, META_KEY).and_then(|text| parse(&text)) {
-        return width;
+    if let Some(width) = AppSettings::load(path)
+        .sidebar_width
+        .filter(|width| width.is_finite())
+    {
+        return clamp(width);
     }
     match load_cached(store) {
         Some(width) => {
-            let _ = app_settings::write(path, META_KEY, &format!("{}", width.round()));
+            AppSettings::update(path, |settings| {
+                settings.sidebar_width = Some(width.round())
+            });
             width
         }
         None => SIDEBAR_WIDTH,
@@ -74,13 +79,13 @@ pub fn load(store: &Store, app_wide: Option<&Path>) -> f32 {
 }
 
 pub fn save(store: &Store, app_wide: Option<&Path>, width: f32) {
-    let text = format!("{}", width.round());
+    let width = width.round();
     match app_wide {
-        Some(path) => {
-            let _ = app_settings::write(path, META_KEY, &text);
-        }
+        Some(path) => AppSettings::update(path, |settings| settings.sidebar_width = Some(width)),
         None => {
-            let _ = store.set_meta(META_KEY, &text);
+            if let Err(error) = store.set_meta(META_KEY, &format!("{width}")) {
+                app_base::diagnostics::record(format!("sidebar width not saved: {error}"));
+            }
         }
     }
 }
@@ -156,7 +161,9 @@ mod tests {
     #[test]
     fn the_app_wide_width_takes_over_the_cached_one_once_and_is_shared() {
         let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join(app_settings::APP_SETTINGS_FILE);
+        let file = directory
+            .path()
+            .join(app_base::app_settings::APP_SETTINGS_FILE);
         let first_org = Store::open_in_memory().unwrap();
         let other_org = Store::open_in_memory().unwrap();
         first_org.set_meta(META_KEY, "400").unwrap();
@@ -168,9 +175,22 @@ mod tests {
     }
 
     #[test]
+    fn a_width_out_of_bounds_in_the_app_wide_file_is_clamped() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory
+            .path()
+            .join(app_base::app_settings::APP_SETTINGS_FILE);
+        let store = Store::open_in_memory().unwrap();
+        std::fs::write(&file, r#"{"sidebar_width": 9000}"#).unwrap();
+        assert_eq!(load(&store, Some(&file)), MAX_WIDTH);
+    }
+
+    #[test]
     fn no_cached_width_leaves_the_app_wide_file_alone() {
         let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join(app_settings::APP_SETTINGS_FILE);
+        let file = directory
+            .path()
+            .join(app_base::app_settings::APP_SETTINGS_FILE);
         let store = Store::open_in_memory().unwrap();
         assert_eq!(load(&store, Some(&file)), SIDEBAR_WIDTH);
         assert!(!file.exists());

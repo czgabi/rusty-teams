@@ -235,7 +235,8 @@ pub struct AppShell {
     /// Width the user gave the list column; drawn narrower when the window has no room for it.
     sidebar_width: f32,
     saved_sidebar_width: f32,
-    /// App-wide settings file the width is kept in; `None` in demo, which keeps it in its cache.
+    /// App-wide settings file the width is kept in; `None` in demo and `--database` runs, which
+    /// keep it in their cache.
     sidebar_width_file: Option<std::path::PathBuf>,
     /// While the divider is dragged: how far right of the column's edge the pointer grabbed it.
     sidebar_grab: Option<f32>,
@@ -500,9 +501,7 @@ impl AppShell {
         });
         let closing = notifications.clone();
         window.on_window_should_close(cx, move |_, cx| main_window_may_close(&closing, cx));
-        let sidebar_width_file = (!state.read(cx).mode.demo)
-            .then(app_base::app_settings::path)
-            .flatten();
+        let sidebar_width_file = app_base::app_settings::path();
         let sidebar_width =
             sidebar_width::load(&state.read(cx).store, sidebar_width_file.as_deref());
         // A drag that ended right before quitting is saved on the next render, which may not come.
