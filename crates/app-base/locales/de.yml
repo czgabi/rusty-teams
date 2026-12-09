@@ -814,6 +814,10 @@ sidebar:
   empty_folder: Leer. Chats hierher ziehen.
   message_deleted: Nachricht gelöscht
   chat_message_deleted: Diese Nachricht wurde gelöscht
+read_by:
+  title: Gelesen von
+  read_count: "Gelesen von (%{count})"
+  not_read_count: "Noch nicht gelesen (%{count})"
 shortcuts:
   title: Tastenkürzel
   group:

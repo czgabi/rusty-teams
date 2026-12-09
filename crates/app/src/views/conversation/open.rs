@@ -8,6 +8,7 @@ use crate::chat_settings_actions::shown_receipt;
 use crate::data::{existing_one_on_one, is_one_on_one, others};
 use crate::notice::short_error;
 use crate::people::{Names, local_names, local_names_fingerprint, stored_names};
+use crate::read_by::ReadBy;
 use crate::read_state::{ReadTrigger, late_divider, plan_read};
 use crate::rows::{
     Delivery, MessageRow, Receipt, Row, RowContext, StartInfo, assign_series, changed_indices,
@@ -19,7 +20,7 @@ use crate::sidebar_model::channel_unread;
 use chrono::{DateTime, Local, Utc};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
-use store::MessageRecord;
+use store::{ChatRecord, MessageRecord, ReadHorizonRecord};
 use teams_core::{JumpPlan, LinkPreview, WindowDirection, is_notes_chat};
 
 impl ConversationView {
@@ -823,7 +824,7 @@ impl ConversationView {
         } else {
             rows.extend(local.into_iter().map(|row| Row::Message(Box::new(row))));
         }
-        let (mut receipts, receipt_labels) = self.receipts(&records, cx);
+        let (mut receipts, receipt_labels, read_by) = self.receipts(&records, cx);
         if self.track_receipt_fades(&mut receipts) {
             self.schedule_fade_end(cx);
         }
@@ -833,6 +834,7 @@ impl ConversationView {
             {
                 message.receipt = receipts.get(&message.key).copied().unwrap_or_default();
                 message.receipt_label = receipt_labels.get(&message.key).cloned();
+                message.has_read_by = read_by.contains(&message.key);
                 if let Some((_, previews)) = self
                     .sent_previews
                     .iter()
@@ -1230,30 +1232,80 @@ impl ConversationView {
         }
         self.start_fetch(cx);
     }
+    /// Receipts, their labels and the own messages with a "Read by" list.
     pub(super) fn receipts(
         &self,
         records: &[MessageRecord],
         cx: &App,
-    ) -> (HashMap<String, Receipt>, HashMap<String, String>) {
+    ) -> (
+        HashMap<String, Receipt>,
+        HashMap<String, String>,
+        HashSet<String>,
+    ) {
         let settings = self.app.read(cx).account_chat_settings();
-        let (mut receipts, mut labels) = self.raw_receipts(records, cx);
+        let (mut receipts, mut labels, mut read_by) = self.raw_receipts(records, cx);
         for receipt in receipts.values_mut() {
             *receipt = shown_receipt(&settings, *receipt);
         }
-        labels.retain(|key, _| {
+        let shown = |key: &String| {
             receipts
                 .get(key)
                 .is_some_and(|receipt| *receipt != Receipt::Hidden)
-        });
-        (receipts, labels)
+        };
+        labels.retain(|key, _| shown(key));
+        read_by.retain(|key| shown(key));
+        (receipts, labels, read_by)
+    }
+    /// Demo chats with stored horizons take their receipts the engine's way.
+    fn demo_horizons(&self, conversation_id: &str, cx: &App) -> Option<Vec<ReadHorizonRecord>> {
+        let state = self.app.read(cx);
+        if !state.mode.demo {
+            return None;
+        }
+        let horizons = state.store.read_horizons(conversation_id).ok()?;
+        (!horizons.is_empty()).then_some(horizons)
+    }
+    fn receipt_state_of(
+        &self,
+        record: &MessageRecord,
+        demo_horizons: Option<&[ReadHorizonRecord]>,
+        chat: Option<&ChatRecord>,
+        my_user_id: Option<&str>,
+        cx: &App,
+    ) -> teams_core::ReceiptState {
+        match (self.app.read(cx).engine.as_ref(), demo_horizons) {
+            (Some(engine), _) => engine.receipt_state_for(record),
+            (None, Some(horizons)) => teams_core::receipt_state_from(
+                my_user_id.unwrap_or_default(),
+                horizons,
+                chat.map(|chat| chat.members.as_slice()).unwrap_or_default(),
+                record,
+            ),
+            (None, None) => teams_core::ReceiptState::Unknown,
+        }
     }
     pub(super) fn raw_receipts(
         &self,
         records: &[MessageRecord],
         cx: &App,
-    ) -> (HashMap<String, Receipt>, HashMap<String, String>) {
+    ) -> (
+        HashMap<String, Receipt>,
+        HashMap<String, String>,
+        HashSet<String>,
+    ) {
         let state = self.app.read(cx);
-        if state.mode.demo {
+        let conversation_id = records.first().map(|first| first.conversation_id.as_str());
+        // The engine's source for members and names, read once per rebuild.
+        let chat = conversation_id.and_then(|id| state.store.chat(id).ok().flatten());
+        let my_user_id = self.my_user_id(cx);
+        let lists_readers = chat
+            .as_ref()
+            .zip(my_user_id.as_deref())
+            .is_some_and(|(chat, me)| crate::read_by::lists_readers(chat, me));
+        let mut read_by = HashSet::new();
+        // Demo chats without stored horizons mark all but the newest as read.
+        let demo_horizons = conversation_id.and_then(|id| self.demo_horizons(id, cx));
+        if state.mode.demo && demo_horizons.is_none() {
             let read_ids = crate::demo::read_message_ids(records);
             let receipts: HashMap<String, Receipt> = records
                 .iter()
@@ -1277,17 +1329,26 @@ impl ConversationView {
                     (key.clone(), label.to_owned())
                 })
                 .collect();
-            return (receipts, labels);
+            return (receipts, labels, read_by);
         }
-        let Some(engine) = state.engine.as_ref() else {
-            return (HashMap::new(), HashMap::new());
-        };
+        if state.engine.is_none() && demo_horizons.is_none() {
+            return (HashMap::new(), HashMap::new(), read_by);
+        }
         let mut receipts = HashMap::new();
         let mut labels = HashMap::new();
         for record in records {
-            let receipt_state = engine.receipt_state_for(record);
+            let receipt_state = self.receipt_state_of(
+                record,
+                demo_horizons.as_deref(),
+                chat.as_ref(),
+                my_user_id.as_deref(),
+                cx,
+            );
             if let Some(label) = crate::rows::receipt_label(&receipt_state) {
                 labels.insert(record.message_id.clone(), label);
+            }
+            if crate::read_by::has_read_by(&receipt_state, lists_readers) {
+                read_by.insert(record.message_id.clone());
             }
             let receipt = match receipt_state {
                 teams_core::ReceiptState::Read { .. } => Receipt::Read,
@@ -1296,7 +1357,57 @@ impl ConversationView {
             };
             receipts.insert(record.message_id.clone(), receipt);
         }
-        (receipts, labels)
+        (receipts, labels, read_by)
+    }
+    /// The creation time of the next own message after `key` in the loaded rows, `MAX_UTC` when there is none, and
+    /// `None` when newer rows are not loaded.
+    fn next_own_at(&self, key: &str) -> Option<DateTime<Utc>> {
+        let rows = self.rows.borrow();
+        let mut after = rows
+            .iter()
+            .skip_while(|row| !matches!(row, Row::Message(message) if message.key == key));
+        let Some(Row::Message(message)) = after.next() else {
+            return None;
+        };
+        let created_at = message.created_at;
+        for row in after {
+            match row {
+                Row::Message(next) if next.own && next.created_at > created_at => {
+                    return Some(next.created_at);
+                }
+                Row::LoadNewer => return None,
+                _ => {}
+            }
+        }
+        Some(DateTime::<Utc>::MAX_UTC)
+    }
+    /// The lists of one own message that has them, read from the store when they are asked for.
+    pub(super) fn read_by_lists(&self, key: &str, cx: &App) -> Option<ReadBy> {
+        let conversation_id = self
+            .rows
+            .borrow()
+            .iter()
+            .flat_map(Row::messages)
+            .find(|message| message.key == key && message.has_read_by)?
+            .conversation_id
+            .clone();
+        let my_user_id = self.my_user_id(cx)?;
+        let state = self.app.read(cx);
+        let record = state
+            .store
+            .messages_by_id(&conversation_id, &[key.to_owned()])
+            .ok()?
+            .remove(key)?;
+        let chat = state.store.chat(&conversation_id).ok()??;
+        let demo_horizons = self.demo_horizons(&conversation_id, cx);
+        let receipt_state = self.receipt_state_of(
+            &record,
+            demo_horizons.as_deref(),
+            Some(&chat),
+            Some(&my_user_id),
+            cx,
+        );
+        crate::read_by::read_by(&receipt_state, &chat, &my_user_id, self.next_own_at(key))
     }
     pub(super) fn track_receipt_fades(&mut self, receipts: &mut HashMap<String, Receipt>) -> bool {
         let Some(current) = self.current.as_ref() else {

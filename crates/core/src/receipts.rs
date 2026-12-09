@@ -13,10 +13,20 @@ use crate::remote::Remote;
 
 pub const DEFAULT_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(500);
 
+/// Teams shows read receipts only in 1:1 and group chats of 20 people or fewer, the user included:
+/// https://support.microsoft.com/en-us/teams/chat/use-read-receipts-for-messages-in-microsoft-teams
+/// https://learn.microsoft.com/en-us/microsoftteams/messaging-policies-in-teams
+const READ_RECEIPT_MEMBER_LIMIT: usize = 20;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptReader {
+    /// The bare user id of the horizon, matches `MemberRecord::user_id`.
+    pub user_id: String,
     pub name: String,
+    /// When the reader's horizon last moved, not when they read this message.
     pub at: DateTime<Utc>,
+    /// The reader has read everything up to this time.
+    pub read_until: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +41,7 @@ pub enum ReceiptState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OtherMember {
+    user_id: String,
     name: String,
     read_until: DateTime<Utc>,
     read_at: DateTime<Utc>,
@@ -67,7 +78,8 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn same_user(left: &str, right: &str) -> bool {
+/// Compares bare user ids, as `user_of` returns them and `MemberRecord::user_id` stores them.
+pub fn same_user(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
 }
 
@@ -92,6 +104,20 @@ fn sent_only(my_user_id: &str) -> ConversationReceipts {
     }
 }
 
+fn member_of<'a>(
+    members: &'a [store::MemberRecord],
+    user_id: &str,
+) -> Option<&'a store::MemberRecord> {
+    members.iter().find(|member| {
+        member
+            .user_id
+            .as_deref()
+            .is_some_and(|known| same_user(known, user_id))
+    })
+}
+
+/// `None` without other readers' horizons and above Teams' member limit for receipts. Horizons of people who are
+/// no longer members are dropped; with an unknown member list every horizon counts.
 fn build(
     my_user_id: &str,
     horizons: &[ReadHorizonRecord],
@@ -100,41 +126,43 @@ fn build(
     let mut others: Vec<OtherMember> = horizons
         .iter()
         .filter(|horizon| !same_user(user_of(&horizon.member_id), my_user_id))
-        .map(|horizon| {
+        .filter_map(|horizon| {
             let user_id = user_of(&horizon.member_id);
-            let name = members
-                .iter()
-                .find(|member| {
-                    member
-                        .user_id
-                        .as_deref()
-                        .is_some_and(|known| same_user(known, user_id))
-                })
-                .map(|member| member.display_name.clone())
-                .unwrap_or_default();
-            OtherMember {
-                name,
+            let member = member_of(members, user_id);
+            if member.is_none() && !members.is_empty() {
+                return None;
+            }
+            Some(OtherMember {
+                user_id: user_id.to_owned(),
+                name: member
+                    .map(|member| member.display_name.clone())
+                    .unwrap_or_default(),
                 read_until: horizon.read_until,
                 read_at: horizon.read_at.unwrap_or(horizon.read_until),
-            }
+            })
         })
         .collect();
     if others.is_empty() {
         return None;
     }
     others.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut known_ids = HashSet::new();
     let known_others = members
         .iter()
-        .filter(|member| {
-            member
-                .user_id
-                .as_deref()
-                .is_none_or(|known| !same_user(known, my_user_id))
+        .filter(|member| match member.user_id.as_deref() {
+            Some(known) => {
+                !same_user(known, my_user_id) && known_ids.insert(known.to_ascii_lowercase())
+            }
+            None => true,
         })
         .count();
+    let total_others = known_others.max(others.len());
+    if total_others + 1 > READ_RECEIPT_MEMBER_LIMIT {
+        return None;
+    }
     Some(ConversationReceipts {
         my_user_id: my_user_id.to_owned(),
-        total_others: known_others.max(others.len()),
+        total_others,
         others,
     })
 }
@@ -147,27 +175,37 @@ fn state_of(receipts: &ConversationReceipts, record: &MessageRecord) -> ReceiptS
     if !own || record.deleted {
         return ReceiptState::Unknown;
     }
-    let mut readers: Vec<ReceiptReader> = receipts
+    // `others` is sorted by name, so readers are too.
+    let readers: Vec<ReceiptReader> = receipts
         .others
         .iter()
         .filter(|member| member.read_until >= record.created_at)
         .map(|member| ReceiptReader {
+            user_id: member.user_id.clone(),
             name: member.name.clone(),
             at: member.read_at,
+            read_until: member.read_until,
         })
         .collect();
     if readers.is_empty() {
         return ReceiptState::Sent;
     }
-    readers.sort_by(|left, right| {
-        left.at
-            .cmp(&right.at)
-            .then_with(|| left.name.cmp(&right.name))
-    });
     ReceiptState::Read {
         readers,
         total_others: receipts.total_others,
     }
+}
+
+/// The receipt of one message from stored horizons, for callers without an engine (demo data).
+pub fn receipt_state_from(
+    my_user_id: &str,
+    horizons: &[ReadHorizonRecord],
+    members: &[store::MemberRecord],
+    record: &MessageRecord,
+) -> ReceiptState {
+    build(my_user_id, horizons, members).map_or(ReceiptState::Unknown, |receipts| {
+        state_of(&receipts, record)
+    })
 }
 
 impl<R: Remote> SyncEngine<R> {
@@ -294,5 +332,75 @@ impl<R: Remote> SyncEngine<R> {
         for conversation_id in known {
             let _ = self.refresh_receipts(&conversation_id).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::MemberRecord;
+
+    fn minute(minute: i64) -> DateTime<Utc> {
+        DateTime::UNIX_EPOCH + chrono::Duration::minutes(minute)
+    }
+
+    fn member(user_id: &str) -> MemberRecord {
+        MemberRecord {
+            user_id: Some(user_id.to_owned()),
+            display_name: user_id.to_uppercase(),
+        }
+    }
+
+    fn horizon(user_id: &str, read_until: i64) -> ReadHorizonRecord {
+        ReadHorizonRecord {
+            member_id: format!("8:orgid:{user_id}"),
+            read_until: minute(read_until),
+            read_at: Some(minute(read_until + 30)),
+        }
+    }
+
+    fn own(created: i64) -> MessageRecord {
+        MessageRecord {
+            conversation_id: "c".into(),
+            message_id: "m".into(),
+            sender_id: Some("me".into()),
+            created_at: minute(created),
+            ..Default::default()
+        }
+    }
+
+    fn reader_ids(state: ReceiptState) -> Vec<String> {
+        match state {
+            ReceiptState::Read { readers, .. } => {
+                readers.into_iter().map(|reader| reader.user_id).collect()
+            }
+            other => panic!("expected read, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn readers_are_sorted_by_name_and_people_who_left_are_dropped() {
+        let members = [member("me"), member("cy"), member("ada")];
+        let horizons = [horizon("cy", 5), horizon("ada", 9), horizon("gone", 9)];
+        let state = receipt_state_from("me", &horizons, &members, &own(5));
+        assert_eq!(reader_ids(state), ["ada", "cy"]);
+    }
+
+    #[test]
+    fn receipts_stop_above_the_member_limit() {
+        let mut members: Vec<MemberRecord> = (1..READ_RECEIPT_MEMBER_LIMIT)
+            .map(|index| member(&format!("user-{index}")))
+            .collect();
+        members.push(member("me"));
+        let horizons = [horizon("user-1", 9)];
+        assert!(matches!(
+            receipt_state_from("me", &horizons, &members, &own(5)),
+            ReceiptState::Read { .. }
+        ));
+        members.push(member("user-extra"));
+        assert_eq!(
+            receipt_state_from("me", &horizons, &members, &own(5)),
+            ReceiptState::Unknown
+        );
     }
 }

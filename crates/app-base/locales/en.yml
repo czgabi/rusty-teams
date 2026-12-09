@@ -814,6 +814,10 @@ sidebar:
   empty_folder: Empty. Drag chats here.
   message_deleted: Message deleted
   chat_message_deleted: This message was deleted
+read_by:
+  title: Read by
+  read_count: "Read by (%{count})"
+  not_read_count: "Not read yet (%{count})"
 shortcuts:
   title: Keyboard shortcuts
   group:

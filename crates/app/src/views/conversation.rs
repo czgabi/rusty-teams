@@ -58,7 +58,7 @@ use super::channel_tabs::ChannelPane;
 use super::composer::{Composer, ComposerEvent, Outgoing};
 use super::find_panel::{FIND_PANEL_WIDTH, FindPanel};
 use super::group_name::GroupNameSlot;
-use super::message_actions::{Action, DelegateEntry, MessageMenu};
+use super::message_actions::{Action, DelegateEntry, MessageMenu, ReadByLists};
 use super::message_context_menu::OpenContextMenu;
 use super::message_row::{AVATAR_GAP, AVATAR_SIZE, render_message_row, render_skeleton_row};
 use super::new_chat::NewChatDraft;
@@ -1710,6 +1710,13 @@ impl ConversationView {
             delete: own.then(|| action(|this, key, _, cx| this.delete(key, cx))),
             mark_unread: (in_chat && !own)
                 .then(|| action(|this, key, _, cx| this.mark_unread_from(key, cx))),
+            read_by: (own && !message.deleted && message.has_read_by).then(|| {
+                let (view, key) = (view.clone(), key.to_owned());
+                Rc::new(move |cx: &App| {
+                    view.upgrade()
+                        .and_then(|this| this.read(cx).read_by_lists(&key, cx))
+                }) as ReadByLists
+            }),
             refresh_card,
             delegate,
             manage_agents,
