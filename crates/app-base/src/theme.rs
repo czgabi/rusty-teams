@@ -15,8 +15,9 @@ pub use custom::{
     text_contrast,
 };
 pub use presets::{
-    PRESETS, Preset, SAVED_THEMES_MAX, SavedTheme, THEME_NAME_MAX, ThemeRef, ThemeSlots,
-    clean_theme_name, find_saved, themes_from_json, themes_to_json,
+    BUILTIN_THEMES, BuiltinTheme, CUSTOM_THEMES_MAX, CustomTheme, Look, THEME_NAME_MAX, ThemeRef,
+    clean_theme_name, find_custom, retired_theme, themes_from_json, themes_to_json,
+    unique_theme_name,
 };
 pub use scale::{
     icon_scale, icon_size, radius, radius_scale, scaled_radius, set_icon_scale, set_radius_scale,

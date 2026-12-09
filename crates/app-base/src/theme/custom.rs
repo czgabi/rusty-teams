@@ -195,15 +195,11 @@ impl Customization {
     }
 
     pub fn to_json(&self) -> String {
-        let shade = |overrides: &ShadeOverrides| {
-            let colors: Map<String, Value> = overrides
-                .colors
-                .iter()
-                .map(|(field, value)| (field.key().to_owned(), Value::from(format_hex(*value))))
-                .collect();
-            serde_json::json!({ "colors": colors, "contrast": overrides.contrast })
-        };
-        serde_json::json!({ "dark": shade(&self.dark), "light": shade(&self.light) }).to_string()
+        serde_json::json!({
+            "dark": overrides_to_value(&self.dark),
+            "light": overrides_to_value(&self.light),
+        })
+        .to_string()
     }
 
     /// Reads what it can: unknown keys, bad colours and a corrupt file fall
@@ -212,29 +208,43 @@ impl Customization {
         let Ok(Value::Object(root)) = serde_json::from_str::<Value>(text) else {
             return Customization::default();
         };
-        let shade = |key: &str| {
-            let mut overrides = ShadeOverrides::default();
-            let Some(Value::Object(shade)) = root.get(key) else {
-                return overrides;
-            };
-            if let Some(Value::Object(colors)) = shade.get("colors") {
-                overrides.colors = colors
-                    .iter()
-                    .filter_map(|(key, value)| {
-                        Some((ColorField::from_key(key)?, parse_hex(value.as_str()?)?))
-                    })
-                    .collect();
-            }
-            if let Some(contrast) = shade.get("contrast").and_then(Value::as_i64) {
-                overrides.set_contrast(contrast.clamp(-128, 127) as i8);
-            }
-            overrides
-        };
+        let shade = |key: &str| root.get(key).map(overrides_from_value).unwrap_or_default();
         Customization {
             dark: shade("dark"),
             light: shade("light"),
         }
     }
+}
+
+/// `{"colors": {"accent": "#rrggbb", ...}, "contrast": n}`.
+pub(super) fn overrides_to_value(overrides: &ShadeOverrides) -> Value {
+    let colors: Map<String, Value> = overrides
+        .colors
+        .iter()
+        .map(|(field, value)| (field.key().to_owned(), Value::from(format_hex(*value))))
+        .collect();
+    serde_json::json!({ "colors": colors, "contrast": overrides.contrast })
+}
+
+/// Reads what it can of [`overrides_to_value`]: unknown fields and bad
+/// colours are dropped, the contrast is clamped, anything else gives none.
+pub(super) fn overrides_from_value(value: &Value) -> ShadeOverrides {
+    let mut overrides = ShadeOverrides::default();
+    let Value::Object(shade) = value else {
+        return overrides;
+    };
+    if let Some(Value::Object(colors)) = shade.get("colors") {
+        overrides.colors = colors
+            .iter()
+            .filter_map(|(key, value)| {
+                Some((ColorField::from_key(key)?, parse_hex(value.as_str()?)?))
+            })
+            .collect();
+    }
+    if let Some(contrast) = shade.get("contrast").and_then(Value::as_i64) {
+        overrides.set_contrast(contrast.clamp(-128, 127) as i8);
+    }
+    overrides
 }
 
 /// The palette the user sees: `base` with the overrides, then the contrast step.

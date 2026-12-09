@@ -247,11 +247,9 @@ settings:
     teams_channels: Teams und Kanäle
     show_preview: Nachrichtenvorschau anzeigen
   appearance:
-    color_scheme: Farbschema
-    color_scheme_detail: Die Farben für Rusty Teams
-    theme: Design
-    theme_detail: Das Design für Teams
-    theme_follow_os: Systemdesign folgen
+    mode: Modus
+    mode_detail: "Hell, dunkel oder wie dein System. Jedes Design hat beides"
+    theme_system: System
     theme_light: Hell
     theme_dark: Dunkel
     theme_high_contrast: Hoher Kontrast
@@ -273,16 +271,13 @@ settings:
       large: Gross
       larger: Grösser
     colors:
-      title: Eigene Farben
-      detail: "Farben des aktuellen Schemas ändern. Dunkel und Hell behalten eigene Farben"
+      title: Farben
+      detail: "Alle Farben der angezeigten Variante"
       detail_high_contrast: Hoher Kontrast verwendet immer seine festen Farben
       customize: Anpassen
       done: Fertig
       reset: Farbe zurücksetzen
       reset_default: Auf Systemstandard zurücksetzen
-      reset_default_title: Aussehen zurücksetzen?
-      reset_default_detail: "Eigene Farben und Kontrast für Dunkel und Hell kehren zum Farbschema zurück, die gewählten Designs werden aufgehoben, und Rundung und Symbolgröße kehren zum Standard zurück. Gespeicherte Designs bleiben"
-      reset_default_confirm: Zurücksetzen
       picker_gradient: Verlauf
       picker_grid: Raster
       custom: Eigene
@@ -330,41 +325,29 @@ settings:
         amber: "Gelb (abwesend, Warnungen)"
     themes:
       title: Designs
-      detail: "Ein eingebautes oder ein gespeichertes Aussehen. Dunkel und Hell behalten jeweils ihr eigenes Design"
-      choose: Design auswählen
-      edited: "%{name} (geändert)"
-      dark: Dunkel
-      light: Hell
-      save: Speichern
-      save_as: Als neues speichern
-      save_full: "Du kannst bis zu %{count} Designs behalten"
+      detail: "Die Auswahl gilt für die helle und die dunkle Variante"
+      customize_caption: ANPASSEN
+      customize_title: Anpassen
+      builtin_locked: "Eingebaute Designs lassen sich nicht ändern. Dupliziere eines, um es anzupassen"
+      duplicate: Duplizieren
       delete: Design löschen
-      name_title: Design speichern
+      name: Name
       name_placeholder: Name des Designs
       copy_name: "%{name} Kopie"
-      name_replaces: "Ersetzt dein gespeichertes Design %{name}"
-      applies_dark: "%{name} gilt im dunklen Modus"
-      applies_light: "%{name} gilt im hellen Modus"
-      switch_dark: Zu Dunkel wechseln
-      switch_light: Zu Hell wechseln
+      migrated_name: Mein Design
+      save_full: "Du kannst bis zu %{count} Designs behalten"
+      editing_dark: "Du bearbeitest die dunkle Variante. Wähle oben Hell, um die helle zu bearbeiten"
+      editing_light: "Du bearbeitest die helle Variante. Wähle oben Dunkel, um die dunkle zu bearbeiten"
       name_empty: Gib einen Namen ein
       name_invalid: "Verwende bis zu %{count} Zeichen"
       name_builtin: Ein eingebautes Design hat diesen Namen
-      name_other_dark: Dein dunkles Design %{name} hat diesen Namen
-      name_other_light: Dein helles Design %{name} hat diesen Namen
+      name_taken: Ein anderes Design hat diesen Namen
       delete_title: "Design %{name} löschen?"
-      delete_detail: "Die Farben auf dem Bildschirm bleiben, wie sie sind. Das lässt sich nicht rückgängig machen"
+      delete_detail: "Seine Farben, Rundung und Symbolgrösse werden entfernt. Das lässt sich nicht rückgängig machen"
       preset:
         crimson: Karmesin
         forest: Wald
         ocean: Ozean
-        amethyst: Amethyst
-        ember: Glut
-        midnight: Mitternacht
-        paper: Papier
-        sepia: Sepia
-        slate: Schiefer
-        sakura: Sakura
     language:
       title: Sprache
       detail: Sprache für Rusty Teams und Steuerelemente

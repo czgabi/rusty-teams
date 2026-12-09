@@ -1,23 +1,28 @@
-//! Named looks: built-in presets and themes the user saved. A theme is the
-//! own colours and contrast of one shade (dark or light), plus optionally the
-//! corner roundness and icon size. Applying one sets it for its own shade.
+//! Themes: the built-in ones and the user's own. A theme is a base colour
+//! scheme with own colours for its dark and its light variant, plus corner
+//! roundness and icon size. The variant on screen follows the Theme setting
+//! (dark, light or the operating system); high contrast takes no theme.
 
 use serde_json::{Map, Value};
 
-use super::custom::{ColorField, ShadeOverrides, format_hex, luminance, mix};
-use super::schemes::Shade;
+use super::custom::{
+    ColorField, Customization, ShadeOverrides, luminance, mix, overrides_from_value,
+    overrides_to_value,
+};
+use super::schemes::{ColorScheme, RUSTY_TEAMS, Shade, TEAMS, default_scheme, scheme_by_id};
 
 /// Longest theme name, in characters.
 pub const THEME_NAME_MAX: usize = 40;
-/// Most saved themes kept; more in the stored list are dropped.
-pub const SAVED_THEMES_MAX: usize = 50;
+/// Most own themes kept; more in the stored list are dropped.
+pub const CUSTOM_THEMES_MAX: usize = 50;
 const BUILTIN_PREFIX: &str = "builtin:";
-const SAVED_PREFIX: &str = "saved:";
+/// Own themes were called saved themes; the stored key keeps that prefix.
+const CUSTOM_PREFIX: &str = "saved:";
 const WHITE: u32 = 0xffffff;
 const BLACK: u32 = 0x000000;
 
-/// The few colours a preset is designed from; [`Preset::overrides`] derives
-/// hovers, borders, tints and the rest so every preset keeps the same
+/// The few colours a variant is designed from; [`Seeds::overrides`] derives
+/// hovers, borders, tints and the rest so every theme keeps the same
 /// structure as the built-in schemes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seeds {
@@ -32,146 +37,118 @@ struct Seeds {
     on_accent: u32,
 }
 
-/// A built-in theme. It cannot be deleted; saving an edited one makes a copy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Preset {
-    pub id: &'static str,
-    /// Dark or light: the shade the preset's colours are made for.
-    pub shade: Shade,
-    seeds: Seeds,
-}
-
-macro_rules! preset {
-    ($id:literal, $shade:ident, [$bg:literal, $surface:literal, $raised:literal, $fg:literal, $muted:literal, $accent:literal, $accent_text:literal, $own:literal, $on_accent:literal]) => {
-        Preset {
-            id: $id,
-            shade: Shade::$shade,
-            seeds: Seeds {
-                background: $bg,
-                surface: $surface,
-                raised: $raised,
-                foreground: $fg,
-                muted: $muted,
-                accent: $accent,
-                accent_text: $accent_text,
-                bubble_own: $own,
-                on_accent: $on_accent,
-            },
-        }
+macro_rules! seeds {
+    ([$bg:literal, $surface:literal, $raised:literal, $fg:literal, $muted:literal, $accent:literal, $accent_text:literal, $own:literal, $on_accent:literal]) => {
+        Some(Seeds {
+            background: $bg,
+            surface: $surface,
+            raised: $raised,
+            foreground: $fg,
+            muted: $muted,
+            accent: $accent,
+            accent_text: $accent_text,
+            bubble_own: $own,
+            on_accent: $on_accent,
+        })
     };
 }
 
-/// Order: the five colours, the black one, the two light ones, the two
-/// distinctive ones. Every one keeps body text at WCAG AA on its grounds
-/// (tested below).
-pub const PRESETS: [Preset; 10] = [
-    // Warm near-black with a coral red; dark text on the accent, as the
-    // red is too light for white text at AA.
-    preset!(
-        "crimson",
-        Dark,
-        [
+/// A theme that ships with the app. It cannot be changed or deleted;
+/// duplicating it makes an own theme to change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BuiltinTheme {
+    pub id: &'static str,
+    pub scheme: &'static ColorScheme,
+    /// `None`: the variant is the scheme's own.
+    dark: Option<Seeds>,
+    light: Option<Seeds>,
+}
+
+/// The two schemes as they are, then the coloured themes. Every variant keeps
+/// body, muted and faint text, accents and pressed buttons at WCAG AA (tested
+/// below).
+pub const BUILTIN_THEMES: [BuiltinTheme; 5] = [
+    BuiltinTheme {
+        id: RUSTY_TEAMS.id,
+        scheme: &RUSTY_TEAMS,
+        dark: None,
+        light: None,
+    },
+    BuiltinTheme {
+        id: TEAMS.id,
+        scheme: &TEAMS,
+        dark: None,
+        light: None,
+    },
+    // Warm near-black or blush white with a red accent. The dark red is too
+    // light for white text at AA, so it carries dark text.
+    BuiltinTheme {
+        id: "crimson",
+        scheme: &RUSTY_TEAMS,
+        dark: seeds!([
             0x120c0d, 0x1a1314, 0x2a1d1f, 0xf7eeef, 0xb8a3a5, 0xe5484d, 0xff8a8f, 0x4d1c21,
             0x120c0d
-        ]
-    ),
+        ]),
+        light: seeds!([
+            0xf3e9ea, 0xfaf4f4, 0xffffff, 0x1f1416, 0x6b5457, 0xc0262d, 0xb3242b, 0xfbe0e1,
+            0xffffff
+        ]),
+    },
     // Green-tinted greys with a leaf green.
-    preset!(
-        "forest",
-        Dark,
-        [
+    BuiltinTheme {
+        id: "forest",
+        scheme: &RUSTY_TEAMS,
+        dark: seeds!([
             0x0b110d, 0x111a14, 0x1c2a20, 0xedf5ef, 0x9fb5a5, 0x3fb950, 0x6fdd80, 0x173d22,
             0x0b110d
-        ]
-    ),
-    // Navy greys with a clear blue.
-    preset!(
-        "ocean",
-        Dark,
-        [
+        ]),
+        light: seeds!([
+            0xe6eee8, 0xf2f7f3, 0xffffff, 0x142019, 0x52645a, 0x1f7a34, 0x1b6b2e, 0xd9efdd,
+            0xffffff
+        ]),
+    },
+    // Navy or cool grey grounds with a clear blue.
+    BuiltinTheme {
+        id: "ocean",
+        scheme: &RUSTY_TEAMS,
+        dark: seeds!([
             0x0b0f17, 0x111722, 0x1b2433, 0xedf2fa, 0x9eabbf, 0x3b82f6, 0x7cb0ff, 0x1a3157,
             0x0b0f17
-        ]
-    ),
-    // Violet greys with a lavender purple.
-    preset!(
-        "amethyst",
-        Dark,
-        [
-            0x100d17, 0x171322, 0x241e33, 0xf3effa, 0xaba1bf, 0x9d6bf0, 0xc3a1ff, 0x34245a,
-            0x100d17
-        ]
-    ),
-    // Brown-black with a saturated orange.
-    preset!(
-        "ember",
-        Dark,
-        [
-            0x120e0a, 0x1a1510, 0x2a2119, 0xf8f1ea, 0xbbaa98, 0xf08c2e, 0xffad5c, 0x4a2c12,
-            0x120e0a
-        ]
-    ),
-    // True black for OLED screens, neutral greys and a soft periwinkle.
-    preset!(
-        "midnight",
-        Dark,
-        [
-            0x000000, 0x0a0a0a, 0x161616, 0xf2f2f2, 0x9e9e9e, 0x6e8bff, 0x8fa6ff, 0x1b2240,
-            0x000000
-        ]
-    ),
-    // Clean white with cool greys and a blue accent.
-    preset!(
-        "paper",
-        Light,
-        [
-            0xeceef1, 0xf6f7f9, 0xffffff, 0x16181c, 0x5b616b, 0x2563eb, 0x1d4ed8, 0xdce7fd,
+        ]),
+        light: seeds!([
+            0xe7ecf3, 0xf3f6fa, 0xffffff, 0x111827, 0x55607a, 0x1d5fd6, 0x1a54bd, 0xdbe7fd,
             0xffffff
-        ]
-    ),
-    // Warm paper: cream grounds, brown ink and a burnt sienna accent.
-    preset!(
-        "sepia",
-        Light,
-        [
-            0xebe3d3, 0xf4eee2, 0xfbf8f1, 0x2b2118, 0x6b5a47, 0x9a5a1f, 0x8a4f19, 0xf0dcc0,
-            0xffffff
-        ]
-    ),
-    // Cool blue-grey slate with a sea-glass cyan.
-    preset!(
-        "slate",
-        Dark,
-        [
-            0x13171d, 0x1a1f27, 0x252c37, 0xe8edf3, 0xa3adba, 0x4fb8c7, 0x7fd3df, 0x1f3c45,
-            0x13171d
-        ]
-    ),
-    // Pale blossom pink with a deep raspberry accent.
-    preset!(
-        "sakura",
-        Light,
-        [
-            0xf3e6ea, 0xfaf1f4, 0xfffafb, 0x2a1a20, 0x6e5560, 0xc2416f, 0xa8345d, 0xf8d7e2,
-            0xffffff
-        ]
-    ),
+        ]),
+    },
 ];
 
-impl Preset {
-    pub fn by_id(id: &str) -> Option<&'static Preset> {
-        PRESETS.iter().find(|preset| preset.id == id)
-    }
+/// Built-in themes of earlier versions: the id, the shade it was made for and
+/// the remaining theme closest to it.
+const RETIRED_THEMES: [(&str, Shade, &str); 7] = [
+    ("amethyst", Shade::Dark, "ocean"),
+    ("ember", Shade::Dark, RUSTY_TEAMS.id),
+    ("midnight", Shade::Dark, "ocean"),
+    ("slate", Shade::Dark, "ocean"),
+    ("paper", Shade::Light, "ocean"),
+    ("sepia", Shade::Light, RUSTY_TEAMS.id),
+    ("sakura", Shade::Light, "crimson"),
+];
 
-    pub fn locale_key(&self) -> String {
-        format!("settings.appearance.themes.preset.{}", self.id)
-    }
+/// The shade a retired built-in theme was made for and the theme that
+/// replaces it.
+pub fn retired_theme(id: &str) -> Option<(Shade, &'static BuiltinTheme)> {
+    RETIRED_THEMES
+        .iter()
+        .find(|(retired, _, _)| *retired == id)
+        .and_then(|(_, shade, next)| Some((*shade, BuiltinTheme::by_id(next)?)))
+}
 
+impl Seeds {
     /// Every editable colour except the status colours, which keep the
     /// scheme's tuned values.
-    pub fn overrides(&self) -> ShadeOverrides {
-        let seeds = self.seeds;
-        let dark = self.shade.is_dark();
+    fn overrides(self, shade: Shade) -> ShadeOverrides {
+        let seeds = self;
+        let dark = shade.is_dark();
         let (fg, surface, raised) = (seeds.foreground, seeds.surface, seeds.raised);
         let accent_soft = if dark {
             mix(seeds.accent_text, WHITE, 0.45)
@@ -253,73 +230,127 @@ impl Preset {
     }
 }
 
-/// A look the user saved under a name.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SavedTheme {
-    pub name: String,
-    /// Dark or light; never high contrast, which takes no own colours.
-    pub shade: Shade,
-    pub overrides: ShadeOverrides,
-    pub corner_radius: Option<f32>,
-    pub icon_size: Option<f32>,
+impl BuiltinTheme {
+    pub fn by_id(id: &str) -> Option<&'static BuiltinTheme> {
+        BUILTIN_THEMES.iter().find(|theme| theme.id == id)
+    }
+
+    /// The theme that is a scheme as it is.
+    pub fn of_scheme(scheme: &ColorScheme) -> &'static BuiltinTheme {
+        BuiltinTheme::by_id(scheme.id).unwrap_or(&BUILTIN_THEMES[0])
+    }
+
+    /// The scheme's own product name for the plain schemes, which are not
+    /// translated; `None` for a theme named by [`BuiltinTheme::locale_key`].
+    pub fn brand_name(&self) -> Option<&'static str> {
+        (self.dark.is_none() && self.light.is_none()).then_some(self.scheme.name)
+    }
+
+    pub fn locale_key(&self) -> String {
+        format!("settings.appearance.themes.preset.{}", self.id)
+    }
+
+    pub fn colors(&self) -> Customization {
+        Customization {
+            dark: self
+                .dark
+                .map(|seeds| seeds.overrides(Shade::Dark))
+                .unwrap_or_default(),
+            light: self
+                .light
+                .map(|seeds| seeds.overrides(Shade::Light))
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn look(&self) -> Look {
+        Look {
+            scheme: self.scheme,
+            colors: self.colors(),
+            corner_radius: 1.,
+            icon_size: 1.,
+        }
+    }
 }
 
-/// Which theme was applied last, so editing it and saving updates it.
+/// Everything a theme sets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    pub scheme: &'static ColorScheme,
+    pub colors: Customization,
+    pub corner_radius: f32,
+    pub icon_size: f32,
+}
+
+/// A theme the user made, usually by duplicating another one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomTheme {
+    pub name: String,
+    pub scheme: &'static ColorScheme,
+    pub colors: Customization,
+    pub corner_radius: f32,
+    pub icon_size: f32,
+}
+
+impl CustomTheme {
+    pub fn new(name: String, look: Look) -> CustomTheme {
+        CustomTheme {
+            name,
+            scheme: look.scheme,
+            colors: look.colors,
+            corner_radius: look.corner_radius,
+            icon_size: look.icon_size,
+        }
+    }
+
+    pub fn look(&self) -> Look {
+        Look {
+            scheme: self.scheme,
+            colors: self.colors.clone(),
+            corner_radius: self.corner_radius,
+            icon_size: self.icon_size,
+        }
+    }
+}
+
+/// The theme the user chose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThemeRef {
     Builtin(&'static str),
-    Saved(String),
+    Custom(String),
+}
+
+impl Default for ThemeRef {
+    fn default() -> Self {
+        ThemeRef::Builtin(default_scheme().id)
+    }
 }
 
 impl ThemeRef {
     pub fn key(&self) -> String {
         match self {
             ThemeRef::Builtin(id) => format!("{BUILTIN_PREFIX}{id}"),
-            ThemeRef::Saved(name) => format!("{SAVED_PREFIX}{name}"),
+            ThemeRef::Custom(name) => format!("{CUSTOM_PREFIX}{name}"),
         }
     }
 
-    /// `None` for an unknown preset or a saved theme that no longer exists.
-    pub fn from_key(key: &str, saved: &[SavedTheme]) -> Option<ThemeRef> {
+    /// `None` for an unknown built-in theme or an own theme that no longer
+    /// exists. A retired built-in theme gives the one that replaces it.
+    pub fn from_key(key: &str, custom: &[CustomTheme]) -> Option<ThemeRef> {
         if let Some(id) = key.strip_prefix(BUILTIN_PREFIX) {
-            return Preset::by_id(id).map(|preset| ThemeRef::Builtin(preset.id));
+            return BuiltinTheme::by_id(id)
+                .or_else(|| retired_theme(id).map(|(_, theme)| theme))
+                .map(|theme| ThemeRef::Builtin(theme.id));
         }
-        let name = key.strip_prefix(SAVED_PREFIX)?;
-        find_saved(saved, name).map(|theme| ThemeRef::Saved(theme.name.clone()))
+        let name = key.strip_prefix(CUSTOM_PREFIX)?;
+        find_custom(custom, name).map(|theme| ThemeRef::Custom(theme.name.clone()))
     }
 
-    /// The shade the theme is made for, `None` when it no longer exists.
-    pub fn shade(&self, saved: &[SavedTheme]) -> Option<Shade> {
+    /// `None` when the theme no longer exists.
+    pub fn look(&self, custom: &[CustomTheme]) -> Option<Look> {
         match self {
-            ThemeRef::Builtin(id) => Preset::by_id(id).map(|preset| preset.shade),
-            ThemeRef::Saved(name) => find_saved(saved, name).map(|theme| theme.shade),
-        }
-    }
-}
-
-/// The theme chosen for dark and the one chosen for light, so following the
-/// operating system can show one theme by day and another by night.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ThemeSlots {
-    pub dark: Option<ThemeRef>,
-    pub light: Option<ThemeRef>,
-}
-
-impl ThemeSlots {
-    /// `None` for high contrast, which takes no theme.
-    pub fn get(&self, shade: Shade) -> Option<&ThemeRef> {
-        match shade {
-            Shade::Dark => self.dark.as_ref(),
-            Shade::Light => self.light.as_ref(),
-            Shade::HighContrast => None,
-        }
-    }
-
-    pub fn slot_mut(&mut self, shade: Shade) -> Option<&mut Option<ThemeRef>> {
-        match shade {
-            Shade::Dark => Some(&mut self.dark),
-            Shade::Light => Some(&mut self.light),
-            Shade::HighContrast => None,
+            ThemeRef::Builtin(id) => BuiltinTheme::by_id(id).map(BuiltinTheme::look),
+            ThemeRef::Custom(name) => find_custom(custom, name).map(CustomTheme::look),
         }
     }
 }
@@ -334,110 +365,123 @@ pub fn clean_theme_name(raw: &str) -> Option<String> {
     valid.then(|| name.to_owned())
 }
 
-/// The saved theme called `name`, ignoring case, as names are unique that way.
-pub fn find_saved<'a>(themes: &'a [SavedTheme], name: &str) -> Option<&'a SavedTheme> {
+/// The own theme called `name`, ignoring case, as names are unique that way.
+pub fn find_custom<'a>(themes: &'a [CustomTheme], name: &str) -> Option<&'a CustomTheme> {
+    let name = name.to_lowercase();
     themes
         .iter()
-        .find(|theme| theme.name.to_lowercase() == name.to_lowercase())
+        .find(|theme| theme.name.to_lowercase() == name)
 }
 
-fn shade_key(shade: Shade) -> Option<&'static str> {
-    match shade {
-        Shade::Dark => Some("dark"),
-        Shade::Light => Some("light"),
-        Shade::HighContrast => None,
+/// `base`, or `base 2`, `base 3` and so on: the first that is no own theme's
+/// name and not `taken`, cut to [`THEME_NAME_MAX`] characters.
+pub fn unique_theme_name(
+    base: &str,
+    themes: &[CustomTheme],
+    taken: impl Fn(&str) -> bool,
+) -> String {
+    let cut = |text: &str, room: usize| text.chars().take(room).collect::<String>();
+    let free = |name: &str| find_custom(themes, name).is_none() && !taken(name);
+    let first = cut(base.trim(), THEME_NAME_MAX);
+    if free(&first) {
+        return first;
     }
+    // Bounded: the list holds at most CUSTOM_THEMES_MAX names, so one of
+    // these is free unless `taken` refuses every name.
+    (2..CUSTOM_THEMES_MAX + 10)
+        .map(|number| {
+            let suffix = format!(" {number}");
+            let room = THEME_NAME_MAX.saturating_sub(suffix.chars().count());
+            format!("{}{suffix}", cut(base.trim(), room).trim_end())
+        })
+        .find(|name| free(name))
+        .unwrap_or(first)
 }
 
-fn shade_from_key(key: &str) -> Option<Shade> {
-    match key {
-        "dark" => Some(Shade::Dark),
-        "light" => Some(Shade::Light),
-        _ => None,
-    }
-}
-
-pub fn themes_to_json(themes: &[SavedTheme]) -> String {
+pub fn themes_to_json(themes: &[CustomTheme]) -> String {
     let list: Vec<Value> = themes
         .iter()
-        .filter_map(|theme| {
+        .map(|theme| {
             let mut entry = Map::new();
             entry.insert("name".into(), Value::from(theme.name.clone()));
-            entry.insert("shade".into(), Value::from(shade_key(theme.shade)?));
-            let colors: Map<String, Value> = theme
-                .overrides
-                .colors
-                .iter()
-                .map(|(field, value)| (field.key().to_owned(), Value::from(format_hex(*value))))
-                .collect();
-            entry.insert("colors".into(), Value::Object(colors));
-            entry.insert("contrast".into(), Value::from(theme.overrides.contrast));
-            if let Some(scale) = theme.corner_radius {
-                entry.insert("corner_radius".into(), Value::from(scale));
-            }
-            if let Some(scale) = theme.icon_size {
-                entry.insert("icon_size".into(), Value::from(scale));
-            }
-            Some(Value::Object(entry))
+            entry.insert("scheme".into(), Value::from(theme.scheme.id));
+            entry.insert("dark".into(), overrides_to_value(&theme.colors.dark));
+            entry.insert("light".into(), overrides_to_value(&theme.colors.light));
+            entry.insert("corner_radius".into(), Value::from(theme.corner_radius));
+            entry.insert("icon_size".into(), Value::from(theme.icon_size));
+            Value::Object(entry)
         })
         .collect();
     Value::Array(list).to_string()
 }
 
-/// Reads the saved list. An entry with a bad name, a duplicate name or an
-/// unknown shade is skipped; bad colours inside an entry are dropped; a
-/// corrupt list gives none.
-pub fn themes_from_json(text: &str) -> Vec<SavedTheme> {
+/// Reads the stored list. An entry with a bad or duplicate name, or without
+/// colours for any variant, is skipped; bad colours inside an entry are
+/// dropped; a corrupt list gives none. A theme of earlier versions held one
+/// shade: that becomes its variant and the other one is `fallback`'s scheme
+/// as it is. Missing scheme, roundness or icon size come from `fallback`.
+pub fn themes_from_json(text: &str, fallback: &Look) -> Vec<CustomTheme> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
-    let mut themes: Vec<SavedTheme> = Vec::new();
+    let mut themes: Vec<CustomTheme> = Vec::new();
     for entry in &list {
-        if themes.len() == SAVED_THEMES_MAX {
+        if themes.len() == CUSTOM_THEMES_MAX {
             break;
         }
-        let Some(theme) = theme_from_value(entry) else {
+        let Some(theme) = theme_from_value(entry, fallback) else {
             continue;
         };
-        if find_saved(&themes, &theme.name).is_none() {
+        if find_custom(&themes, &theme.name).is_none() {
             themes.push(theme);
         }
     }
     themes
 }
 
-fn theme_from_value(entry: &Value) -> Option<SavedTheme> {
+fn theme_from_value(entry: &Value, fallback: &Look) -> Option<CustomTheme> {
     let entry = entry.as_object()?;
     let name = clean_theme_name(entry.get("name")?.as_str()?)?;
-    let shade = shade_from_key(entry.get("shade")?.as_str()?)?;
-    let mut overrides = ShadeOverrides::default();
-    if let Some(Value::Object(colors)) = entry.get("colors") {
-        overrides.colors = colors
-            .iter()
-            .filter_map(|(key, value)| {
-                Some((
-                    ColorField::from_key(key)?,
-                    super::custom::parse_hex(value.as_str()?)?,
-                ))
-            })
-            .collect();
-    }
-    if let Some(contrast) = entry.get("contrast").and_then(Value::as_i64) {
-        overrides.set_contrast(contrast.clamp(-128, 127) as i8);
-    }
-    let scale = |key: &str| {
+    let variant = |key: &str| entry.get(key).filter(|value| value.is_object());
+    let colors = match (variant("dark"), variant("light")) {
+        (None, None) => {
+            // One shade, its colours at the top level.
+            let overrides = overrides_from_value(&Value::Object(entry.clone()));
+            match entry.get("shade")?.as_str()? {
+                "dark" => Customization {
+                    dark: overrides,
+                    ..Default::default()
+                },
+                "light" => Customization {
+                    light: overrides,
+                    ..Default::default()
+                },
+                _ => return None,
+            }
+        }
+        (dark, light) => Customization {
+            dark: dark.map(overrides_from_value).unwrap_or_default(),
+            light: light.map(overrides_from_value).unwrap_or_default(),
+        },
+    };
+    let scale = |key: &str, fallback: f32| {
         entry
             .get(key)
             .and_then(Value::as_f64)
             .map(|value| value as f32)
             .filter(|value| value.is_finite() && *value >= 0.)
+            .unwrap_or(fallback)
     };
-    Some(SavedTheme {
+    Some(CustomTheme {
         name,
-        shade,
-        overrides,
-        corner_radius: scale("corner_radius"),
-        icon_size: scale("icon_size"),
+        scheme: entry
+            .get("scheme")
+            .and_then(Value::as_str)
+            .and_then(scheme_by_id)
+            .unwrap_or(fallback.scheme),
+        colors,
+        corner_radius: scale("corner_radius", fallback.corner_radius),
+        icon_size: scale("icon_size", fallback.icon_size),
     })
 }
 
@@ -445,32 +489,44 @@ fn theme_from_value(entry: &Value) -> Option<SavedTheme> {
 mod tests {
     use super::*;
     use crate::theme::custom::{MIN_TEXT_CONTRAST, contrast_ratio, resolve, text_contrast};
-    use crate::theme::schemes::{RUSTY_TEAMS, TEAMS};
 
-    #[test]
-    fn presets_have_unique_ids_and_the_promised_mix() {
-        for (ix, preset) in PRESETS.iter().enumerate() {
-            assert!(PRESETS[..ix].iter().all(|other| other.id != preset.id));
-            assert_eq!(Preset::by_id(preset.id), Some(preset));
-            assert_ne!(preset.shade, Shade::HighContrast);
-        }
-        let light = PRESETS
-            .iter()
-            .filter(|preset| !preset.shade.is_dark())
-            .count();
-        assert!(light >= 2, "two light presets at least");
-        assert!(PRESETS.len() <= 10);
+    fn default_look() -> Look {
+        BUILTIN_THEMES[0].look()
     }
 
-    /// Every preset on both schemes: body text, muted and faint text, accent
-    /// text, text on the accent (pressed too) and the time in own messages
-    /// all reach WCAG AA.
     #[test]
-    fn every_preset_reads_at_wcag_aa() {
-        for scheme in [&RUSTY_TEAMS, &TEAMS] {
-            for preset in &PRESETS {
-                let palette = resolve(scheme.palette(preset.shade), &preset.overrides());
-                let id = preset.id;
+    fn builtin_themes_are_the_two_schemes_then_three_colours() {
+        let ids: Vec<_> = BUILTIN_THEMES.iter().map(|theme| theme.id).collect();
+        assert_eq!(ids, ["rusty-teams", "teams", "crimson", "forest", "ocean"]);
+        for (ix, theme) in BUILTIN_THEMES.iter().enumerate() {
+            assert_eq!(BuiltinTheme::by_id(theme.id), Some(theme));
+            assert_eq!(theme.brand_name().is_some(), ix < 2, "{}", theme.id);
+            if ix >= 2 {
+                assert!(!theme.colors().dark.is_empty() && !theme.colors().light.is_empty());
+            }
+        }
+        // The plain schemes are the default look, unchanged.
+        assert_eq!(BUILTIN_THEMES[0].colors(), Customization::default());
+        assert_eq!(BUILTIN_THEMES[0].scheme.id, default_scheme().id);
+        assert_eq!(ThemeRef::default(), ThemeRef::Builtin("rusty-teams"));
+    }
+
+    /// Every variant of every built-in theme on its scheme: body text, muted
+    /// and faint text on panel and window, accent text, text on the accent
+    /// (pressed too), the time in own messages and mentions reach WCAG AA.
+    /// The two plain schemes are the unchanged default look and are checked
+    /// in schemes.rs; their faint text and pressed accent predate this rule.
+    #[test]
+    fn every_variant_reads_at_wcag_aa() {
+        for theme in BUILTIN_THEMES
+            .iter()
+            .filter(|theme| theme.brand_name().is_none())
+        {
+            for shade in [Shade::Dark, Shade::Light] {
+                let colors = theme.colors();
+                let overrides = colors.shade(shade).expect("dark or light");
+                let palette = resolve(theme.scheme.palette(shade), overrides);
+                let id = format!("{} {shade:?}", theme.id);
                 let pairs = [
                     ("text", text_contrast(&palette)),
                     (
@@ -482,8 +538,20 @@ mod tests {
                         contrast_ratio(palette.text_muted, palette.background),
                     ),
                     (
+                        "faint on surface",
+                        contrast_ratio(palette.text_faint, palette.surface),
+                    ),
+                    (
+                        "faint on background",
+                        contrast_ratio(palette.text_faint, palette.background),
+                    ),
+                    (
                         "accent text",
                         contrast_ratio(palette.accent_text, palette.background),
+                    ),
+                    (
+                        "accent text on surface",
+                        contrast_ratio(palette.accent_text, palette.surface),
                     ),
                     (
                         "on accent",
@@ -492,10 +560,6 @@ mod tests {
                     (
                         "on pressed accent",
                         contrast_ratio(palette.on_accent, palette.accent_strong),
-                    ),
-                    (
-                        "faint on surface",
-                        contrast_ratio(palette.text_faint, palette.surface),
                     ),
                     (
                         "own meta",
@@ -514,50 +578,94 @@ mod tests {
     }
 
     #[test]
-    fn presets_keep_status_colours_and_match_their_shade() {
-        for preset in &PRESETS {
-            let overrides = preset.overrides();
-            assert!(!overrides.colors.contains_key(&ColorField::Green));
-            assert!(!overrides.colors.contains_key(&ColorField::Red));
-            let background = overrides.colors[&ColorField::Background];
-            let foreground = overrides.colors[&ColorField::Foreground];
-            assert_eq!(
-                luminance(background) < luminance(foreground),
-                preset.shade.is_dark(),
-                "{}",
-                preset.id
-            );
-        }
-    }
-
-    fn sample(name: &str) -> SavedTheme {
-        let mut overrides = PRESETS[0].overrides();
-        overrides.set_contrast(2);
-        SavedTheme {
-            name: name.to_owned(),
-            shade: Shade::Dark,
-            overrides,
-            corner_radius: Some(1.5),
-            icon_size: None,
+    fn variants_keep_status_colours_and_match_their_shade() {
+        for theme in BUILTIN_THEMES
+            .iter()
+            .filter(|theme| theme.brand_name().is_none())
+        {
+            let colors = theme.colors();
+            for shade in [Shade::Dark, Shade::Light] {
+                let overrides = colors.shade(shade).expect("dark or light");
+                assert!(!overrides.colors.contains_key(&ColorField::Green));
+                assert!(!overrides.colors.contains_key(&ColorField::Red));
+                let background = overrides.colors[&ColorField::Background];
+                let foreground = overrides.colors[&ColorField::Foreground];
+                assert_eq!(
+                    luminance(background) < luminance(foreground),
+                    shade.is_dark(),
+                    "{} {shade:?}",
+                    theme.id
+                );
+            }
         }
     }
 
     #[test]
-    fn saved_themes_round_trip() {
-        let mut light = sample("Light one");
-        light.shade = Shade::Light;
-        light.overrides = ShadeOverrides::default();
-        light.icon_size = Some(1.3);
-        let themes = vec![sample("Mine"), light];
-        assert_eq!(themes_from_json(&themes_to_json(&themes)), themes);
+    fn retired_themes_map_to_a_remaining_one() {
+        for (id, _, _) in RETIRED_THEMES {
+            assert!(BuiltinTheme::by_id(id).is_none(), "{id}");
+            let (_, next) = retired_theme(id).expect(id);
+            assert_eq!(
+                ThemeRef::from_key(&format!("builtin:{id}"), &[]),
+                Some(ThemeRef::Builtin(next.id))
+            );
+        }
+        assert_eq!(
+            retired_theme("paper").map(|(shade, _)| shade),
+            Some(Shade::Light)
+        );
+        assert_eq!(retired_theme("crimson"), None);
+    }
+
+    fn sample(name: &str) -> CustomTheme {
+        let mut colors = BUILTIN_THEMES[2].colors();
+        colors.dark.set_contrast(2);
+        CustomTheme {
+            name: name.to_owned(),
+            scheme: &TEAMS,
+            colors,
+            corner_radius: 1.5,
+            icon_size: 1.,
+        }
+    }
+
+    #[test]
+    fn custom_themes_round_trip() {
+        let mut plain = sample("Plain");
+        plain.colors = Customization::default();
+        plain.icon_size = 1.3;
+        let themes = vec![sample("Mine"), plain];
+        assert_eq!(
+            themes_from_json(&themes_to_json(&themes), &default_look()),
+            themes
+        );
+    }
+
+    #[test]
+    fn a_single_shade_theme_of_earlier_versions_gets_both_variants() {
+        let fallback = Look {
+            scheme: &TEAMS,
+            corner_radius: 2.,
+            ..default_look()
+        };
+        let text = r##"[{"name":"Night","shade":"dark","colors":{"accent":"#123456"},"contrast":1,"icon_size":1.15}]"##;
+        let themes = themes_from_json(text, &fallback);
+        assert_eq!(themes.len(), 1);
+        let night = &themes[0];
+        assert_eq!(night.colors.dark.colors[&ColorField::Accent], 0x123456);
+        assert_eq!(night.colors.dark.contrast, 1);
+        assert!(night.colors.light.is_empty());
+        assert_eq!(night.scheme.id, "teams");
+        assert_eq!((night.corner_radius, night.icon_size), (2., 1.15));
     }
 
     #[test]
     fn bad_entries_are_skipped_and_the_rest_kept() {
-        assert!(themes_from_json("").is_empty());
-        assert!(themes_from_json("{\"name\":\"x\"}").is_empty());
+        let fallback = default_look();
+        assert!(themes_from_json("", &fallback).is_empty());
+        assert!(themes_from_json("{\"name\":\"x\"}", &fallback).is_empty());
         let text = r##"[
-            {"name":"Good","shade":"dark","colors":{"accent":"#123456","nope":"#fff","surface":"#zzzzzz"},"contrast":99,"corner_radius":"x","icon_size":-1},
+            {"name":"Good","scheme":"nope","dark":{"colors":{"accent":"#123456","nope":"#fff","surface":"#zzzzzz"},"contrast":99},"light":7,"corner_radius":"x","icon_size":-1},
             {"name":"","shade":"dark"},
             {"name":"   ","shade":"light"},
             {"name":"No shade"},
@@ -568,37 +676,50 @@ mod tests {
             7,
             {"name":"  Spaced  ","shade":"light"}
         ]"##;
-        let themes = themes_from_json(text);
+        let themes = themes_from_json(text, &fallback);
         let names: Vec<_> = themes.iter().map(|theme| theme.name.as_str()).collect();
         assert_eq!(names, ["Good", "Spaced"]);
         assert_eq!(
-            themes[0].overrides.colors.iter().collect::<Vec<_>>(),
+            themes[0].colors.dark.colors.iter().collect::<Vec<_>>(),
             [(&ColorField::Accent, &0x123456)]
         );
-        assert_eq!(themes[0].overrides.contrast, crate::theme::CONTRAST_MAX);
-        assert_eq!((themes[0].corner_radius, themes[0].icon_size), (None, None));
+        assert_eq!(themes[0].colors.dark.contrast, crate::theme::CONTRAST_MAX);
+        assert!(themes[0].colors.light.is_empty());
+        assert_eq!(themes[0].scheme.id, "rusty-teams");
+        assert_eq!((themes[0].corner_radius, themes[0].icon_size), (1., 1.));
     }
 
     #[test]
     fn the_list_is_capped() {
-        let themes: Vec<_> = (0..SAVED_THEMES_MAX + 5)
+        let themes: Vec<_> = (0..CUSTOM_THEMES_MAX + 5)
             .map(|ix| sample(&format!("Theme {ix}")))
             .collect();
         assert_eq!(
-            themes_from_json(&themes_to_json(&themes)).len(),
-            SAVED_THEMES_MAX
+            themes_from_json(&themes_to_json(&themes), &default_look()).len(),
+            CUSTOM_THEMES_MAX
         );
     }
 
     #[test]
-    fn names_are_cleaned_and_compared_without_case() {
+    fn names_are_cleaned_compared_without_case_and_made_unique() {
         assert_eq!(clean_theme_name("  Night  ").as_deref(), Some("Night"));
         assert_eq!(clean_theme_name(" "), None);
         assert_eq!(clean_theme_name("a\nb"), None);
         assert!(clean_theme_name(&"x".repeat(THEME_NAME_MAX)).is_some());
         assert!(clean_theme_name(&"x".repeat(THEME_NAME_MAX + 1)).is_none());
-        let themes = vec![sample("Night")];
-        assert!(find_saved(&themes, "NIGHT").is_some());
+        let themes = vec![sample("Night"), sample("Night 2")];
+        assert!(find_custom(&themes, "NIGHT").is_some());
+        assert_eq!(unique_theme_name("Day", &themes, |_| false), "Day");
+        assert_eq!(unique_theme_name("night", &themes, |_| false), "night 3");
+        assert_eq!(
+            unique_theme_name("Ocean", &themes, |name| name == "Ocean"),
+            "Ocean 2"
+        );
+        let long = unique_theme_name(&"x".repeat(60), &[], |name| {
+            name == "x".repeat(THEME_NAME_MAX)
+        });
+        assert_eq!(long.chars().count(), THEME_NAME_MAX);
+        assert!(long.ends_with(" 2"));
     }
 
     #[test]
@@ -606,21 +727,29 @@ mod tests {
         let themes = vec![sample("Night")];
         for theme in [
             ThemeRef::Builtin("ocean"),
-            ThemeRef::Saved("Night".to_owned()),
+            ThemeRef::Custom("Night".to_owned()),
         ] {
             assert_eq!(ThemeRef::from_key(&theme.key(), &themes), Some(theme));
         }
+        assert_eq!(
+            ThemeRef::from_key("saved:night", &themes),
+            Some(ThemeRef::Custom("Night".to_owned()))
+        );
         assert_eq!(ThemeRef::from_key("builtin:nope", &themes), None);
         assert_eq!(ThemeRef::from_key("saved:Gone", &themes), None);
         assert_eq!(ThemeRef::from_key("ocean", &themes), None);
+        assert_eq!(ThemeRef::Custom("Gone".to_owned()).look(&themes), None);
         assert_eq!(
-            ThemeRef::Builtin("paper").shade(&themes),
-            Some(Shade::Light)
+            ThemeRef::Custom("night".to_owned())
+                .look(&themes)
+                .map(|look| look.corner_radius),
+            Some(1.5)
         );
         assert_eq!(
-            ThemeRef::Saved("night".to_owned()).shade(&themes),
-            Some(Shade::Dark)
+            ThemeRef::Builtin("teams")
+                .look(&themes)
+                .map(|look| look.scheme.id),
+            Some("teams")
         );
-        assert_eq!(ThemeRef::Saved("Gone".to_owned()).shade(&themes), None);
     }
 }

@@ -16,7 +16,7 @@ mod nav;
 mod notifications;
 mod regional;
 mod rows;
-mod saved_themes;
+mod theme_cards;
 
 #[cfg(test)]
 pub use color_editor::{

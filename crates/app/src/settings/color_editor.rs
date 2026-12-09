@@ -1,25 +1,30 @@
-//! Settings > Appearance > Custom colors: one colour field per palette entry
-//! that matters visually, a contrast stepper and resets. Overrides belong to
-//! the current shade (dark or light); high contrast keeps its fixed colours.
+//! Settings > Appearance > Theme: the mode, the theme cards and below them
+//! the customizer. Only an own theme can change: its name, contrast,
+//! roundness, icon size and one colour field per palette entry that matters
+//! visually, for the variant on screen. A built-in theme offers Duplicate.
+//! High contrast keeps its fixed colours and shows neither.
 
 use app_base::format::decimal_label;
 use app_base::ui_locale::tr_with;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::rows::{caption, control_row, row, text_button, titled};
-use super::saved_themes;
-use crate::active_appearance;
+use super::rows::{Choice, caption, control_row, row, select_with_width, text_button, titled};
+use super::theme_cards::{self, app_store, theme_name};
+use crate::active_appearance::{self, ThemeNameError};
 use crate::app_state::AppState;
+use crate::appearance;
 use crate::i18n::tr;
-use crate::theme::{self, ColorField, ColorGroup, Palette, Shade, ShadeOverrides};
+use crate::theme::{self, ColorField, ColorGroup, CustomTheme, Palette, Shade, ShadeOverrides};
 use crate::views::widgets::icon;
 
 const PICKER_WIDTH: f32 = 148.;
+const FIELD_WIDTH: f32 = 240.;
 const RESET_SIZE: f32 = 28.;
 const RESET_ICON_SIZE: f32 = 14.;
 const SWATCH_SIZE: f32 = 12.;
@@ -34,6 +39,12 @@ pub struct ColorEditor {
     /// The palette the pickers last took, so they are only rewritten when it
     /// changes instead of on every frame.
     synced: Option<Palette>,
+    /// The chosen own theme's name, made on first show.
+    name: Option<Entity<InputState>>,
+    /// The theme name the field last showed or saved.
+    name_for: Option<String>,
+    /// Why the typed name is not saved.
+    name_error: Option<ThemeNameError>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -42,6 +53,39 @@ fn hex_of(color: Hsla) -> u32 {
     let rgb = color.to_rgb();
     let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
     (channel(rgb.r) << 16) | (channel(rgb.g) << 8) | channel(rgb.b)
+}
+
+fn scale_choices(
+    app: &Entity<AppState>,
+    steps: &[f32],
+    current: f32,
+    label: fn(f32) -> &'static str,
+    choose: fn(f32, &std::sync::Arc<store::Store>, &mut App),
+) -> Vec<Choice> {
+    steps
+        .iter()
+        .map(|&step| {
+            let app = app.clone();
+            Choice::new(
+                tr(label(step)),
+                (step - current).abs() < f32::EPSILON,
+                move |cx| choose(step, &app_store(&app, cx), cx),
+            )
+        })
+        .collect()
+}
+
+/// Why a typed theme name is not saved, in words.
+fn name_error_text(error: ThemeNameError) -> String {
+    match error {
+        ThemeNameError::Empty => tr("settings.appearance.themes.name_empty"),
+        ThemeNameError::Invalid => tr_with(
+            "settings.appearance.themes.name_invalid",
+            &[("count", &theme::THEME_NAME_MAX.to_string())],
+        ),
+        ThemeNameError::Builtin => tr("settings.appearance.themes.name_builtin"),
+        ThemeNameError::Taken => tr("settings.appearance.themes.name_taken"),
+    }
 }
 
 fn base_palette() -> Palette {
@@ -67,6 +111,9 @@ impl ColorEditor {
             open: false,
             pickers: Vec::new(),
             synced: None,
+            name: None,
+            name_for: None,
+            name_error: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -112,36 +159,28 @@ impl ColorEditor {
 
     /// The panel chosen in one picker becomes the one every picker opens with.
     fn remember_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
-        let store = self.app.read(cx).store.clone();
-        active_appearance::set_picker_tab(tab, &store, cx);
+        active_appearance::set_picker_tab(tab, &app_store(&self.app, cx), cx);
         for (_, picker) in &self.pickers {
             picker.update(cx, |picker, cx| picker.set_active_tab(tab, cx));
         }
     }
 
-    /// Applies a change. `live` edits (a picker drag) paint at once and save
-    /// after a pause; buttons save at once. An unchanged result does nothing.
+    /// Changes the shown variant of the chosen own theme. `live` edits (a
+    /// picker drag) paint at once and save after a pause; buttons save at
+    /// once. An unchanged result does nothing.
     fn edit(
         &mut self,
         live: bool,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut ShadeOverrides),
     ) {
-        let current = active_appearance::colors(cx);
-        let mut colors = current.clone();
-        let Some(overrides) = colors.shade_mut(theme::shade()) else {
-            return;
-        };
-        change(overrides);
-        if colors == current {
-            return;
-        }
-        let store = self.app.read(cx).store.clone();
-        if live {
-            active_appearance::preview_colors(colors, &store, cx);
-        } else {
-            active_appearance::set_colors(colors, &store, cx);
-        }
+        let shade = theme::shade();
+        let store = app_store(&self.app, cx);
+        active_appearance::edit_selected(live, &store, cx, |theme| {
+            if let Some(overrides) = theme.colors.shade_mut(shade) {
+                change(overrides);
+            }
+        });
         cx.notify();
     }
 
@@ -311,15 +350,236 @@ impl ColorEditor {
     }
 }
 
+impl ColorEditor {
+    /// The name field, made on first use and set to the chosen own theme's
+    /// name whenever another one is chosen.
+    fn sync_name(&mut self, custom: &CustomTheme, window: &mut Window, cx: &mut Context<Self>) {
+        let field = match &self.name {
+            Some(field) => field.clone(),
+            None => {
+                let field = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(tr("settings.appearance.themes.name_placeholder"))
+                        .validate(|text, _| text.chars().count() <= theme::THEME_NAME_MAX)
+                });
+                self._subscriptions.push(cx.subscribe_in(
+                    &field,
+                    window,
+                    |editor, field, event: &InputEvent, window, cx| match event {
+                        InputEvent::Change => {
+                            let typed = field.read(cx).value().to_string();
+                            let store = app_store(&editor.app, cx);
+                            editor.name_error =
+                                active_appearance::rename_selected(&typed, &store, cx).err();
+                            if editor.name_error.is_none() {
+                                editor.name_for =
+                                    active_appearance::selected_custom(cx).map(|theme| theme.name);
+                            }
+                            cx.notify();
+                        }
+                        // A name that cannot be saved goes back to the saved one.
+                        InputEvent::Blur | InputEvent::PressEnter { .. }
+                            if editor.name_error.is_some() =>
+                        {
+                            editor.name_error = None;
+                            editor.name_for = None;
+                            editor.reset_name(window, cx);
+                        }
+                        _ => {}
+                    },
+                ));
+                self.name = Some(field.clone());
+                field
+            }
+        };
+        if self.name_for.as_deref() != Some(custom.name.as_str()) {
+            self.name_for = Some(custom.name.clone());
+            self.name_error = None;
+            let name = custom.name.clone();
+            field.update(cx, |field, cx| field.set_value(name, window, cx));
+        }
+    }
+
+    fn reset_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(custom) = active_appearance::selected_custom(cx) {
+            self.sync_name(&custom, window, cx);
+        }
+    }
+
+    fn duplicate_button(&self, cx: &App) -> Option<Stateful<Div>> {
+        if !active_appearance::can_add_theme(cx) {
+            return None;
+        }
+        let app = self.app.clone();
+        Some(
+            text_button(
+                "settings-themes-duplicate",
+                tr("settings.appearance.themes.duplicate"),
+            )
+            .on_click(move |_, _, cx| {
+                let source = active_appearance::selected_theme(cx);
+                let base = tr_with(
+                    "settings.appearance.themes.copy_name",
+                    &[("name", &theme_name(&source))],
+                );
+                active_appearance::duplicate_theme(&source, &base, &app_store(&app, cx), cx);
+            }),
+        )
+    }
+
+    /// A built-in theme cannot change: say so and offer Duplicate.
+    fn builtin_rows(&self, cx: &App) -> Div {
+        let detail = if active_appearance::can_add_theme(cx) {
+            tr("settings.appearance.themes.builtin_locked")
+        } else {
+            tr_with(
+                "settings.appearance.themes.save_full",
+                &[("count", &theme::CUSTOM_THEMES_MAX.to_string())],
+            )
+        };
+        control_row(
+            tr("settings.appearance.themes.customize_title"),
+            detail,
+            h_flex().flex_none().children(self.duplicate_button(cx)),
+        )
+    }
+
+    /// Name, Duplicate and Delete, which variant is edited, contrast,
+    /// roundness and icon size of the chosen own theme.
+    fn custom_rows(
+        &mut self,
+        custom: &CustomTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.sync_name(custom, window, cx);
+        let name_field = self.name.clone().map(|field| {
+            div()
+                .w(px(FIELD_WIDTH))
+                .flex_none()
+                .child(Input::new(&field))
+        });
+        let error = self.name_error.map(|error| {
+            row().pt_0().child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(theme::red_soft())
+                    .child(name_error_text(error)),
+            )
+        });
+        let editing = if theme::shade() == Shade::Light {
+            tr("settings.appearance.themes.editing_light")
+        } else {
+            tr("settings.appearance.themes.editing_dark")
+        };
+        let delete = {
+            let (app, name) = (self.app.clone(), custom.name.clone());
+            text_button(
+                "settings-themes-delete",
+                tr("settings.appearance.themes.delete"),
+            )
+            .text_color(theme::red_soft())
+            .on_click(move |_, window, cx| {
+                theme_cards::confirm_delete(app.clone(), name.clone(), window, cx)
+            })
+        };
+        let corner_choices = scale_choices(
+            &self.app,
+            &appearance::CORNER_RADIUS_STEPS,
+            custom.corner_radius,
+            appearance::corner_radius_label_key,
+            active_appearance::set_corner_radius,
+        );
+        let icon_choices = scale_choices(
+            &self.app,
+            &appearance::ICON_SIZE_STEPS,
+            custom.icon_size,
+            appearance::icon_size_label_key,
+            active_appearance::set_icon_size,
+        );
+        let overrides = custom
+            .colors
+            .shade(theme::shade())
+            .cloned()
+            .unwrap_or_default();
+        v_flex()
+            .w_full()
+            .child(control_row(
+                tr("settings.appearance.themes.name"),
+                "",
+                h_flex().flex_none().children(name_field),
+            ))
+            .children(error)
+            .child(
+                row().pt_0().child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(theme::text_muted())
+                                .child(editing),
+                        )
+                        .children(self.duplicate_button(cx))
+                        .child(delete),
+                ),
+            )
+            .child(self.contrast_row(&overrides, cx))
+            .child(control_row(
+                tr("settings.appearance.corner_radius.title"),
+                tr("settings.appearance.corner_radius.detail"),
+                select_with_width(
+                    "settings-corner-radius",
+                    tr(appearance::corner_radius_label_key(custom.corner_radius)),
+                    FIELD_WIDTH,
+                    false,
+                    corner_choices,
+                ),
+            ))
+            .child(control_row(
+                tr("settings.appearance.icon_size.title"),
+                tr("settings.appearance.icon_size.detail"),
+                select_with_width(
+                    "settings-icon-size",
+                    tr(appearance::icon_size_label_key(custom.icon_size)),
+                    FIELD_WIDTH,
+                    false,
+                    icon_choices,
+                ),
+            ))
+    }
+}
+
 impl Render for ColorEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editable = theme::shade() != Shade::HighContrast;
-        let colors = active_appearance::colors(cx);
-        let overrides = colors.shade(theme::shade()).cloned().unwrap_or_default();
-        let detail = if editable {
-            tr("settings.appearance.colors.detail")
-        } else {
-            tr("settings.appearance.colors.detail_high_contrast")
+        let shade = theme::shade();
+        let section = v_flex()
+            .debug_selector(|| EDITOR_TAG.into())
+            .w_full()
+            .child(theme_cards::mode_row(&self.app, cx));
+        if shade == Shade::HighContrast {
+            return section.child(
+                row().child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(theme::text_muted())
+                        .child(tr("settings.appearance.colors.detail_high_contrast")),
+                ),
+            );
+        }
+        let section = section.child(theme_cards::cards(&self.app, shade, cx));
+        let Some(custom) = active_appearance::selected_custom(cx) else {
+            self.open = false;
+            return section.child(self.builtin_rows(cx));
         };
         let toggle = text_button(
             "settings-colors-toggle",
@@ -337,28 +597,18 @@ impl Render for ColorEditor {
             }
             cx.notify();
         }));
-        let customized = active_appearance::differs_from_default(cx);
-        let header = control_row(
-            tr("settings.appearance.colors.title"),
-            detail,
-            h_flex()
-                .flex_none()
-                .gap(px(8.))
-                .when(editable && customized, |slot| {
-                    slot.child(saved_themes::reset_button(&self.app))
-                })
-                .when(editable, |slot| slot.child(toggle)),
-        );
-        let editor = v_flex()
-            .debug_selector(|| EDITOR_TAG.into())
-            .w_full()
-            .when(editable, |editor| {
-                editor.child(saved_themes::themes_row(&self.app, cx))
-            })
-            .child(header);
-        if !(editable && self.open) {
-            return editor;
+        let mut section = section
+            .child(caption(tr("settings.appearance.themes.customize_caption")))
+            .child(self.custom_rows(&custom, window, cx))
+            .child(control_row(
+                tr("settings.appearance.colors.title"),
+                tr("settings.appearance.colors.detail"),
+                toggle,
+            ));
+        if !self.open {
+            return section;
         }
+        let overrides = custom.colors.shade(shade).cloned().unwrap_or_default();
         let palette = theme::palette();
         let chosen = chosen_palette(&overrides);
         self.sync_pickers(&chosen, window, cx);
@@ -379,22 +629,20 @@ impl Render for ColorEditor {
                     )),
             )
         });
-        let mut editor = editor
-            .child(self.contrast_row(&overrides, cx))
-            .children(warning);
+        section = section.children(warning);
         for group in ColorGroup::ALL {
-            editor = editor.child(caption(tr(group.locale_key())));
+            section = section.child(caption(tr(group.locale_key())));
             for (field, picker) in self
                 .pickers
                 .iter()
                 .filter(|(field, _)| field.group() == group)
             {
                 let overridden = overrides.colors.contains_key(field);
-                editor =
-                    editor.child(self.field_row(*field, picker, &chosen, &palette, overridden, cx));
+                section = section
+                    .child(self.field_row(*field, picker, &chosen, &palette, overridden, cx));
             }
         }
-        editor
+        section
     }
 }
 

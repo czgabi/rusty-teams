@@ -247,11 +247,9 @@ settings:
     teams_channels: Teams e canais
     show_preview: Mostrar prévia da mensagem
   appearance:
-    color_scheme: Esquema de cores
-    color_scheme_detail: As cores a serem usadas no Rusty Teams
-    theme: Tema
-    theme_detail: O tema a ser usado no Teams
-    theme_follow_os: Seguir o tema do sistema operacional
+    mode: "Modo"
+    mode_detail: "Claro, escuro ou o do sistema. Cada tema tem os dois"
+    theme_system: "Sistema"
     theme_light: Claro
     theme_dark: Escuro
     theme_high_contrast: Alto contraste
@@ -273,16 +271,13 @@ settings:
       large: "Grande"
       larger: "Maior"
     colors:
-      title: "Cores personalizadas"
-      detail: "Altere as cores do esquema atual. O escuro e o claro mantêm suas próprias cores"
+      title: "Cores"
+      detail: "Todas as cores da variante na tela"
       detail_high_contrast: "O alto contraste sempre usa suas próprias cores"
       customize: "Personalizar"
       done: "Concluído"
       reset: "Redefinir cor"
       reset_default: "Redefinir para o padrão do sistema"
-      reset_default_title: "Redefinir o visual?"
-      reset_default_detail: "Suas cores e o contraste para escuro e claro voltam ao esquema de cores, os temas escolhidos são desmarcados, e o arredondamento e o tamanho dos ícones voltam ao padrão. Os temas salvos continuam"
-      reset_default_confirm: "Redefinir"
       picker_gradient: "Gradiente"
       picker_grid: "Grade"
       custom: "Personalizada"
@@ -330,41 +325,29 @@ settings:
         amber: "Âmbar (ausente, avisos)"
     themes:
       title: "Temas"
-      detail: "Um visual integrado ou um que você salvou. Escuro e claro mantêm cada um o seu próprio tema"
-      choose: "Escolher um tema"
-      edited: "%{name} (editado)"
-      dark: "Escuro"
-      light: "Claro"
-      save: "Salvar"
-      save_as: "Salvar como novo"
-      save_full: "Você pode manter até %{count} temas"
+      detail: "Escolher um aplica a variante clara e a escura"
+      customize_caption: "PERSONALIZAR"
+      customize_title: "Personalizar"
+      builtin_locked: "Temas integrados não podem ser alterados. Duplique um para personalizá-lo"
+      duplicate: "Duplicar"
       delete: "Excluir tema"
-      name_title: "Salvar tema"
+      name: "Nome"
       name_placeholder: "Nome do tema"
       copy_name: "%{name} cópia"
-      name_replaces: "Substitui seu tema salvo %{name}"
-      applies_dark: "%{name} vale no modo escuro"
-      applies_light: "%{name} vale no modo claro"
-      switch_dark: "Mudar para Escuro"
-      switch_light: "Mudar para Claro"
+      migrated_name: "Meu tema"
+      save_full: "Você pode manter até %{count} temas"
+      editing_dark: "Você está editando a variante escura. Escolha Claro acima para editar a clara"
+      editing_light: "Você está editando a variante clara. Escolha Escuro acima para editar a escura"
       name_empty: "Digite um nome"
       name_invalid: "Use até %{count} caracteres"
       name_builtin: "Um tema integrado tem este nome"
-      name_other_dark: "Seu tema escuro %{name} tem este nome"
-      name_other_light: "Seu tema claro %{name} tem este nome"
+      name_taken: "Outro tema tem este nome"
       delete_title: "Excluir o tema %{name}?"
-      delete_detail: "As cores na tela continuam como estão. Isso não pode ser desfeito"
+      delete_detail: "Suas cores, o arredondamento e o tamanho dos ícones são removidos. Isso não pode ser desfeito"
       preset:
         crimson: "Carmesim"
         forest: "Floresta"
         ocean: "Oceano"
-        amethyst: "Ametista"
-        ember: "Brasa"
-        midnight: "Meia-noite"
-        paper: "Papel"
-        sepia: "Sépia"
-        slate: "Ardósia"
-        sakura: "Sakura"
     language:
       title: Idioma
       detail: Idioma do Rusty Teams e dos controles

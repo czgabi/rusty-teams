@@ -1,19 +1,22 @@
 use store::Store;
 
-use crate::theme::{self, ColorScheme, Customization, SavedTheme, Shade, ThemeRef, ThemeSlots};
+use crate::theme::{
+    self, BuiltinTheme, ColorScheme, CustomTheme, Customization, Look, Shade, ThemeRef,
+};
+use crate::ui_locale;
 
 const META_KEY: &str = "appearance.settings";
-/// Own colours, stored next to the other appearance settings as JSON.
-const COLORS_META_KEY: &str = "appearance.colors";
-/// Themes the user saved, a JSON list.
+/// Own themes, a JSON list.
 const THEMES_META_KEY: &str = "appearance.themes";
-/// The one theme selection of earlier versions, see [`ThemeRef::key`]; moved
-/// into the slot of its shade on load.
-const SELECTED_THEME_META_KEY: &str = "appearance.theme_selected";
-/// The theme chosen for dark, see [`ThemeRef::key`].
-const DARK_THEME_META_KEY: &str = "appearance.theme_dark";
-/// The theme chosen for light, see [`ThemeRef::key`].
-const LIGHT_THEME_META_KEY: &str = "appearance.theme_light";
+/// The chosen theme, see [`ThemeRef::key`].
+const THEME_META_KEY: &str = "appearance.theme";
+/// Earlier versions: own colours on screen, the theme chosen for dark and for
+/// light, and before that one selection. Read once to choose the theme.
+const LEGACY_COLORS_META_KEY: &str = "appearance.colors";
+const LEGACY_DARK_THEME_META_KEY: &str = "appearance.theme_dark";
+const LEGACY_LIGHT_THEME_META_KEY: &str = "appearance.theme_light";
+const LEGACY_SELECTED_THEME_META_KEY: &str = "appearance.theme_selected";
+const MIGRATED_NAME_KEY: &str = "settings.appearance.themes.migrated_name";
 /// The panel every colour picker opens with.
 const PICKER_TAB_META_KEY: &str = "appearance.color_picker_tab";
 const CORNER_RADIUS_KEY: &str = "corner_radius";
@@ -99,15 +102,6 @@ impl ThemeChoice {
         ThemeChoice::ALL
             .into_iter()
             .find(|choice| choice.key() == key)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ThemeChoice::FollowOperatingSystem => "Follow operating system theme",
-            ThemeChoice::Light => "Light",
-            ThemeChoice::Dark => "Dark",
-            ThemeChoice::HighContrast => "High contrast",
-        }
     }
 
     pub fn shade(self, system: SystemTheme) -> Shade {
@@ -252,95 +246,151 @@ pub fn save(store: &Store, settings: &AppearanceSettings) {
     let _ = store.set_meta(META_KEY, &serialize(settings));
 }
 
-/// A missing or unreadable entry gives the built-in colours.
-pub fn load_colors(store: &Store) -> Customization {
+/// Own themes and the chosen one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeState {
+    pub themes: Vec<CustomTheme>,
+    pub selected: ThemeRef,
+}
+
+/// What a stored theme without its own scheme, roundness or icon size takes.
+fn fallback_look(settings: &AppearanceSettings) -> Look {
+    Look {
+        scheme: settings.color_scheme,
+        colors: Customization::default(),
+        corner_radius: settings.corner_radius,
+        icon_size: settings.icon_size,
+    }
+}
+
+fn meta(store: &Store, key: &str) -> Option<String> {
     store
-        .meta(COLORS_META_KEY)
+        .meta(key)
         .ok()
         .flatten()
-        .map(|text| Customization::from_json(&text))
-        .unwrap_or_default()
+        .filter(|text| !text.is_empty())
 }
 
-pub fn save_colors(store: &Store, colors: &Customization) {
-    let _ = store.set_meta(COLORS_META_KEY, &colors.to_json());
-}
-
-/// Saved themes, validated: bad entries are skipped and roundness and icon
-/// size snap to their steps.
-pub fn load_themes(store: &Store) -> Vec<SavedTheme> {
-    let mut themes = store
-        .meta(THEMES_META_KEY)
-        .ok()
-        .flatten()
-        .map(|text| theme::themes_from_json(&text))
+/// Own themes, validated: bad entries are skipped and roundness and icon size
+/// snap to their steps.
+fn load_themes(store: &Store, fallback: &Look) -> Vec<CustomTheme> {
+    let mut themes = meta(store, THEMES_META_KEY)
+        .map(|text| theme::themes_from_json(&text, fallback))
         .unwrap_or_default();
     for theme in &mut themes {
-        theme.corner_radius = theme
-            .corner_radius
-            .map(|scale| nearest_step(&CORNER_RADIUS_STEPS, scale, 1.));
-        theme.icon_size = theme
-            .icon_size
-            .map(|scale| nearest_step(&ICON_SIZE_STEPS, scale, 1.));
+        theme.corner_radius = nearest_step(&CORNER_RADIUS_STEPS, theme.corner_radius, 1.);
+        theme.icon_size = nearest_step(&ICON_SIZE_STEPS, theme.icon_size, 1.);
     }
     themes
 }
 
-pub fn save_themes(store: &Store, themes: &[SavedTheme]) {
+pub fn save_themes(store: &Store, themes: &[CustomTheme]) {
     let _ = store.set_meta(THEMES_META_KEY, &theme::themes_to_json(themes));
 }
 
-fn slot_meta_key(shade: Shade) -> Option<&'static str> {
-    match shade {
-        Shade::Dark => Some(DARK_THEME_META_KEY),
-        Shade::Light => Some(LIGHT_THEME_META_KEY),
-        Shade::HighContrast => None,
-    }
+pub fn save_selected_theme(store: &Store, selected: &ThemeRef) {
+    let _ = store.set_meta(THEME_META_KEY, &selected.key());
 }
 
-/// The themes chosen for dark and light, each only while it still exists and
-/// is made for its slot's shade. A selection saved by an earlier version moves
-/// into the slot of its shade once.
-pub fn load_selected_themes(store: &Store, themes: &[SavedTheme]) -> ThemeSlots {
-    let meta = |key: &str| {
-        store
-            .meta(key)
-            .ok()
-            .flatten()
-            .filter(|text| !text.is_empty())
-    };
-    let mut slots = ThemeSlots::default();
-    for shade in [Shade::Dark, Shade::Light] {
-        let Some(key) = slot_meta_key(shade).and_then(meta) else {
-            continue;
-        };
-        let theme =
-            ThemeRef::from_key(&key, themes).filter(|theme| theme.shade(themes) == Some(shade));
-        if let Some(slot) = slots.slot_mut(shade) {
-            *slot = theme;
-        }
+/// Own themes and the chosen theme. The first start after the themes became
+/// cards chooses from what earlier versions stored, see [`migrate`], and
+/// saves the result; `shown` is the shade on screen, whose theme wins.
+pub fn load_theme_state(store: &Store, settings: &AppearanceSettings, shown: Shade) -> ThemeState {
+    let mut themes = load_themes(store, &fallback_look(settings));
+    if let Some(key) = meta(store, THEME_META_KEY) {
+        let selected = ThemeRef::from_key(&key, &themes).unwrap_or_else(|| {
+            ThemeRef::Builtin(BuiltinTheme::of_scheme(settings.color_scheme).id)
+        });
+        return ThemeState { themes, selected };
     }
-    if let Some(key) = meta(SELECTED_THEME_META_KEY) {
-        if let Some(theme) = ThemeRef::from_key(&key, themes)
-            && let Some(shade) = theme.shade(themes)
-            && let Some(slot) = slots.slot_mut(shade)
-            && slot.is_none()
-        {
-            save_selected_theme(store, shade, Some(&theme));
-            *slot = Some(theme);
-        }
-        let _ = store.set_meta(SELECTED_THEME_META_KEY, "");
+    let selected = migrate(store, settings, shown, &mut themes);
+    save_themes(store, &themes);
+    save_selected_theme(store, &selected);
+    for key in [
+        LEGACY_COLORS_META_KEY,
+        LEGACY_DARK_THEME_META_KEY,
+        LEGACY_LIGHT_THEME_META_KEY,
+        LEGACY_SELECTED_THEME_META_KEY,
+    ] {
+        let _ = store.set_meta(key, "");
     }
-    slots
+    ThemeState { themes, selected }
 }
 
-/// Saves the theme chosen for `shade`; high contrast has no slot.
-pub fn save_selected_theme(store: &Store, shade: Shade, selected: Option<&ThemeRef>) {
-    let Some(meta_key) = slot_meta_key(shade) else {
-        return;
+/// Chooses the theme from what earlier versions stored, so the look on screen
+/// stays: the theme chosen for the shown shade, then the other shade's, then
+/// the one selection of older versions, each only when it gives the stored
+/// colours of every shade the user coloured and the stored roundness and icon
+/// size. A retired built-in theme becomes the one closest to it. With none of
+/// those, the plain scheme when nothing was changed, otherwise a new own theme
+/// that keeps the stored look.
+fn migrate(
+    store: &Store,
+    settings: &AppearanceSettings,
+    shown: Shade,
+    themes: &mut Vec<CustomTheme>,
+) -> ThemeRef {
+    let live = Look {
+        colors: meta(store, LEGACY_COLORS_META_KEY)
+            .map(|text| Customization::from_json(&text))
+            .unwrap_or_default(),
+        ..fallback_look(settings)
     };
-    let key = selected.map(ThemeRef::key).unwrap_or_default();
-    let _ = store.set_meta(meta_key, &key);
+    let slots = if shown == Shade::Light {
+        [LEGACY_LIGHT_THEME_META_KEY, LEGACY_DARK_THEME_META_KEY]
+    } else {
+        [LEGACY_DARK_THEME_META_KEY, LEGACY_LIGHT_THEME_META_KEY]
+    };
+    let chosen = slots
+        .into_iter()
+        .chain([LEGACY_SELECTED_THEME_META_KEY])
+        .filter_map(|key| meta(store, key))
+        .find_map(|key| {
+            let theme = ThemeRef::from_key(&key, themes)?;
+            // A retired theme's own shade takes the replacement as it is.
+            let retired = key
+                .strip_prefix("builtin:")
+                .and_then(theme::retired_theme)
+                .map(|(shade, _)| shade);
+            let look = theme.look(themes)?;
+            keeps_look(&look, &live, retired).then_some(theme)
+        });
+    if let Some(theme) = chosen {
+        return theme;
+    }
+    let plain = BuiltinTheme::of_scheme(settings.color_scheme);
+    if keeps_look(&plain.look(), &live, None) || themes.len() >= theme::CUSTOM_THEMES_MAX {
+        return ThemeRef::Builtin(plain.id);
+    }
+    let name = ui_locale::effective_locale(ui_locale::load(store));
+    let base = rust_i18n::t!(MIGRATED_NAME_KEY, locale = name).to_string();
+    let name = theme::unique_theme_name(&base, themes, is_builtin_name);
+    themes.push(CustomTheme::new(name.clone(), live));
+    ThemeRef::Custom(name)
+}
+
+/// Whether `look` shows what `live` showed: the same roundness and icon size,
+/// and the same colours in every shade the user coloured, except `exempt`.
+fn keeps_look(look: &Look, live: &Look, exempt: Option<Shade>) -> bool {
+    look.corner_radius == live.corner_radius
+        && look.icon_size == live.icon_size
+        && [Shade::Dark, Shade::Light].into_iter().all(|shade| {
+            let stored = live.colors.shade(shade);
+            Some(shade) == exempt
+                || stored.is_none_or(theme::ShadeOverrides::is_empty)
+                || stored == look.colors.shade(shade)
+        })
+}
+
+/// A built-in theme's id or untranslated name, any case.
+fn is_builtin_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    theme::BUILTIN_THEMES.iter().any(|builtin| {
+        builtin.id == lower
+            || builtin
+                .brand_name()
+                .is_some_and(|brand| brand.to_lowercase() == lower)
+    })
 }
 
 /// The colour picker panel last chosen; 0 (the gradient) by default.
@@ -527,77 +577,166 @@ mod tests {
         );
     }
 
+    fn state(store: &Store, settings: &AppearanceSettings, shown: Shade) -> ThemeState {
+        load_theme_state(store, settings, shown)
+    }
+
+    fn legacy(store: &Store, key: &str, value: &str) {
+        store.set_meta(key, value).unwrap();
+    }
+
     #[test]
-    fn colors_persist_and_a_corrupt_entry_gives_the_defaults() {
+    fn a_fresh_start_chooses_the_scheme_as_it_is() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(load_colors(&store), Customization::default());
+        let settings = AppearanceSettings::default();
+        let loaded = state(&store, &settings, Shade::Dark);
+        assert!(loaded.themes.is_empty());
+        assert_eq!(loaded.selected, ThemeRef::Builtin("rusty-teams"));
+        assert_eq!(
+            meta(&store, THEME_META_KEY),
+            Some("builtin:rusty-teams".into())
+        );
+        let teams = AppearanceSettings {
+            color_scheme: theme::scheme_by_id("teams").unwrap(),
+            ..settings
+        };
+        let other = Store::open_in_memory().unwrap();
+        assert_eq!(
+            state(&other, &teams, Shade::Light).selected,
+            ThemeRef::Builtin("teams")
+        );
+    }
+
+    #[test]
+    fn themes_and_the_selection_persist_and_are_validated() {
+        let store = Store::open_in_memory().unwrap();
+        let settings = AppearanceSettings::default();
+        let mine = CustomTheme {
+            name: "Mine".to_owned(),
+            scheme: theme::default_scheme(),
+            colors: BuiltinTheme::by_id("ocean").unwrap().colors(),
+            corner_radius: 1.4,
+            icon_size: 1.15,
+        };
+        save_themes(&store, std::slice::from_ref(&mine));
+        save_selected_theme(&store, &ThemeRef::Custom("mine".to_owned()));
+        let loaded = state(&store, &settings, Shade::Dark);
+        assert_eq!(loaded.selected, ThemeRef::Custom("Mine".to_owned()));
+        assert_eq!(loaded.themes[0].corner_radius, 1.5);
+        assert_eq!(loaded.themes[0].colors, mine.colors);
+        // A theme that is gone gives the scheme as it is.
+        save_selected_theme(&store, &ThemeRef::Custom("Gone".to_owned()));
+        assert_eq!(
+            state(&store, &settings, Shade::Dark).selected,
+            ThemeRef::Builtin("rusty-teams")
+        );
+        store.set_meta(THEMES_META_KEY, "{broken").unwrap();
+        assert!(state(&store, &settings, Shade::Dark).themes.is_empty());
+    }
+
+    #[test]
+    fn a_chosen_builtin_theme_stays_and_gains_its_other_variant() {
+        let store = Store::open_in_memory().unwrap();
+        let crimson = BuiltinTheme::by_id("crimson").unwrap();
+        let colors = Customization {
+            dark: crimson.colors().dark,
+            ..Default::default()
+        };
+        legacy(&store, LEGACY_COLORS_META_KEY, &colors.to_json());
+        legacy(&store, LEGACY_DARK_THEME_META_KEY, "builtin:crimson");
+        let loaded = state(&store, &AppearanceSettings::default(), Shade::Light);
+        assert_eq!(loaded.selected, ThemeRef::Builtin("crimson"));
+        assert!(loaded.themes.is_empty());
+        assert_eq!(meta(&store, LEGACY_COLORS_META_KEY), None);
+        assert_eq!(meta(&store, LEGACY_DARK_THEME_META_KEY), None);
+    }
+
+    #[test]
+    fn a_retired_theme_becomes_the_closest_one() {
+        let store = Store::open_in_memory().unwrap();
         let mut colors = Customization::default();
         colors
             .light
             .colors
-            .insert(theme::ColorField::Accent, 0x336699);
-        colors.dark.set_contrast(-1);
-        save_colors(&store, &colors);
-        assert_eq!(load_colors(&store), colors);
-        store.set_meta(COLORS_META_KEY, "{broken").unwrap();
-        assert_eq!(load_colors(&store), Customization::default());
+            .insert(theme::ColorField::Accent, 0x2563eb);
+        legacy(&store, LEGACY_COLORS_META_KEY, &colors.to_json());
+        legacy(&store, LEGACY_LIGHT_THEME_META_KEY, "builtin:paper");
+        let loaded = state(&store, &AppearanceSettings::default(), Shade::Light);
+        assert_eq!(loaded.selected, ThemeRef::Builtin("ocean"));
+        // The oldest single selection is read too.
+        let older = Store::open_in_memory().unwrap();
+        legacy(&older, LEGACY_SELECTED_THEME_META_KEY, "builtin:sakura");
+        assert_eq!(
+            state(&older, &AppearanceSettings::default(), Shade::Dark).selected,
+            ThemeRef::Builtin("crimson")
+        );
     }
 
     #[test]
-    fn themes_selection_and_picker_tab_persist() {
+    fn a_saved_single_shade_theme_becomes_a_card_with_both_variants() {
         let store = Store::open_in_memory().unwrap();
-        assert!(load_themes(&store).is_empty());
-        assert_eq!(load_selected_themes(&store, &[]), ThemeSlots::default());
-        assert_eq!(load_picker_tab(&store), 0);
-        let mut overrides = theme::ShadeOverrides::default();
-        overrides.colors.insert(theme::ColorField::Accent, 0x336699);
-        let saved = SavedTheme {
-            name: "Mine".to_owned(),
-            shade: Shade::Light,
-            overrides,
-            corner_radius: Some(1.4),
-            icon_size: Some(1.15),
+        let mut dark = theme::ShadeOverrides::default();
+        dark.colors.insert(theme::ColorField::Accent, 0x123456);
+        let colors = Customization {
+            dark: dark.clone(),
+            ..Default::default()
         };
-        save_themes(&store, std::slice::from_ref(&saved));
-        let loaded = load_themes(&store);
-        assert_eq!(loaded[0].corner_radius, Some(1.5));
-        assert_eq!(loaded[0].overrides, saved.overrides);
-        let mine = ThemeRef::Saved("Mine".to_owned());
-        let ocean = ThemeRef::Builtin("ocean");
-        save_selected_theme(&store, Shade::Light, Some(&mine));
-        save_selected_theme(&store, Shade::Dark, Some(&ocean));
-        let slots = load_selected_themes(&store, &loaded);
-        assert_eq!(slots.light, Some(mine.clone()));
-        assert_eq!(slots.dark, Some(ocean.clone()));
-        assert_eq!(load_selected_themes(&store, &[]).light, None);
-        // A theme in the slot of the other shade is not taken.
-        save_selected_theme(&store, Shade::Dark, Some(&mine));
-        assert_eq!(load_selected_themes(&store, &loaded).dark, None);
-        save_selected_theme(&store, Shade::Dark, None);
-        save_selected_theme(&store, Shade::Light, None);
-        assert_eq!(load_selected_themes(&store, &loaded), ThemeSlots::default());
+        legacy(&store, LEGACY_COLORS_META_KEY, &colors.to_json());
+        legacy(
+            &store,
+            THEMES_META_KEY,
+            r##"[{"name":"Night","shade":"dark","colors":{"accent":"#123456"},"contrast":0}]"##,
+        );
+        legacy(&store, LEGACY_DARK_THEME_META_KEY, "saved:Night");
+        let loaded = state(&store, &AppearanceSettings::default(), Shade::Dark);
+        assert_eq!(loaded.selected, ThemeRef::Custom("Night".to_owned()));
+        assert_eq!(loaded.themes[0].colors.dark, dark);
+        assert!(loaded.themes[0].colors.light.is_empty());
+        // Stored in the new form now.
+        let again = state(&store, &AppearanceSettings::default(), Shade::Light);
+        assert_eq!(again, loaded);
+    }
+
+    #[test]
+    fn own_colours_without_a_matching_theme_become_an_own_theme() {
+        let store = Store::open_in_memory().unwrap();
+        let mut colors = Customization::default();
+        colors
+            .dark
+            .colors
+            .insert(theme::ColorField::Accent, 0x123456);
+        colors.light.set_contrast(1);
+        legacy(&store, LEGACY_COLORS_META_KEY, &colors.to_json());
+        // The chosen theme no longer matches the edited colours.
+        legacy(&store, LEGACY_DARK_THEME_META_KEY, "builtin:ocean");
+        let settings = AppearanceSettings {
+            corner_radius: 2.,
+            ..Default::default()
+        };
+        let loaded = state(&store, &settings, Shade::Dark);
+        let ThemeRef::Custom(name) = &loaded.selected else {
+            panic!("own theme expected, got {:?}", loaded.selected);
+        };
+        let kept = theme::find_custom(&loaded.themes, name).unwrap();
+        assert_eq!(kept.colors, colors);
+        assert_eq!(kept.corner_radius, 2.);
+        assert_eq!(kept.scheme.id, "rusty-teams");
+        // Only roundness changed: kept as well.
+        let rounder = Store::open_in_memory().unwrap();
+        assert!(matches!(
+            state(&rounder, &settings, Shade::Dark).selected,
+            ThemeRef::Custom(_)
+        ));
+    }
+
+    #[test]
+    fn the_picker_tab_persists() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(load_picker_tab(&store), 0);
         save_picker_tab(&store, 1);
         assert_eq!(load_picker_tab(&store), 1);
         store.set_meta(PICKER_TAB_META_KEY, "9").unwrap();
         assert_eq!(load_picker_tab(&store), 0);
-        store.set_meta(THEMES_META_KEY, "{broken").unwrap();
-        assert!(load_themes(&store).is_empty());
-    }
-
-    #[test]
-    fn an_old_single_selection_moves_into_its_shade() {
-        let store = Store::open_in_memory().unwrap();
-        store
-            .set_meta(SELECTED_THEME_META_KEY, &ThemeRef::Builtin("paper").key())
-            .unwrap();
-        let slots = load_selected_themes(&store, &[]);
-        assert_eq!(slots.light, Some(ThemeRef::Builtin("paper")));
-        assert_eq!(slots.dark, None);
-        assert_eq!(
-            store.meta(SELECTED_THEME_META_KEY).unwrap().as_deref(),
-            Some("")
-        );
-        assert_eq!(load_selected_themes(&store, &[]), slots);
     }
 
     #[test]

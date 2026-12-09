@@ -887,7 +887,16 @@ mod frames {
         let mut visual = VisualTestContext::from_window(handle, cx);
         let (width, height) = (1920., 1080.);
         visual.simulate_resize(size(px(width), px(height)));
+        // Only an own theme shows the colour pickers.
         visual.update(|_, cx| {
+            let store = state.read(cx).store.clone();
+            crate::active_appearance::install(&store, cx);
+            crate::active_appearance::duplicate_theme(
+                &crate::theme::ThemeRef::default(),
+                "Layout",
+                &store,
+                cx,
+            );
             state.update(cx, |state, cx| {
                 state.open_settings(SettingsSection::Appearance, cx)
             })

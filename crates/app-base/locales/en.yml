@@ -247,11 +247,9 @@ settings:
     teams_channels: Teams and channels
     show_preview: Show message preview
   appearance:
-    color_scheme: Color scheme
-    color_scheme_detail: The colors to use for Rusty Teams
-    theme: Theme
-    theme_detail: The theme to use for Teams
-    theme_follow_os: Follow operating system theme
+    mode: Mode
+    mode_detail: "Light, dark or what your system uses. Every theme has both"
+    theme_system: System
     theme_light: Light
     theme_dark: Dark
     theme_high_contrast: High contrast
@@ -273,16 +271,13 @@ settings:
       large: Large
       larger: Larger
     colors:
-      title: Custom colors
-      detail: "Change the colors of the current scheme. Dark and light keep their own colors"
+      title: Colors
+      detail: "Every color of the variant on screen"
       detail_high_contrast: High contrast always uses its own colors
       customize: Customize
       done: Done
       reset: Reset color
       reset_default: Reset to system default
-      reset_default_title: Reset the look?
-      reset_default_detail: "Your own colors and contrast for dark and light go back to the color scheme, the chosen themes are cleared, and roundness and icon size go back to default. Saved themes stay"
-      reset_default_confirm: Reset
       picker_gradient: Gradient
       picker_grid: Grid
       custom: Custom
@@ -330,41 +325,29 @@ settings:
         amber: "Amber (away, warnings)"
     themes:
       title: Themes
-      detail: "A built-in look or one you saved. Dark and light each keep their own theme"
-      choose: Choose a theme
-      edited: "%{name} (edited)"
-      dark: Dark
-      light: Light
-      save: Save
-      save_as: Save as new
-      save_full: "You can keep up to %{count} themes"
+      detail: "Choosing one applies its light and its dark variant"
+      customize_caption: CUSTOMIZE
+      customize_title: Customize
+      builtin_locked: "Built-in themes can't be changed. Duplicate one to make it your own"
+      duplicate: Duplicate
       delete: Delete theme
-      name_title: Save theme
+      name: Name
       name_placeholder: Theme name
       copy_name: "%{name} copy"
-      name_replaces: "Replaces your saved theme %{name}"
-      applies_dark: "%{name} applies in dark mode"
-      applies_light: "%{name} applies in light mode"
-      switch_dark: Switch to Dark
-      switch_light: Switch to Light
+      migrated_name: My theme
+      save_full: "You can keep up to %{count} themes"
+      editing_dark: "You're editing the dark variant. Choose Light above to edit the light one"
+      editing_light: "You're editing the light variant. Choose Dark above to edit the dark one"
       name_empty: Enter a name
       name_invalid: "Use up to %{count} characters"
       name_builtin: A built-in theme has this name
-      name_other_dark: Your dark theme %{name} has this name
-      name_other_light: Your light theme %{name} has this name
+      name_taken: Another theme has this name
       delete_title: "Delete the theme %{name}?"
-      delete_detail: "The colors on screen stay as they are. This can't be undone"
+      delete_detail: "Its colors, roundness and icon size are removed. This can't be undone"
       preset:
         crimson: Crimson
         forest: Forest
         ocean: Ocean
-        amethyst: Amethyst
-        ember: Ember
-        midnight: Midnight
-        paper: Paper
-        sepia: Sepia
-        slate: Slate
-        sakura: Sakura
     language:
       title: Language
       detail: Language for Rusty Teams and controls

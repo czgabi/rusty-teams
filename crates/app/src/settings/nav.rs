@@ -84,8 +84,8 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.appearance.region.title"),
             tr("settings.appearance.clock.title"),
             tr("settings.appearance.first_day.title"),
-            tr("settings.appearance.theme"),
-            tr("settings.appearance.color_scheme"),
+            tr("settings.appearance.mode"),
+            tr("settings.appearance.themes.title"),
             tr("settings.appearance.app_icon"),
         ],
         SettingsSection::Chats => vec![
@@ -440,8 +440,8 @@ mod tests {
                 "settings.notifications.send_test",
             ],
             SettingsSection::Appearance => &[
-                "settings.appearance.theme",
-                "settings.appearance.color_scheme",
+                "settings.appearance.mode",
+                "settings.appearance.themes.title",
                 "settings.appearance.app_icon",
             ],
             SettingsSection::Chats => &[

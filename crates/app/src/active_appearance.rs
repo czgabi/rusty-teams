@@ -7,31 +7,28 @@ use gpui_kit::*;
 use store::Store;
 
 use crate::appearance::{self, AppIcon, AppearanceSettings, SystemTheme, ThemeChoice};
+use crate::i18n::tr;
 use crate::theme::{
-    self, ColorField, ColorScheme, Customization, PRESETS, Preset, SavedTheme, Shade, ThemeRef,
-    ThemeSlots,
+    self, BUILTIN_THEMES, BuiltinTheme, ColorField, CustomTheme, Customization, Look, ThemeRef,
 };
 use crate::zoom;
 
-/// How long a colour must stay put before it is written to the settings DB.
-const COLORS_SAVE_DELAY: Duration = Duration::from_millis(300);
+/// How long an edit must stay put before the themes are written to the
+/// settings DB.
+const THEMES_SAVE_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub struct ActiveAppearance {
     settings: AppearanceSettings,
     system: SystemTheme,
+    /// The own colours of the chosen theme, as painted.
     colors: Customization,
-    /// Counts colour changes, so a delayed save only runs for the latest one.
-    colors_saves: u64,
-    /// Where previewed colours still wait for their delayed save.
-    colors_unsaved: Option<Arc<Store>>,
-    themes: Vec<SavedTheme>,
-    /// The theme chosen for dark and for light; editing the shown one and
-    /// saving updates it.
-    selected_themes: ThemeSlots,
-    /// The theme chosen last in this session, to point out when it applies
-    /// to the shade that is not shown.
-    last_applied: Option<ThemeRef>,
+    themes: Vec<CustomTheme>,
+    selected: ThemeRef,
+    /// Counts edits, so a delayed save only runs for the latest one.
+    themes_saves: u64,
+    /// Where edited themes still wait for their delayed save.
+    themes_unsaved: Option<Arc<Store>>,
     /// The panel every colour picker opens with.
     picker_tab: usize,
     /// Each picker's last colour as hue, saturation and value, so a grey or
@@ -51,14 +48,29 @@ pub fn system_theme(appearance: WindowAppearance) -> SystemTheme {
     }
 }
 
+/// The settings with the scheme, roundness and icon size of `look`.
+fn with_look(settings: AppearanceSettings, look: &Look) -> AppearanceSettings {
+    AppearanceSettings {
+        color_scheme: look.scheme,
+        corner_radius: look.corner_radius,
+        icon_size: look.icon_size,
+        ..settings
+    }
+}
+
 pub fn install(store: &Store, cx: &mut App) {
-    let settings = appearance::load(store);
-    let colors = appearance::load_colors(store);
-    let themes = appearance::load_themes(store);
-    let selected_themes = appearance::load_selected_themes(store, &themes);
-    let picker_tab = appearance::load_picker_tab(store);
+    let stored = appearance::load(store);
     let system = system_theme(cx.window_appearance());
-    theme::set_customization(colors.clone());
+    let state = appearance::load_theme_state(store, &stored, stored.theme.shade(system));
+    let look = state
+        .selected
+        .look(&state.themes)
+        .unwrap_or_else(|| BuiltinTheme::of_scheme(stored.color_scheme).look());
+    let settings = with_look(stored, &look);
+    if settings != stored {
+        appearance::save(store, &settings);
+    }
+    theme::set_customization(look.colors.clone());
     theme::set_active_scheme(settings.color_scheme.id);
     theme::set_active_shade(settings.theme.shade(system));
     theme::set_radius_scale(settings.corner_radius);
@@ -67,24 +79,18 @@ pub fn install(store: &Store, cx: &mut App) {
     cx.set_global(ActiveAppearance {
         settings,
         system,
-        colors,
-        colors_saves: 0,
-        colors_unsaved: None,
-        themes,
-        selected_themes,
-        last_applied: None,
-        picker_tab,
+        colors: look.colors,
+        themes: state.themes,
+        selected: state.selected,
+        themes_saves: 0,
+        themes_unsaved: None,
+        picker_tab: appearance::load_picker_tab(store),
         picked: BTreeMap::new(),
     });
-    // A theme's roundness and icon size follow its shade, as they did when it
-    // was last shown.
-    if follow_shown_theme(cx) {
-        appearance::save(store, &current(cx));
-    }
     // Quitting (closing the last window included) ends the process before a
-    // delayed colour save runs.
+    // delayed save runs.
     cx.on_app_quit(|cx| {
-        flush_colors(cx);
+        flush_themes(cx);
         async {}
     })
     .detach();
@@ -96,222 +102,156 @@ pub fn current(cx: &App) -> AppearanceSettings {
         .unwrap_or_default()
 }
 
-/// The user's own colours for dark and light.
+/// The own colours of the chosen theme for dark and light.
 pub fn colors(cx: &App) -> Customization {
     cx.try_global::<ActiveAppearance>()
         .map(|active| active.colors.clone())
         .unwrap_or_default()
 }
 
-/// Saves and paints new own colours in every window, call windows included.
-pub fn set_colors(colors: Customization, store: &Store, cx: &mut App) {
-    if !paint_colors(colors, cx) {
-        return;
-    }
-    let active = cx.global_mut::<ActiveAppearance>();
-    active.colors_saves = active.colors_saves.wrapping_add(1);
-    active.colors_unsaved = None;
-    appearance::save_colors(store, &active.colors);
+pub fn custom_themes(cx: &App) -> Vec<CustomTheme> {
+    cx.try_global::<ActiveAppearance>()
+        .map(|active| active.themes.clone())
+        .unwrap_or_default()
 }
 
-/// Paints new own colours at once but saves them only after a pause, so a
-/// slider drag repaints every step without writing the settings DB each time.
-pub fn preview_colors(colors: Customization, store: &Arc<Store>, cx: &mut App) {
-    if !paint_colors(colors, cx) {
+pub fn selected_theme(cx: &App) -> ThemeRef {
+    cx.try_global::<ActiveAppearance>()
+        .map(|active| active.selected.clone())
+        .unwrap_or_default()
+}
+
+/// The chosen theme when it is an own one, the only kind that can change.
+pub fn selected_custom(cx: &App) -> Option<CustomTheme> {
+    let active = cx.try_global::<ActiveAppearance>()?;
+    let ThemeRef::Custom(name) = &active.selected else {
+        return None;
+    };
+    theme::find_custom(&active.themes, name).cloned()
+}
+
+/// Paints `look` in every window, call windows included, and saves the
+/// scheme, roundness and icon size it brings.
+fn paint_look(look: &Look, store: &Store, cx: &mut App) {
+    let before = current(cx);
+    let settings = with_look(before, look);
+    let colors_changed = colors(cx) != look.colors;
+    if settings == before && !colors_changed {
         return;
     }
+    if settings != before {
+        store_settings(settings, store, cx);
+    }
+    if colors_changed {
+        theme::set_customization(look.colors.clone());
+        cx.global_mut::<ActiveAppearance>().colors = look.colors.clone();
+    }
+    theme::set_active_scheme(look.scheme.id);
+    theme::set_radius_scale(look.corner_radius);
+    theme::set_icon_scale(look.icon_size);
+    theme::apply(cx);
+    cx.refresh_windows();
+}
+
+/// Chooses a theme: both its variants, its roundness and its icon size. The
+/// Theme setting (dark, light, the operating system or high contrast) stays.
+pub fn select_theme(selected: ThemeRef, store: &Store, cx: &mut App) {
+    if !cx.has_global::<ActiveAppearance>() {
+        return;
+    }
+    flush_themes(cx);
+    let Some(look) = selected.look(&cx.global::<ActiveAppearance>().themes) else {
+        return;
+    };
+    if selected_theme(cx) != selected {
+        appearance::save_selected_theme(store, &selected);
+        cx.global_mut::<ActiveAppearance>().selected = selected;
+        // The cards show the choice even when the look stays the same.
+        cx.refresh_windows();
+    }
+    paint_look(&look, store, cx);
+}
+
+/// "Reset to system default": the Rusty Teams theme. Own themes stay.
+pub fn reset_to_default(store: &Store, cx: &mut App) {
+    select_theme(ThemeRef::default(), store, cx);
+}
+
+/// Whether "Reset to system default" has anything to reset.
+pub fn differs_from_default(cx: &App) -> bool {
+    selected_theme(cx) != ThemeRef::default()
+}
+
+/// Changes the chosen own theme and paints it. `live` edits (a picker drag)
+/// are saved after a pause, others at once. A built-in theme, a name change
+/// (see [`rename_selected`]) and an unchanged result do nothing.
+pub fn edit_selected(
+    live: bool,
+    store: &Arc<Store>,
+    cx: &mut App,
+    change: impl FnOnce(&mut CustomTheme),
+) {
+    let Some(before) = selected_custom(cx) else {
+        return;
+    };
+    let mut edited = before.clone();
+    change(&mut edited);
+    edited.name.clone_from(&before.name);
+    if edited == before {
+        return;
+    }
+    let look = edited.look();
+    if let Some(slot) = cx
+        .global_mut::<ActiveAppearance>()
+        .themes
+        .iter_mut()
+        .find(|theme| theme.name == before.name)
+    {
+        *slot = edited;
+    }
+    paint_look(&look, store, cx);
+    if live {
+        schedule_themes_save(store, cx);
+    } else {
+        save_themes_now(store, cx);
+    }
+}
+
+fn schedule_themes_save(store: &Arc<Store>, cx: &mut App) {
     let active = cx.global_mut::<ActiveAppearance>();
-    active.colors_saves = active.colors_saves.wrapping_add(1);
-    let pending = active.colors_saves;
-    active.colors_unsaved = Some(store.clone());
+    active.themes_saves = active.themes_saves.wrapping_add(1);
+    let pending = active.themes_saves;
+    active.themes_unsaved = Some(store.clone());
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(COLORS_SAVE_DELAY).await;
+        cx.background_executor().timer(THEMES_SAVE_DELAY).await;
         cx.update(|cx| {
-            if cx.global::<ActiveAppearance>().colors_saves == pending {
-                flush_colors(cx);
+            if cx.global::<ActiveAppearance>().themes_saves == pending {
+                flush_themes(cx);
             }
         });
     })
     .detach();
 }
 
-/// Writes previewed colours whose delayed save has not run yet.
-pub fn flush_colors(cx: &mut App) {
+fn save_themes_now(store: &Store, cx: &mut App) {
+    let active = cx.global_mut::<ActiveAppearance>();
+    active.themes_saves = active.themes_saves.wrapping_add(1);
+    active.themes_unsaved = None;
+    appearance::save_themes(store, &active.themes);
+}
+
+/// Writes edited themes whose delayed save has not run yet.
+pub fn flush_themes(cx: &mut App) {
     if !cx.has_global::<ActiveAppearance>() {
         return;
     }
     let active = cx.global_mut::<ActiveAppearance>();
-    if let Some(store) = active.colors_unsaved.take() {
-        appearance::save_colors(&store, &active.colors);
+    if let Some(store) = active.themes_unsaved.take() {
+        appearance::save_themes(&store, &active.themes);
     }
 }
 
-/// `false` when nothing changed, so repeated identical events cost nothing.
-fn paint_colors(colors: Customization, cx: &mut App) -> bool {
-    match cx.try_global::<ActiveAppearance>() {
-        Some(active) if active.colors != colors => {}
-        _ => return false,
-    }
-    theme::set_customization(colors.clone());
-    cx.global_mut::<ActiveAppearance>().colors = colors;
-    theme::apply(cx);
-    cx.refresh_windows();
-    true
-}
-
-/// "Reset to system default": drops every own colour and the contrast step of
-/// dark and light, the themes chosen for both and the roundness and icon size.
-/// Saved themes stay.
-pub fn reset_to_default(store: &Store, cx: &mut App) {
-    set_colors(Customization::default(), store, cx);
-    for shade in [Shade::Dark, Shade::Light] {
-        set_selected_theme(shade, None, store, cx);
-    }
-    let defaults = AppearanceSettings::default();
-    set_corner_radius(defaults.corner_radius, store, cx);
-    set_icon_size(defaults.icon_size, store, cx);
-    if cx.has_global::<ActiveAppearance>() {
-        cx.global_mut::<ActiveAppearance>().last_applied = None;
-    }
-}
-
-/// Whether "Reset to system default" has anything to reset.
-pub fn differs_from_default(cx: &App) -> bool {
-    let Some(active) = cx.try_global::<ActiveAppearance>() else {
-        return false;
-    };
-    let defaults = AppearanceSettings::default();
-    active.colors != Customization::default()
-        || active.selected_themes != ThemeSlots::default()
-        || active.settings.corner_radius != defaults.corner_radius
-        || active.settings.icon_size != defaults.icon_size
-}
-
-pub fn saved_themes(cx: &App) -> Vec<SavedTheme> {
-    cx.try_global::<ActiveAppearance>()
-        .map(|active| active.themes.clone())
-        .unwrap_or_default()
-}
-
-/// The themes chosen for dark and for light.
-pub fn selected_themes(cx: &App) -> ThemeSlots {
-    cx.try_global::<ActiveAppearance>()
-        .map(|active| active.selected_themes.clone())
-        .unwrap_or_default()
-}
-
-/// The theme chosen for the shade on screen; none in high contrast.
-pub fn shown_theme(cx: &App) -> Option<ThemeRef> {
-    selected_themes(cx).get(theme::shade()).cloned()
-}
-
-/// The theme chosen last in this session when it is made for the shade that
-/// is not shown, with that shade.
-pub fn applied_elsewhere(cx: &App) -> Option<(ThemeRef, Shade)> {
-    let active = cx.try_global::<ActiveAppearance>()?;
-    let theme = active.last_applied.clone()?;
-    let shade = theme.shade(&active.themes)?;
-    (shade != theme::shade() && theme::shade() != Shade::HighContrast).then_some((theme, shade))
-}
-
-fn set_selected_theme(shade: Shade, selected: Option<ThemeRef>, store: &Store, cx: &mut App) {
-    if !cx.has_global::<ActiveAppearance>() || selected_themes(cx).get(shade) == selected.as_ref() {
-        return;
-    }
-    appearance::save_selected_theme(store, shade, selected.as_ref());
-    if let Some(slot) = cx
-        .global_mut::<ActiveAppearance>()
-        .selected_themes
-        .slot_mut(shade)
-    {
-        *slot = selected;
-    }
-}
-
-/// What a theme sets: its shade, the colours of that shade, and roundness and
-/// icon size when it carries them.
-fn theme_look(theme: &ThemeRef, cx: &App) -> Option<SavedTheme> {
-    match theme {
-        ThemeRef::Builtin(id) => Preset::by_id(id).map(|preset| SavedTheme {
-            name: String::new(),
-            shade: preset.shade,
-            overrides: preset.overrides(),
-            corner_radius: None,
-            icon_size: None,
-        }),
-        ThemeRef::Saved(name) => theme::find_saved(&saved_themes(cx), name).cloned(),
-    }
-}
-
-/// Applies a theme to its own shade: sets that shade's colours (the other
-/// shade keeps its own) and makes it the theme for that shade. The Theme
-/// setting (dark, light or following the system) never changes; roundness
-/// and icon size apply once the theme's shade shows.
-pub fn apply_theme(theme: ThemeRef, store: &Store, cx: &mut App) {
-    if !cx.has_global::<ActiveAppearance>() {
-        return;
-    }
-    let Some(look) = theme_look(&theme, cx) else {
-        return;
-    };
-    flush_colors(cx);
-    let mut colors = self::colors(cx);
-    if let Some(shade) = colors.shade_mut(look.shade) {
-        *shade = look.overrides;
-    }
-    set_colors(colors, store, cx);
-    set_selected_theme(look.shade, Some(theme.clone()), store, cx);
-    cx.global_mut::<ActiveAppearance>().last_applied = Some(theme);
-    if look.shade == theme::shade() {
-        if let Some(scale) = look.corner_radius {
-            set_corner_radius(scale, store, cx);
-        }
-        if let Some(scale) = look.icon_size {
-            set_icon_size(scale, store, cx);
-        }
-    }
-}
-
-/// Takes the roundness and icon size of the theme chosen for the shade on
-/// screen, in memory only. `true` when that changed something.
-fn follow_shown_theme(cx: &mut App) -> bool {
-    let Some(look) = shown_theme(cx).and_then(|theme| theme_look(&theme, cx)) else {
-        return false;
-    };
-    let settings = current(cx);
-    let next = AppearanceSettings {
-        corner_radius: look.corner_radius.unwrap_or(settings.corner_radius),
-        icon_size: look.icon_size.unwrap_or(settings.icon_size),
-        ..settings
-    };
-    if next == settings {
-        return false;
-    }
-    theme::set_radius_scale(next.corner_radius);
-    theme::set_icon_scale(next.icon_size);
-    cx.global_mut::<ActiveAppearance>().settings = next;
-    true
-}
-
-/// Whether the look on screen differs from the theme chosen for its shade, so
-/// it can be saved. Showing the other shade never counts as a change.
-pub fn selected_theme_modified(cx: &App) -> bool {
-    let shade = theme::shade();
-    let Some(look) = shown_theme(cx).and_then(|theme| theme_look(&theme, cx)) else {
-        return false;
-    };
-    let settings = current(cx);
-    let colors = self::colors(cx);
-    colors.shade(shade) != Some(&look.overrides)
-        || look
-            .corner_radius
-            .is_some_and(|scale| scale != settings.corner_radius)
-        || look
-            .icon_size
-            .is_some_and(|scale| scale != settings.icon_size)
-}
-
-/// Why a typed name cannot be saved for the shade on screen.
+/// Why a typed name cannot be an own theme's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeNameError {
     /// Empty or only spaces.
@@ -320,82 +260,105 @@ pub enum ThemeNameError {
     Invalid,
     /// The name of a built-in theme.
     Builtin,
-    /// A saved theme of the other shade has this name.
-    OtherShade(Shade),
-    /// The list is full and the name is new.
-    Full,
+    /// Another own theme has this name.
+    Taken,
 }
 
-/// The cleaned name `raw` would be saved under for the shade on screen.
-pub fn check_theme_name(raw: &str, cx: &App) -> Result<String, ThemeNameError> {
+/// The name a built-in theme is shown with.
+pub fn builtin_name(builtin: &BuiltinTheme) -> String {
+    builtin
+        .brand_name()
+        .map_or_else(|| tr(&builtin.locale_key()), str::to_owned)
+}
+
+/// A built-in theme's id or shown name, any case.
+fn is_builtin_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    BUILTIN_THEMES
+        .iter()
+        .any(|builtin| builtin.id == lower || builtin_name(builtin).to_lowercase() == lower)
+}
+
+/// The cleaned name `raw` would give the own theme called `own`.
+pub fn check_theme_name(raw: &str, own: &str, cx: &App) -> Result<String, ThemeNameError> {
     if raw.trim().is_empty() {
         return Err(ThemeNameError::Empty);
     }
     let name = theme::clean_theme_name(raw).ok_or(ThemeNameError::Invalid)?;
-    let lower = name.to_lowercase();
-    if PRESETS.iter().any(|preset| {
-        preset.id == lower || crate::i18n::tr(&preset.locale_key()).to_lowercase() == lower
-    }) {
+    if is_builtin_name(&name) {
         return Err(ThemeNameError::Builtin);
     }
-    let themes = saved_themes(cx);
-    match theme::find_saved(&themes, &name) {
-        Some(existing) if existing.shade != theme::shade() => {
-            Err(ThemeNameError::OtherShade(existing.shade))
-        }
-        Some(_) => Ok(name),
-        None if themes.len() >= theme::SAVED_THEMES_MAX => Err(ThemeNameError::Full),
-        None => Ok(name),
+    match theme::find_custom(&custom_themes(cx), &name) {
+        Some(existing) if existing.name != own => Err(ThemeNameError::Taken),
+        _ => Ok(name),
     }
 }
 
-/// Saves the shown look under `name` as a theme of the shade on screen and
-/// chooses it for that shade: a saved theme of that name (any case) is
-/// updated, otherwise a new one is added. `None` in high contrast, which has
-/// no own colours, or when [`check_theme_name`] refuses the name.
-pub fn save_theme(name: &str, store: &Store, cx: &mut App) -> Option<ThemeRef> {
-    let name = check_theme_name(name, cx).ok()?;
-    let shade = theme::shade();
-    let overrides = self::colors(cx).shade(shade)?.clone();
-    let settings = current(cx);
-    let mut themes = saved_themes(cx);
-    // An existing name keeps its spelling; names are unique ignoring case.
-    let saved_name = theme::find_saved(&themes, &name).map_or(name, |saved| saved.name.clone());
-    let theme = SavedTheme {
-        name: saved_name.clone(),
-        shade,
-        overrides,
-        corner_radius: Some(settings.corner_radius),
-        icon_size: Some(settings.icon_size),
+/// Renames the chosen own theme.
+pub fn rename_selected(raw: &str, store: &Store, cx: &mut App) -> Result<(), ThemeNameError> {
+    let Some(theme) = selected_custom(cx) else {
+        return Ok(());
     };
-    match themes.iter_mut().find(|saved| saved.name == saved_name) {
-        Some(existing) => *existing = theme,
-        None => themes.push(theme),
+    let name = check_theme_name(raw, &theme.name, cx)?;
+    if name == theme.name {
+        return Ok(());
     }
-    appearance::save_themes(store, &themes);
-    cx.global_mut::<ActiveAppearance>().themes = themes;
-    let selected = ThemeRef::Saved(saved_name);
-    set_selected_theme(shade, Some(selected.clone()), store, cx);
-    cx.global_mut::<ActiveAppearance>().last_applied = Some(selected.clone());
-    Some(selected)
+    let selected = ThemeRef::Custom(name.clone());
+    let active = cx.global_mut::<ActiveAppearance>();
+    if let Some(slot) = active
+        .themes
+        .iter_mut()
+        .find(|saved| saved.name == theme.name)
+    {
+        slot.name = name;
+    }
+    active.selected = selected.clone();
+    save_themes_now(store, cx);
+    appearance::save_selected_theme(store, &selected);
+    Ok(())
 }
 
-/// Deletes a saved theme; the look on screen stays as it is.
+/// Whether one more own theme fits.
+pub fn can_add_theme(cx: &App) -> bool {
+    custom_themes(cx).len() < theme::CUSTOM_THEMES_MAX
+}
+
+/// Makes an own theme from `source`, named `base` or `base 2` and so on, and
+/// chooses it. `None` when the list is full or `source` is gone.
+pub fn duplicate_theme(
+    source: &ThemeRef,
+    base: &str,
+    store: &Store,
+    cx: &mut App,
+) -> Option<ThemeRef> {
+    if !cx.has_global::<ActiveAppearance>() || !can_add_theme(cx) {
+        return None;
+    }
+    flush_themes(cx);
+    let look = source.look(&cx.global::<ActiveAppearance>().themes)?;
+    let name = theme::unique_theme_name(base, &custom_themes(cx), is_builtin_name);
+    cx.global_mut::<ActiveAppearance>()
+        .themes
+        .push(CustomTheme::new(name.clone(), look));
+    save_themes_now(store, cx);
+    let created = ThemeRef::Custom(name);
+    select_theme(created.clone(), store, cx);
+    Some(created)
+}
+
+/// Deletes an own theme. When it was chosen, its scheme as it is takes over.
 pub fn delete_theme(name: &str, store: &Store, cx: &mut App) {
-    let mut themes = saved_themes(cx);
-    let Some(deleted) = theme::find_saved(&themes, name).cloned() else {
+    let Some(deleted) = theme::find_custom(&custom_themes(cx), name).cloned() else {
         return;
     };
-    themes.retain(|theme| theme.name != deleted.name);
-    appearance::save_themes(store, &themes);
-    let deleted_ref = ThemeRef::Saved(deleted.name);
-    let active = cx.global_mut::<ActiveAppearance>();
-    active.themes = themes;
-    if active.last_applied.as_ref() == Some(&deleted_ref) {
-        active.last_applied = None;
-    }
-    if selected_themes(cx).get(deleted.shade) == Some(&deleted_ref) {
-        set_selected_theme(deleted.shade, None, store, cx);
+    flush_themes(cx);
+    cx.global_mut::<ActiveAppearance>()
+        .themes
+        .retain(|theme| theme.name != deleted.name);
+    save_themes_now(store, cx);
+    if selected_theme(cx) == ThemeRef::Custom(deleted.name) {
+        let fallback = BuiltinTheme::of_scheme(deleted.scheme);
+        select_theme(ThemeRef::Builtin(fallback.id), store, cx);
     }
 }
 
@@ -429,25 +392,14 @@ pub fn set_picker_tab(tab: usize, store: &Store, cx: &mut App) {
     cx.global_mut::<ActiveAppearance>().picker_tab = tab;
 }
 
-pub fn set_corner_radius(scale: f32, store: &Store, cx: &mut App) {
-    let settings = AppearanceSettings {
-        corner_radius: scale,
-        ..current(cx)
-    };
-    store_settings(settings, store, cx);
-    theme::set_radius_scale(scale);
-    theme::apply(cx);
-    cx.refresh_windows();
+/// Roundness of the chosen own theme.
+pub fn set_corner_radius(scale: f32, store: &Arc<Store>, cx: &mut App) {
+    edit_selected(false, store, cx, |theme| theme.corner_radius = scale);
 }
 
-pub fn set_icon_size(scale: f32, store: &Store, cx: &mut App) {
-    let settings = AppearanceSettings {
-        icon_size: scale,
-        ..current(cx)
-    };
-    store_settings(settings, store, cx);
-    theme::set_icon_scale(scale);
-    cx.refresh_windows();
+/// Icon size of the chosen own theme.
+pub fn set_icon_size(scale: f32, store: &Arc<Store>, cx: &mut App) {
+    edit_selected(false, store, cx, |theme| theme.icon_size = scale);
 }
 
 fn system(cx: &App) -> SystemTheme {
@@ -468,31 +420,15 @@ fn store_settings(settings: AppearanceSettings, store: &Store, cx: &mut App) {
     }
 }
 
-/// Shows the chosen scheme and shade. `true` when the shown theme brought
-/// another roundness or icon size, which is then only in memory.
-fn restyle(cx: &mut App) -> bool {
+/// Shows the shade the Theme setting and the system ask for.
+fn restyle(cx: &mut App) {
     let active = cx.global::<ActiveAppearance>();
     let shade = active.settings.theme.shade(active.system);
-    let scheme = active.settings.color_scheme.id;
-    let mut scales = false;
-    if theme::scheme().id != scheme || theme::shade() != shade {
-        let shade_changed = theme::shade() != shade;
-        theme::set_active_scheme(scheme);
+    if theme::shade() != shade {
         theme::set_active_shade(shade);
-        scales = shade_changed && follow_shown_theme(cx);
         theme::apply(cx);
     }
     cx.refresh_windows();
-    scales
-}
-
-pub fn set_color_scheme(scheme: &'static ColorScheme, store: &Store, cx: &mut App) {
-    let settings = AppearanceSettings {
-        color_scheme: scheme,
-        ..current(cx)
-    };
-    store_settings(settings, store, cx);
-    restyle(cx);
 }
 
 pub fn set_theme(choice: ThemeChoice, store: &Store, cx: &mut App) {
@@ -501,9 +437,7 @@ pub fn set_theme(choice: ThemeChoice, store: &Store, cx: &mut App) {
         ..current(cx)
     };
     store_settings(settings, store, cx);
-    if restyle(cx) {
-        appearance::save(store, &current(cx));
-    }
+    restyle(cx);
 }
 
 pub fn system_appearance_changed(appearance: WindowAppearance, cx: &mut App) {
@@ -562,14 +496,14 @@ mod tests {
     use store::Store;
 
     use super::{
-        ThemeNameError, applied_elsewhere, apply_theme, check_theme_name, current, delete_theme,
-        flush_colors, install, picker_tab, preview_colors, reset_to_default, save_theme,
-        selected_theme_modified, selected_themes, set_app_icon, set_color_scheme, set_colors,
-        set_corner_radius, set_icon_size, set_picker_tab, set_theme, set_zoom, shown_theme,
+        ThemeNameError, check_theme_name, colors, current, custom_themes, delete_theme,
+        differs_from_default, duplicate_theme, edit_selected, flush_themes, install, picker_tab,
+        rename_selected, reset_to_default, select_theme, selected_custom, selected_theme,
+        set_app_icon, set_corner_radius, set_icon_size, set_picker_tab, set_theme, set_zoom,
         system_appearance_changed,
     };
     use crate::appearance::{self, AppIcon, AppearanceSettings, ThemeChoice};
-    use crate::theme::{self, Shade};
+    use crate::theme::{self, BuiltinTheme, ColorField, Shade, ThemeRef};
 
     /// The active scheme and shade are process-wide (`theme::set_active_scheme` and
     /// friends), and every test here writes and reads them end to end. The harness
@@ -589,6 +523,9 @@ mod tests {
             theme::set_thread_radius_scale(None);
             theme::set_thread_icon_scale(None);
             theme::set_customization(theme::Customization::default());
+            theme::set_active_scheme(theme::default_scheme().id);
+            theme::set_radius_scale(1.);
+            theme::set_icon_scale(1.);
         }
     }
 
@@ -601,30 +538,48 @@ mod tests {
         ThemeState { _lock: guard }
     }
 
+    fn store() -> Arc<Store> {
+        Arc::new(Store::open_in_memory().expect("in-memory store"))
+    }
+
     #[gpui_kit::test]
-    fn switching_saves_and_applies_live(cx: &mut TestAppContext) {
+    fn choosing_a_theme_paints_both_variants_and_keeps_the_mode(cx: &mut TestAppContext) {
         let _theme_state = theme_state();
-        let store = Store::open_in_memory().expect("in-memory store");
+        let store = store();
         cx.update(|cx| {
             gpui_kit::init(cx);
             install(&store, cx);
             theme::set_thread_scheme(None);
             theme::set_thread_shade(None);
             assert_eq!(current(cx), AppearanceSettings::default());
-            let teams = theme::scheme_by_id("teams").expect("teams scheme");
-            set_color_scheme(teams, &store, cx);
-            set_app_icon(AppIcon::MicrosoftTeams, &store, cx);
+            assert_eq!(selected_theme(cx), ThemeRef::Builtin("rusty-teams"));
+            assert!(!differs_from_default(cx));
+            select_theme(ThemeRef::Builtin("teams"), &store, cx);
             assert_eq!(theme::scheme().id, "teams");
+            let teams = theme::scheme_by_id("teams").expect("teams scheme");
             assert_eq!(theme::accent(), theme::color(teams.dark.accent));
             assert_eq!(appearance::load(&store), current(cx));
-            assert_eq!(current(cx).app_icon, AppIcon::MicrosoftTeams);
-            set_theme(ThemeChoice::Light, &store, cx);
-            assert_eq!(theme::shade(), Shade::Light);
-            assert_eq!(theme::background(), theme::color(teams.light.background));
-            assert_eq!(appearance::load(&store).theme, ThemeChoice::Light);
-            set_color_scheme(theme::default_scheme(), &store, cx);
-            set_theme(ThemeChoice::Dark, &store, cx);
+            set_theme(ThemeChoice::FollowOperatingSystem, &store, cx);
+            system_appearance_changed(WindowAppearance::Dark, cx);
+            let ocean = BuiltinTheme::by_id("ocean").expect("ocean");
+            select_theme(ThemeRef::Builtin("ocean"), &store, cx);
             assert_eq!(theme::scheme().id, "rusty-teams");
+            assert_eq!(current(cx).theme, ThemeChoice::FollowOperatingSystem);
+            let accent = |shade: Shade| {
+                ocean.colors().shade(shade).expect("variant").colors[&ColorField::Accent]
+            };
+            assert_eq!(theme::accent(), theme::color(accent(Shade::Dark)));
+            system_appearance_changed(WindowAppearance::Light, cx);
+            assert_eq!(theme::shade(), Shade::Light);
+            assert_eq!(theme::accent(), theme::color(accent(Shade::Light)));
+            set_theme(ThemeChoice::HighContrast, &store, cx);
+            assert_eq!(theme::accent(), theme::color(theme::HIGH_CONTRAST.accent));
+            // Reinstalling restores the choice.
+            install(&store, cx);
+            assert_eq!(selected_theme(cx), ThemeRef::Builtin("ocean"));
+            reset_to_default(&store, cx);
+            assert_eq!(colors(cx), theme::Customization::default());
+            set_theme(ThemeChoice::Dark, &store, cx);
             assert_eq!(theme::shade(), Shade::Dark);
         });
     }
@@ -632,7 +587,7 @@ mod tests {
     #[gpui_kit::test]
     fn follow_os_tracks_the_window_appearance_at_runtime(cx: &mut TestAppContext) {
         let _theme_state = theme_state();
-        let store = Store::open_in_memory().expect("in-memory store");
+        let store = store();
         cx.update(|cx| {
             gpui_kit::init(cx);
             install(&store, cx);
@@ -648,183 +603,118 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn own_colors_apply_live_per_shade_and_high_contrast_ignores_them(cx: &mut TestAppContext) {
+    fn builtin_themes_cannot_be_edited_but_duplicates_can(cx: &mut TestAppContext) {
         let _theme_state = theme_state();
-        let store = Store::open_in_memory().expect("in-memory store");
+        let store = store();
         cx.update(|cx| {
             gpui_kit::init(cx);
             install(&store, cx);
-            let base = theme::default_scheme();
-            let mut colors = theme::Customization::default();
-            colors
-                .dark
-                .colors
-                .insert(theme::ColorField::Accent, 0x123456);
-            set_colors(colors.clone(), &store, cx);
-            assert_eq!(theme::accent(), theme::color(0x123456));
-            assert_eq!(appearance::load_colors(&store), colors);
-            assert_eq!(super::colors(cx), colors);
-            set_theme(ThemeChoice::Light, &store, cx);
-            assert_eq!(theme::accent(), theme::color(base.light.accent));
-            set_theme(ThemeChoice::HighContrast, &store, cx);
-            assert_eq!(theme::accent(), theme::color(theme::HIGH_CONTRAST.accent));
-            set_theme(ThemeChoice::Dark, &store, cx);
-            assert_eq!(theme::accent(), theme::color(0x123456));
-            set_colors(theme::Customization::default(), &store, cx);
-            assert_eq!(theme::accent(), theme::color(base.dark.accent));
-        });
-    }
+            select_theme(ThemeRef::Builtin("crimson"), &store, cx);
+            let crimson = colors(cx);
+            edit_selected(false, &store, cx, |theme| theme.corner_radius = 2.);
+            set_icon_size(1.3, &store, cx);
+            assert_eq!(colors(cx), crimson);
+            assert_eq!((current(cx).corner_radius, current(cx).icon_size), (1., 1.));
 
-    #[gpui_kit::test]
-    fn previewed_colors_are_saved_by_a_flush_before_the_delay(cx: &mut TestAppContext) {
-        let _theme_state = theme_state();
-        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            install(&store, cx);
-            let mut colors = theme::Customization::default();
-            colors
-                .dark
-                .colors
-                .insert(theme::ColorField::Accent, 0x123456);
-            preview_colors(colors.clone(), &store, cx);
-            assert_eq!(
-                appearance::load_colors(&store),
-                theme::Customization::default()
-            );
-            flush_colors(cx);
-            assert_eq!(appearance::load_colors(&store), colors);
-            set_colors(theme::Customization::default(), &store, cx);
-        });
-    }
-
-    #[gpui_kit::test]
-    fn themes_apply_save_update_and_delete(cx: &mut TestAppContext) {
-        let _theme_state = theme_state();
-        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            install(&store, cx);
-            set_theme(ThemeChoice::Light, &store, cx);
-            let paper = theme::ThemeRef::Builtin("paper");
-            apply_theme(paper.clone(), &store, cx);
-            assert_eq!(shown_theme(cx), Some(paper));
-            assert!(!selected_theme_modified(cx));
-            let preset = theme::Preset::by_id("paper").expect("paper preset");
-            assert_eq!(super::colors(cx).light, preset.overrides());
-
-            let mut colors = super::colors(cx);
-            colors
-                .light
-                .colors
-                .insert(theme::ColorField::Accent, 0x123456);
-            set_colors(colors, &store, cx);
-            assert!(selected_theme_modified(cx));
-            let mine = save_theme(" Mine ", &store, cx).expect("saved");
-            assert_eq!(mine, theme::ThemeRef::Saved("Mine".to_owned()));
-            assert!(!selected_theme_modified(cx));
-            assert_eq!(appearance::load_themes(&store).len(), 1);
+            let copy = duplicate_theme(&ThemeRef::Builtin("crimson"), "Crimson copy", &store, cx)
+                .expect("duplicated");
+            assert_eq!(copy, ThemeRef::Custom("Crimson copy".to_owned()));
+            assert_eq!(selected_theme(cx), copy);
+            assert_eq!(colors(cx), crimson);
+            let again = duplicate_theme(&ThemeRef::Builtin("crimson"), "crimson COPY", &store, cx)
+                .expect("duplicated");
+            assert_eq!(again, ThemeRef::Custom("crimson COPY 2".to_owned()));
 
             set_corner_radius(2., &store, cx);
-            assert!(selected_theme_modified(cx));
-            save_theme("mine", &store, cx).expect("updated");
-            let saved = appearance::load_themes(&store);
-            assert_eq!(saved.len(), 1);
-            assert_eq!(saved[0].name, "Mine");
-            assert_eq!(saved[0].corner_radius, Some(2.));
-
-            reset_to_default(&store, cx);
-            assert_eq!(super::colors(cx), theme::Customization::default());
-            assert_eq!(selected_themes(cx), theme::ThemeSlots::default());
-            assert_eq!(current(cx).corner_radius, 1.);
-            apply_theme(mine.clone(), &store, cx);
             assert_eq!(current(cx).corner_radius, 2.);
-            assert_eq!(
-                super::colors(cx)
-                    .light
+            assert_eq!(theme::radius_scale(), 2.);
+            // A live edit paints at once and is saved by the flush.
+            edit_selected(true, &store, cx, |theme| {
+                theme
                     .colors
-                    .get(&theme::ColorField::Accent),
-                Some(&0x123456)
-            );
-            delete_theme("MINE", &store, cx);
-            assert!(appearance::load_themes(&store).is_empty());
-            assert_eq!(shown_theme(cx), None);
-            assert_eq!(
-                appearance::load_selected_themes(&store, &[]),
-                theme::ThemeSlots::default()
-            );
+                    .dark
+                    .colors
+                    .insert(ColorField::Accent, 0x123456);
+            });
+            assert_eq!(theme::accent(), theme::color(0x123456));
+            let stored = |store: &Store| {
+                appearance::load_theme_state(store, &AppearanceSettings::default(), Shade::Dark)
+            };
+            let saved = stored(store.as_ref());
+            let edited = theme::find_custom(&saved.themes, "crimson COPY 2").expect("saved");
+            assert_ne!(edited.colors.dark.colors[&ColorField::Accent], 0x123456);
+            assert_eq!(edited.corner_radius, 2.);
+            flush_themes(cx);
+            let saved = stored(store.as_ref());
+            let edited = theme::find_custom(&saved.themes, "crimson COPY 2").expect("saved");
+            assert_eq!(edited.colors.dark.colors[&ColorField::Accent], 0x123456);
+            assert_eq!(saved.selected, again);
             reset_to_default(&store, cx);
-            set_theme(ThemeChoice::Dark, &store, cx);
         });
     }
 
     #[gpui_kit::test]
-    fn each_shade_keeps_its_theme_and_the_theme_setting_stays(cx: &mut TestAppContext) {
+    fn own_themes_are_renamed_and_deleted(cx: &mut TestAppContext) {
         let _theme_state = theme_state();
-        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
+        let store = store();
         cx.update(|cx| {
             gpui_kit::init(cx);
             install(&store, cx);
-            set_theme(ThemeChoice::FollowOperatingSystem, &store, cx);
-            system_appearance_changed(WindowAppearance::Dark, cx);
-            let (ocean, paper) = (
-                theme::ThemeRef::Builtin("ocean"),
-                theme::ThemeRef::Builtin("paper"),
-            );
-            apply_theme(ocean.clone(), &store, cx);
-            apply_theme(paper.clone(), &store, cx);
-            assert_eq!(current(cx).theme, ThemeChoice::FollowOperatingSystem);
-            assert_eq!(theme::shade(), Shade::Dark);
-            assert_eq!(applied_elsewhere(cx), Some((paper.clone(), Shade::Light)));
-            assert_eq!(shown_theme(cx), Some(ocean.clone()));
-            assert!(!selected_theme_modified(cx));
-            system_appearance_changed(WindowAppearance::Light, cx);
-            assert_eq!(shown_theme(cx), Some(paper.clone()));
-            assert!(!selected_theme_modified(cx));
-            assert_eq!(applied_elsewhere(cx), None);
-            let slots = appearance::load_selected_themes(&store, &[]);
-            assert_eq!((slots.dark, slots.light), (Some(ocean), Some(paper)));
-            reset_to_default(&store, cx);
-            set_theme(ThemeChoice::Dark, &store, cx);
-        });
-    }
-
-    #[gpui_kit::test]
-    fn saving_never_retags_a_theme_of_the_other_shade(cx: &mut TestAppContext) {
-        let _theme_state = theme_state();
-        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            install(&store, cx);
-            set_theme(ThemeChoice::Dark, &store, cx);
-            apply_theme(theme::ThemeRef::Builtin("ocean"), &store, cx);
-            save_theme("Night", &store, cx).expect("saved");
-            set_corner_radius(2., &store, cx);
-            set_theme(ThemeChoice::Light, &store, cx);
+            duplicate_theme(&ThemeRef::Builtin("teams"), "Mine", &store, cx).expect("first");
+            duplicate_theme(&ThemeRef::Builtin("ocean"), "Night", &store, cx).expect("second");
             assert_eq!(
-                check_theme_name("night", cx),
-                Err(ThemeNameError::OtherShade(Shade::Dark))
+                check_theme_name("  ", "Night", cx),
+                Err(ThemeNameError::Empty)
             );
-            assert_eq!(save_theme("night", &store, cx), None);
-            assert_eq!(appearance::load_themes(&store)[0].shade, Shade::Dark);
-            assert_eq!(check_theme_name("  ", cx), Err(ThemeNameError::Empty));
             assert_eq!(
-                check_theme_name(&"x".repeat(theme::THEME_NAME_MAX + 1), cx),
+                check_theme_name(&"x".repeat(theme::THEME_NAME_MAX + 1), "Night", cx),
                 Err(ThemeNameError::Invalid)
             );
-            assert_eq!(check_theme_name("OCEAN", cx), Err(ThemeNameError::Builtin));
-            // Back in dark, the theme's own roundness returns and it is unchanged.
-            set_theme(ThemeChoice::Dark, &store, cx);
-            assert_eq!(current(cx).corner_radius, 1.);
-            assert!(!selected_theme_modified(cx));
+            assert_eq!(
+                check_theme_name("OCEAN", "Night", cx),
+                Err(ThemeNameError::Builtin)
+            );
+            assert_eq!(
+                check_theme_name("teams", "Night", cx),
+                Err(ThemeNameError::Builtin)
+            );
+            assert_eq!(
+                check_theme_name("mine", "Night", cx),
+                Err(ThemeNameError::Taken)
+            );
+            assert_eq!(
+                check_theme_name(" NIGHT ", "Night", cx),
+                Ok("NIGHT".to_owned())
+            );
+            assert_eq!(
+                rename_selected("mine", &store, cx),
+                Err(ThemeNameError::Taken)
+            );
+            rename_selected(" Late ", &store, cx).expect("renamed");
+            assert_eq!(selected_theme(cx), ThemeRef::Custom("Late".to_owned()));
+            let saved =
+                appearance::load_theme_state(&store, &AppearanceSettings::default(), Shade::Dark);
+            assert_eq!(saved.selected, ThemeRef::Custom("Late".to_owned()));
+            assert!(theme::find_custom(&saved.themes, "Night").is_none());
+
+            // Deleting the chosen theme falls back to its scheme as it is.
+            select_theme(ThemeRef::Custom("Mine".to_owned()), &store, cx);
+            delete_theme("MINE", &store, cx);
+            assert_eq!(selected_theme(cx), ThemeRef::Builtin("teams"));
+            assert_eq!(colors(cx), theme::Customization::default());
+            assert!(selected_custom(cx).is_none());
+            assert_eq!(custom_themes(cx).len(), 1);
+            delete_theme("Late", &store, cx);
+            assert!(custom_themes(cx).is_empty());
             reset_to_default(&store, cx);
+            assert_eq!(theme::scheme().id, "rusty-teams");
         });
     }
 
     #[gpui_kit::test]
     fn the_picker_tab_is_remembered(cx: &mut TestAppContext) {
         let _theme_state = theme_state();
-        let store = Store::open_in_memory().expect("in-memory store");
+        let store = store();
         cx.update(|cx| {
             gpui_kit::init(cx);
             install(&store, cx);
@@ -837,28 +727,14 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn roundness_and_icon_size_are_saved_and_applied(cx: &mut TestAppContext) {
+    fn app_icon_and_zoom_are_saved(cx: &mut TestAppContext) {
         let _theme_state = theme_state();
-        let store = Store::open_in_memory().expect("in-memory store");
+        let store = store();
         cx.update(|cx| {
             gpui_kit::init(cx);
             install(&store, cx);
-            set_corner_radius(2., &store, cx);
-            set_icon_size(1.3, &store, cx);
-            assert_eq!(theme::radius_scale(), 2.);
-            assert_eq!(theme::icon_scale(), 1.3);
-            let saved = appearance::load(&store);
-            assert_eq!((saved.corner_radius, saved.icon_size), (2., 1.3));
-        });
-    }
-
-    #[gpui_kit::test]
-    fn zoom_is_saved_and_unchanged_steps_report_nothing(cx: &mut TestAppContext) {
-        let _theme_state = theme_state();
-        let store = Store::open_in_memory().expect("in-memory store");
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            install(&store, cx);
+            set_app_icon(AppIcon::MicrosoftTeams, &store, cx);
+            assert_eq!(appearance::load(&store).app_icon, AppIcon::MicrosoftTeams);
             assert!(set_zoom(1.25, &store, cx));
             assert!(!set_zoom(1.25, &store, cx));
             assert_eq!(appearance::load(&store).zoom, 1.25);
