@@ -335,10 +335,12 @@ impl Render for Composer {
             .justify_center()
             .rounded(theme::radius(8.))
             .child(symbol("send", COMPOSER_ICON_SIZE, theme::text()))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| this.open_schedule_menu(cx)),
-            )
+            // Right-click opens the schedule menu on release, like every other right-click menu.
+            .on_aux_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.is_right_click() {
+                    this.open_schedule_menu(cx);
+                }
+            }))
             .when(!can_send, |button| button.opacity(0.4))
             .when(can_send, |button| {
                 button

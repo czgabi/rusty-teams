@@ -6,9 +6,9 @@ use std::{
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element, ElementId, Entity,
     FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    Point, Position, Style, StyleRefinement, Styled, Subscription, Window, anchored, deferred, div,
-    px,
+    InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled, Subscription, Window,
+    anchored, deferred, div, px,
 };
 
 use crate::menu::PopupMenu;
@@ -122,6 +122,11 @@ struct ContextMenuSharedState {
     menu_view: Option<Entity<PopupMenu>>,
     open: bool,
     position: Point<Pixels>,
+    /// Where a right press over a trigger armed it. The menu opens on the
+    /// release over the trigger that contains this point, so a press on one
+    /// trigger and a release on another (even one sharing this state) opens
+    /// nothing. Any later press drops it.
+    armed_at: Option<Point<Pixels>>,
     /// Registered on this element's dispatch node every frame and never
     /// focused, so the menu can resolve its shortcut hints against the
     /// trigger's key contexts on the frame it opens: GPUI looks a handle up in
@@ -152,6 +157,7 @@ impl Default for ContextMenuState {
                 menu_view: None,
                 open: false,
                 position: Default::default(),
+                armed_at: None,
                 trigger_focus_handle: None,
                 _subscription: None,
             })),
@@ -389,12 +395,36 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                 let shared_state = state.shared_state.clone();
 
                 let hitbox = hitbox.clone();
-                // When right mouse click, to build content menu, and show it at the mouse position.
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                // Any press drops an arm a lost release left behind; the
+                // pressed trigger arms itself again in the bubble phase.
+                window.on_mouse_event({
+                    let shared_state = shared_state.clone();
+                    let hitbox = hitbox.clone();
+                    move |event: &MouseDownEvent, phase, window, _| {
+                        if phase.capture() {
+                            shared_state.borrow_mut().armed_at = None;
+                        } else if phase.bubble()
+                            && event.button == MouseButton::Right
+                            && hitbox.is_hovered(window)
+                        {
+                            shared_state.borrow_mut().armed_at = Some(event.position);
+                        }
+                    }
+                });
+                // Open on the right release over the trigger that was pressed,
+                // like the app's other right-click actions, and show the menu
+                // at the release position.
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    let armed_here = shared_state
+                        .borrow()
+                        .armed_at
+                        .is_some_and(|at| hitbox.bounds.contains(&at));
                     if phase.bubble()
                         && event.button == MouseButton::Right
+                        && armed_here
                         && hitbox.is_hovered(window)
                     {
+                        shared_state.borrow_mut().armed_at = None;
                         // Capture the focused element to restore focus to on dismiss.
                         // If focus is still on the previous menu, keep its captured focus.
                         let previous_focus_handle = window.focused(cx).and_then(|focused| {
@@ -548,6 +578,12 @@ mod tests {
             click_count: 1,
             first_mouse: false,
         });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Right,
+            position: point(px(50.), px(70.)),
+            modifiers: Default::default(),
+            click_count: 1,
+        });
         // The menu entity is built in a deferred callback, then rendered
         // (which also focuses it) on the next draw.
         cx.run_until_parked();
@@ -697,6 +733,50 @@ mod tests {
         cx.update(|cx| cx.assert_no_new_leaks(&before));
     }
 
+    /// The menu opens on the right release over the pressed trigger only:
+    /// a press alone, or a press on one row and a release on another (rows
+    /// from one call site share the open state), opens nothing.
+    #[gpui::test]
+    fn opens_on_release_over_the_pressed_trigger_only(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let clicked = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let clicked = clicked.clone();
+            move |_, _| RowsRoot { clicked }
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(cx);
+
+        let (row_a, row_b) = (point(px(10.), px(10.)), point(px(10.), px(40.)));
+        cx.simulate_mouse_down(row_a, MouseButton::Right, Default::default());
+        draw(cx);
+        // Nothing is focused before a menu opens; an open menu takes focus.
+        assert!(
+            cx.update(|window, cx| window.focused(cx).is_none()),
+            "a press alone opens nothing"
+        );
+
+        cx.simulate_mouse_up(row_b, MouseButton::Right, Default::default());
+        draw(cx);
+        assert!(
+            cx.update(|window, cx| window.focused(cx).is_none()),
+            "a release on another row opens nothing"
+        );
+
+        cx.simulate_mouse_down(row_b, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(row_b, MouseButton::Right, Default::default());
+        draw(cx);
+        assert!(
+            cx.update(|window, cx| window.focused(cx).is_some()),
+            "press and release on one row open its menu"
+        );
+    }
+
     #[gpui::test]
     fn shortcut_hint_is_painted_on_the_frame_the_menu_opens(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -712,11 +792,16 @@ mod tests {
             window.draw(cx).clear(cx);
             assert!(window.focused(cx).is_none());
         });
+        cx.simulate_mouse_down(
+            point(px(10.), px(10.)),
+            MouseButton::Right,
+            Default::default(),
+        );
         let frames_before_open = frames.get();
 
-        // Right-click inside the tab; the menu is built in a deferred callback
+        // Release inside the tab; the menu is built in a deferred callback
         // and drawn on the frame that follows.
-        cx.simulate_mouse_down(
+        cx.simulate_mouse_up(
             point(px(10.), px(10.)),
             MouseButton::Right,
             Default::default(),
@@ -725,7 +810,7 @@ mod tests {
         assert_eq!(
             frames.get(),
             frames_before_open + 1,
-            "the press must be followed by exactly one frame for this to test the first one"
+            "the release must be followed by exactly one frame for this to test the first one"
         );
         assert!(
             cx.debug_bounds("kbd:ctrl-c").is_some(),

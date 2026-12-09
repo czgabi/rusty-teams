@@ -35,6 +35,11 @@ const FACE_OVERLAP: f32 = 6.;
 const POPOVER_WIDTH: f32 = 290.;
 const POPOVER_MAX_HEIGHT: f32 = 320.;
 const POPOVER_GAP: f32 = 4.;
+
+thread_local! {
+    /// Whether the right-pressed pill's popover was open at the press; the release over that pill acts on it.
+    static RIGHT_PRESS_FOUND_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 const TAB_HEIGHT: f32 = 26.;
 const ENTRY_HEIGHT: f32 = 48.;
 const ENTRY_AVATAR_SIZE: f32 = 32.;
@@ -180,9 +185,17 @@ fn pill(
         .child(pill_content(chip, background, directory))
         .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
         .when_some(toggle, |pill, (open, close, glyph, is_open)| {
+            // Toggles on the right release over the same pill, like the app's right-click menus. Whether the
+            // popover was open is taken at the press: the popover's press-outside close runs before the release.
             pill.on_mouse_down(MouseButton::Right, move |_, _, cx| {
                 cx.stop_propagation();
-                if is_open {
+                RIGHT_PRESS_FOUND_OPEN.set(is_open);
+            })
+            .on_aux_click(move |event, _, cx| {
+                if !event.is_right_click() {
+                    return;
+                }
+                if RIGHT_PRESS_FOUND_OPEN.get() {
                     close(cx);
                 } else {
                     open(&glyph, cx);
