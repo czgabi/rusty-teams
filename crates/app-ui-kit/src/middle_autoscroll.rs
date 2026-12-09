@@ -434,7 +434,13 @@ fn tick(this: &WeakEntity<Autoscroll>, generation: u64, window: &mut Window, cx:
         let wheel = ScrollWheelEvent {
             position: anchor,
             delta: ScrollDelta::Pixels(point(px(-dx), px(-dy))),
-            modifiers: window.modifiers(),
+            // Held Ctrl or Shift would turn the scroll into a zoom or a
+            // sideways scroll in views that read them; autoscroll only scrolls.
+            modifiers: Modifiers {
+                control: false,
+                shift: false,
+                ..window.modifiers()
+            },
             touch_phase: TouchPhase::Moved,
         };
         user_activity::synthetic(|| window.dispatch_event(PlatformInput::ScrollWheel(wheel), cx));
