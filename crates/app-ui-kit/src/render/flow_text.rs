@@ -641,6 +641,21 @@ impl FlowText {
     }
 }
 
+/// The link under `position`, from each fragment's layout and where it starts in the text.
+fn url_at(
+    layouts: &[(TextLayout, usize)],
+    links: &[(Range<usize>, String)],
+    position: Point<Pixels>,
+) -> Option<String> {
+    layouts.iter().find_map(|(layout, offset)| {
+        let index = layout.index_for_position(position).ok()?;
+        links
+            .iter()
+            .find(|(range, _)| range.contains(&(offset + index)))
+            .map(|(_, url)| url.clone())
+    })
+}
+
 impl Element for FlowText {
     type RequestLayoutState = FlowRequest;
     type PrepaintState = FlowPrepaint;
@@ -859,15 +874,7 @@ impl Element for FlowText {
                 let (tooltip_layouts, tooltip_links) = (hover_layouts.clone(), self.links.clone());
                 tooltip.paint(
                     &prepaint.hitbox,
-                    move |position| {
-                        tooltip_layouts.iter().find_map(|(layout, start)| {
-                            let index = layout.index_for_position(position).ok()?;
-                            tooltip_links
-                                .iter()
-                                .find(|(range, _)| range.contains(&(start + index)))
-                                .map(|(_, url)| url.clone())
-                        })
-                    },
+                    move |position| url_at(&tooltip_layouts, &tooltip_links, position),
                     window,
                 );
             }
@@ -896,27 +903,29 @@ impl Element for FlowText {
         if self.links.is_empty() {
             return;
         }
-        let links = std::mem::take(&mut self.links);
+        let links = Rc::new(std::mem::take(&mut self.links));
         let hitbox = prepaint.hitbox.clone();
-        let layouts: Vec<(TextLayout, usize)> = prepaint
+        let layouts: Rc<[(TextLayout, usize)]> = prepaint
             .fragments
             .iter()
             .map(|painted| (painted.layout.clone(), painted.fragment.range.start))
             .collect();
+        let (drag_layouts, drag_links) = (layouts.clone(), links.clone());
+        super::link_drag::listen(
+            &hitbox,
+            move |position| url_at(&drag_layouts, &drag_links, position),
+            window,
+        );
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if !phase.bubble() || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
                 return;
             }
-            if !TextSelection::selected_text(window, cx).is_empty() {
+            if super::link_drag::suppress_click()
+                || !TextSelection::selected_text(window, cx).is_empty()
+            {
                 return;
             }
-            let url = layouts.iter().find_map(|(layout, offset)| {
-                let index = layout.index_for_position(event.position).ok()?;
-                links
-                    .iter()
-                    .find(|(range, _)| range.contains(&(offset + index)))
-                    .map(|(_, url)| url.clone())
-            });
+            let url = url_at(&layouts, &links, event.position);
             if let Some(url) = url
                 && !open_profile_link(&url, event.position, cx)
             {

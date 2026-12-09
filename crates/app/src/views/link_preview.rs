@@ -92,6 +92,7 @@ pub fn link_preview_card(
         THUMB_WIDTH
     };
     let url = preview.url.clone();
+    let drag_area = app_ui_kit::render::link_drag_area(url.clone());
     let title = preview.title.clone().unwrap_or_else(|| preview.domain());
     let close_button = close.map(|close| {
         div()
@@ -107,6 +108,8 @@ pub fn link_preview_card(
             .cursor_pointer()
             .hover(|button| button.bg(theme::popup_hover()))
             .child(icon(IconName::Close, 14., theme::text_muted()))
+            // A press here is not one on the card: it must not start the card's link drag.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 close(window, cx);
@@ -157,6 +160,7 @@ pub fn link_preview_card(
                         .child(preview.domain()),
                 ),
         )
+        .child(drag_area)
         .children(close_button)
         .on_click(move |_, _, cx| app_ui_kit::render::hooks::open_link(&url, cx))
         .into_any_element()

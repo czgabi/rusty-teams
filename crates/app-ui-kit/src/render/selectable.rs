@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use super::blocks::{CODE_PADDING, EMOJI_PLACEHOLDER};
 use super::hooks::{open_link, open_profile_link};
+use super::link_drag;
 use super::link_tooltip::LinkTooltip;
 
 /// No-break space: it stays on the last word's line (GPUI wraps it as glue), and Google Sans Flex has it,
@@ -510,13 +511,19 @@ impl Element for SelectableRichText {
         if self.links.is_empty() {
             return;
         }
-        let links = std::mem::take(&mut self.links);
+        let links = Rc::new(std::mem::take(&mut self.links));
+        let (drag_layout, drag_links) = (layout.clone(), links.clone());
+        link_drag::listen(
+            hitbox,
+            move |position| link_at(&drag_layout, &drag_links, position),
+            window,
+        );
         let hitbox = hitbox.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if !phase.bubble() || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
                 return;
             }
-            if !TextSelection::selected_text(window, cx).is_empty() {
+            if link_drag::suppress_click() || !TextSelection::selected_text(window, cx).is_empty() {
                 return;
             }
             if let Some(url) = link_at(&layout, &links, event.position)
