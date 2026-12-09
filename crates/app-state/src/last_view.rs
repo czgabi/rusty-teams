@@ -22,9 +22,6 @@ const LAST_VIEW_KEY: &str = "ui.last_view";
 const META_RETURN_TO_LAST_VIEW: &str = "ui.return_to_last_view";
 const USER_ID_KEY: &str = "me_user_id";
 
-/// The former name of [`SidebarTab`], kept for code written against it.
-pub type ViewTab = SidebarTab;
-
 /// The app the rail shows in the list column.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +40,60 @@ impl SidebarTab {
     /// page, so the conversation still selected behind them is not part of the view.
     pub fn shows_conversation(self) -> bool {
         !matches!(self, SidebarTab::Calendar | SidebarTab::Calls)
+    }
+}
+
+/// When the effects of a tab a start returned to run (marking activity seen, refreshing call
+/// history): once the user can see the window, never while a start hidden in the tray hides it.
+/// The window is shown and active for a moment before such a start hides it, so a hidden start
+/// waits for the hide ([`TabEntry::hidden`]) and then for a real activation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TabEntry {
+    #[default]
+    Done,
+    /// A visible start: the first frame or activation while the window is active.
+    OnActive,
+    /// A start hidden in the tray, before the window was hidden.
+    BeforeHide,
+    /// A start hidden in the tray, after the hide: only an activation.
+    OnActivation,
+}
+
+/// What [`TabEntry::due`] is asked on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMoment {
+    Render,
+    Activation,
+}
+
+impl TabEntry {
+    pub fn pending(starts_hidden: bool) -> TabEntry {
+        if starts_hidden {
+            TabEntry::BeforeHide
+        } else {
+            TabEntry::OnActive
+        }
+    }
+
+    /// The start hid the window in the tray.
+    pub fn hidden(&mut self) {
+        if *self == TabEntry::BeforeHide {
+            *self = TabEntry::OnActivation;
+        }
+    }
+
+    /// Whether the effects run now; `true` once.
+    pub fn due(&mut self, moment: WindowMoment, active: bool) -> bool {
+        let due = active
+            && match self {
+                TabEntry::OnActive => true,
+                TabEntry::OnActivation => moment == WindowMoment::Activation,
+                TabEntry::Done | TabEntry::BeforeHide => false,
+            };
+        if due {
+            *self = TabEntry::Done;
+        }
+        due
     }
 }
 
@@ -540,6 +591,34 @@ mod tests {
         let mut channels_tab = state_with(&saved, Some(ME));
         channels_tab.start_on_channels = true;
         assert_eq!(channels_tab.restorable_view(), None);
+    }
+
+    #[test]
+    fn a_visible_start_runs_the_tab_effects_on_the_first_active_frame_once() {
+        let mut entry = TabEntry::pending(false);
+        assert!(!entry.due(WindowMoment::Render, false));
+        assert!(entry.due(WindowMoment::Render, true));
+        assert!(!entry.due(WindowMoment::Render, true));
+        assert!(!entry.due(WindowMoment::Activation, true));
+        let mut entry = TabEntry::pending(false);
+        assert!(entry.due(WindowMoment::Activation, true));
+        assert_eq!(entry, TabEntry::Done);
+    }
+
+    #[test]
+    fn a_hidden_start_runs_them_only_on_an_activation_after_the_hide() {
+        let mut entry = TabEntry::pending(true);
+        // Shown and active for a moment before the hide.
+        assert!(!entry.due(WindowMoment::Render, true));
+        assert!(!entry.due(WindowMoment::Activation, true));
+        entry.hidden();
+        assert!(!entry.due(WindowMoment::Render, true));
+        assert!(!entry.due(WindowMoment::Activation, false));
+        assert!(entry.due(WindowMoment::Activation, true));
+        assert!(!entry.due(WindowMoment::Activation, true));
+        let mut done = TabEntry::Done;
+        done.hidden();
+        assert!(!done.due(WindowMoment::Activation, true));
     }
 
     #[test]

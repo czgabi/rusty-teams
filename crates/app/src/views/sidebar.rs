@@ -535,9 +535,9 @@ impl SidebarView {
     }
 
     /// A start that returns to the last view (`AppShell::resume_saved_view`): shows `tab` without
-    /// opening a conversation and without its effects (marking activity seen, loading the calendar
-    /// or call history); [`Self::enter_tab`] runs those once the window is first active. `false`
-    /// when this org or build has no such tab.
+    /// opening a conversation. The calendar loads at once; the effects that change read state or
+    /// ask the service (marking activity seen, refreshing call history) wait for
+    /// [`Self::enter_tab`] once the user can see the window. `true` when such effects wait.
     pub fn resume_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) -> bool {
         if !self.tab_available(tab, cx) {
             return false;
@@ -548,7 +548,14 @@ impl SidebarView {
             cx.emit(SidebarEvent::TabChanged);
             cx.notify();
         }
-        true
+        match tab {
+            SidebarTab::Calendar => {
+                self.state.update(cx, |state, cx| state.open_calendar(cx));
+                false
+            }
+            SidebarTab::Activity | SidebarTab::Calls => true,
+            SidebarTab::Chats | SidebarTab::Channels | SidebarTab::Agents => false,
+        }
     }
 
     fn tab_available(&self, tab: SidebarTab, cx: &App) -> bool {

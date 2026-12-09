@@ -249,7 +249,7 @@ pub struct AppShell {
     history_press_closes_menu: bool,
     _history_observations: [Subscription; 2],
     /// A start returned to a tab whose effects wait for the window to be active (`resume_saved_view`).
-    tab_entry_pending: bool,
+    tab_entry: crate::last_view::TabEntry,
     open_target: Option<OpenTarget>,
     update: UpdateStatus,
     splash: Splash,
@@ -502,9 +502,7 @@ impl AppShell {
         });
         let activation_observation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                if this.tab_entry_pending {
-                    cx.notify();
-                }
+                this.enter_resumed_tab(crate::last_view::WindowMoment::Activation, true, cx);
                 this.state
                     .update(cx, |state, cx| state.refresh_calendar(cx));
             } else {
@@ -567,7 +565,7 @@ impl AppShell {
             history_record_queued: false,
             history_press_closes_menu: false,
             _history_observations: history_observations,
-            tab_entry_pending: false,
+            tab_entry: Default::default(),
             open_target,
             update: UpdateStatus::UpToDate,
             splash: Splash::default(),
@@ -586,12 +584,18 @@ impl AppShell {
         // Any start target wins over the last view: `--open-conversation` (a toast of another
         // org), `--open`, `--open-channel`, and `--type`/`--reply-last`, which act on the chat
         // `--open` names. A window reopened from the tray keeps what this run shows.
+        let starts_hidden = !reopened
+            && shell
+                .notifications
+                .read(cx)
+                .startup()
+                .starts_hidden(startup.launched_by_autostart);
         if !reopened
             && shell.open_target.is_none()
             && startup.composer_text.is_none()
             && !startup.reply_to_last
         {
-            shell.resume_saved_view(cx);
+            shell.resume_saved_view(starts_hidden, cx);
         }
         shell.apply_open_target(cx);
         shell
@@ -604,19 +608,14 @@ impl AppShell {
             switcher_query,
             composer_text,
             reply_to_last,
-            launched_by_autostart,
+            launched_by_autostart: _,
         } = startup;
-        if !reopened
-            && shell
-                .notifications
-                .read(cx)
-                .startup()
-                .starts_hidden(launched_by_autostart)
-        {
+        if starts_hidden {
             cx.defer_in(window, |this, window, cx| {
                 this.notifications.update(cx, |notifications, cx| {
                     notifications.start_in_background(window, cx)
-                })
+                });
+                this.tab_entry.hidden();
             });
         }
         if let Some(query) = switcher_query {
@@ -734,18 +733,34 @@ impl AppShell {
 
     /// Returns to where the last run of this org left off (an org switch restarts the app, ADR
     /// 0017), before the first frame, so a warm start already shows that conversation. The tab's
-    /// own effects (e.g. marking activity seen) wait until the window is first active, so a start
-    /// hidden in the tray does not count unseen activity as seen.
-    fn resume_saved_view(&mut self, cx: &mut Context<Self>) {
+    /// effects that change read state (marking activity seen) wait until the user can see the
+    /// window ([`crate::last_view::TabEntry`]), so a start hidden in the tray does not count
+    /// unseen activity as seen.
+    fn resume_saved_view(&mut self, starts_hidden: bool, cx: &mut Context<Self>) {
         let Some(view) = self.state.read(cx).restorable_view() else {
             return;
         };
         let tab = view.tab;
         self.state
             .update(cx, |state, cx| state.resume_view(view, cx));
-        self.tab_entry_pending = self
+        if self
             .sidebar
-            .update(cx, |sidebar, cx| sidebar.resume_tab(tab, cx));
+            .update(cx, |sidebar, cx| sidebar.resume_tab(tab, cx))
+        {
+            self.tab_entry = crate::last_view::TabEntry::pending(starts_hidden);
+        }
+    }
+
+    fn enter_resumed_tab(
+        &mut self,
+        moment: crate::last_view::WindowMoment,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab_entry.due(moment, active) {
+            let sidebar = self.sidebar.clone();
+            cx.defer(move |cx| sidebar.update(cx, |sidebar, cx| sidebar.enter_tab(cx)));
+        }
     }
 
     fn apply_open_target(&mut self, cx: &mut Context<Self>) {
@@ -1564,11 +1579,11 @@ fn sidebar_resize_handle(
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.tab_entry_pending && window.is_window_active() {
-            self.tab_entry_pending = false;
-            let sidebar = self.sidebar.clone();
-            cx.defer(move |cx| sidebar.update(cx, |sidebar, cx| sidebar.enter_tab(cx)));
-        }
+        self.enter_resumed_tab(
+            crate::last_view::WindowMoment::Render,
+            window.is_window_active(),
+            cx,
+        );
         let open_dialogs = [
             self.state.read(cx).task_dialog.is_some(),
             self.forward_dialog.is_some(),
