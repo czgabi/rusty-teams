@@ -7,6 +7,7 @@ pub mod reaction_proposal_pill;
 pub mod render;
 pub mod scroll_edge;
 pub mod settings_controls;
+pub mod sidebar_width;
 pub mod spinner;
 pub mod widgets;
 

@@ -282,6 +282,8 @@ fn main() {
     app_base::linux_fonts::hide_system_color_emoji();
     let mut sign_out_notice = None;
     if !arguments.demo && arguments.database.is_none() {
+        // Demo and `--database` runs keep app-wide settings in their own cache (ADR 0034).
+        app_base::app_settings::enable();
         let relaunch_value = std::env::var(updater::RELAUNCH_ENV).ok();
         if let Some(value) = &relaunch_value {
             updater::wait_for_previous_exit(value);

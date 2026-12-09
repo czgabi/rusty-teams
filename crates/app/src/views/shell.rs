@@ -54,8 +54,9 @@ use crate::theme;
 use crate::updater::{self, IdleInputs, UpdateStatus};
 use crate::user_activity::{self, UserInput};
 use crate::window_corners::WindowCorners as _;
-use app_ui_kit::layout::{ISLAND_GAP, SIDEBAR_WIDTH};
+use app_ui_kit::layout::{ISLAND_GAP, RAIL_WIDTH, SIDEBAR_WIDTH};
 use app_ui_kit::render::hooks::RenderHooks;
+use app_ui_kit::sidebar_width;
 use gpui_kit::prelude::FluentBuilder as _;
 
 /// Whether the main window may close now: not when it went into the tray natively (Windows) or a
@@ -231,6 +232,14 @@ pub struct AppShell {
     settings_dialog: Option<Entity<SettingsDialog>>,
     profile_card: Option<Entity<ProfileCard>>,
     focus_handle: FocusHandle,
+    /// Width the user gave the list column; drawn narrower when the window has no room for it.
+    sidebar_width: f32,
+    saved_sidebar_width: f32,
+    /// App-wide settings file the width is kept in; `None` in demo and `--database` runs, which
+    /// keep it in their cache.
+    sidebar_width_file: Option<std::path::PathBuf>,
+    /// While the divider is dragged: how far right of the column's edge the pointer grabbed it.
+    sidebar_grab: Option<f32>,
     open_target: Option<OpenTarget>,
     update: UpdateStatus,
     splash: Splash,
@@ -492,6 +501,15 @@ impl AppShell {
         });
         let closing = notifications.clone();
         window.on_window_should_close(cx, move |_, cx| main_window_may_close(&closing, cx));
+        let sidebar_width_file = app_base::app_settings::path();
+        let sidebar_width =
+            sidebar_width::load(&state.read(cx).store, sidebar_width_file.as_deref());
+        // A drag that ended right before quitting is saved on the next render, which may not come.
+        cx.on_app_quit(|this, cx| {
+            this.save_sidebar_width(cx);
+            async {}
+        })
+        .detach();
         // Cold start (ADR 0031): no account context and no existing Work browser profile yet,
         // so ask for an email before any browser/backend starts.
         let email_prompt = state
@@ -523,6 +541,10 @@ impl AppShell {
             settings_dialog: None,
             profile_card: None,
             focus_handle,
+            sidebar_width,
+            saved_sidebar_width: sidebar_width,
+            sidebar_width_file,
+            sidebar_grab: None,
             open_target,
             update: UpdateStatus::UpToDate,
             splash: Splash::default(),
@@ -1097,6 +1119,35 @@ impl AppShell {
         self.splash.render(&phase, way_home, corners, cx)
     }
 
+    /// The list column's width for this frame: refit to the window on every render, so a
+    /// resize, a zoom step or a move to a monitor of another scale never squeezes the main area.
+    /// A finished drag is saved here rather than on every mouse move.
+    fn fitted_sidebar_width(&mut self, window: &Window, cx: &App) -> f32 {
+        if !cx.has_active_drag() {
+            self.sidebar_grab = None;
+            self.save_sidebar_width(cx);
+        }
+        let width = sidebar_width::fit(self.sidebar_width, f32::from(window.viewport_size().width));
+        sidebar_width::set_current(width);
+        width
+    }
+
+    fn save_sidebar_width(&mut self, cx: &App) {
+        if self.saved_sidebar_width != self.sidebar_width {
+            self.saved_sidebar_width = self.sidebar_width;
+            sidebar_width::save(
+                &self.state.read(cx).store,
+                self.sidebar_width_file.as_deref(),
+                self.sidebar_width,
+            );
+        }
+    }
+
+    fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_width = SIDEBAR_WIDTH;
+        cx.notify();
+    }
+
     fn islands(
         &self,
         show_sidebar: bool,
@@ -1104,14 +1155,29 @@ impl AppShell {
         quick_view_open: bool,
         calls_open: bool,
         manage_team_open: bool,
-        cx: &App,
+        sidebar_width: f32,
+        cx: &Context<Self>,
     ) -> Div {
         h_flex()
             .debug_selector(|| "shell/islands".into())
             .flex_1()
             .min_h_0()
             .w_full()
-            .when(show_sidebar, |islands| islands.gap(px(ISLAND_GAP)))
+            .relative()
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<SidebarResize>, _, cx| {
+                    let edge = event.event.position.x - event.bounds.left() - px(RAIL_WIDTH);
+                    // Kept unfitted: a narrow window must not overwrite a wider preference.
+                    // The render fits it to the window.
+                    let width = sidebar_width::clamp(
+                        f32::from(edge) - this.sidebar_grab.unwrap_or_default(),
+                    );
+                    if width != this.sidebar_width {
+                        this.sidebar_width = width;
+                        cx.notify();
+                    }
+                }),
+            )
             .pr(px(ISLAND_GAP))
             .pb(px(ISLAND_GAP))
             .child(h_flex().h_full().flex_none().child(self.rail.clone()).when(
@@ -1120,13 +1186,16 @@ impl AppShell {
                     group.child(
                         self.sidebar.clone().cached(
                             StyleRefinement::default()
-                                .w(px(SIDEBAR_WIDTH))
+                                .w(px(sidebar_width))
                                 .h_full()
                                 .flex_none(),
                         ),
                     )
                 },
             ))
+            .when(show_sidebar, |islands| {
+                islands.child(div().w(px(ISLAND_GAP)).h_full().flex_none())
+            })
             .child(match () {
                 _ if calls_open => self
                     .calls_page
@@ -1150,7 +1219,68 @@ impl AppShell {
                     .into_any_element(),
                 _ => hosted_conversation(self.conversation.clone(), cx).into_any_element(),
             })
+            .when(show_sidebar, |islands| {
+                islands.child(sidebar_resize_handle(
+                    sidebar_width,
+                    self.sidebar_grab.is_some(),
+                    cx,
+                ))
+            })
     }
+}
+
+/// Drag payload of the divider between the list column and the main area.
+struct SidebarResize;
+
+/// Width of the divider's hit area. It starts at the list column's edge, so it stays off the
+/// list's scrollbar, covers the gap and reaches a few pixels into the main area's left padding.
+const RESIZE_HIT_WIDTH: f32 = 10.;
+const RESIZE_LINE_WIDTH: f32 = 2.;
+
+/// The divider between the list column and the main area: dragging it sets the column's width,
+/// a double-click puts the default back. Laid over the gap after the main area, so it sits on
+/// top of the main area's edge.
+fn sidebar_resize_handle(
+    sidebar_width: f32,
+    dragging: bool,
+    cx: &Context<AppShell>,
+) -> Stateful<Div> {
+    let shell = cx.entity().downgrade();
+    div()
+        .id("sidebar-resize-handle")
+        .debug_selector(|| "shell/islands/sidebar-resize".into())
+        .group("sidebar-resize-handle")
+        .absolute()
+        .top_0()
+        .bottom(px(ISLAND_GAP))
+        .left(px(RAIL_WIDTH + sidebar_width))
+        .w(px(RESIZE_HIT_WIDTH))
+        .flex()
+        .pl(px((ISLAND_GAP - RESIZE_LINE_WIDTH) / 2.))
+        .block_mouse_except_scroll()
+        .cursor_col_resize()
+        .on_drag(SidebarResize, move |_, grab, _, cx| {
+            cx.stop_propagation();
+            let _ = shell.update(cx, |this, cx| {
+                this.sidebar_grab = Some(f32::from(grab.x));
+                cx.notify();
+            });
+            cx.new(|_| EmptyView)
+        })
+        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+            if event.click_count() >= 2 {
+                this.reset_sidebar_width(cx);
+            }
+        }))
+        .child(
+            div()
+                .w(px(RESIZE_LINE_WIDTH))
+                .h_full()
+                .rounded(px(1.))
+                // group_hover is not applied while a drag is active.
+                .when(dragging, |line| line.bg(theme::border()))
+                .group_hover("sidebar-resize-handle", |line| line.bg(theme::border())),
+        )
 }
 
 impl Render for AppShell {
@@ -1205,6 +1335,7 @@ impl Render for AppShell {
         let calendar_open = calendar_tab;
         let calls_open = calls_tab;
         let show_sidebar = !calendar_open && !calls_open;
+        let sidebar_width = self.fitted_sidebar_width(window, cx);
         self.sync_shown(calendar_open, calls_open, cx);
         let state = self.state.read(cx);
         let quick_view_open = chats_tab && state.quick_view.is_some();
@@ -1485,6 +1616,7 @@ impl Render for AppShell {
                             quick_view_open,
                             calls_open,
                             manage_team_open,
+                            sidebar_width,
                             cx,
                         ),
                         &self.splash,
