@@ -13,6 +13,7 @@ use super::COMPOSER_STACKED_ACTIONS_TAG;
 use super::LINK_PREVIEW_DEBOUNCE;
 use super::SEND_DIVIDER_HEIGHT;
 use super::STACKED_ACTIONS_WIDTH;
+use super::{REPLY_FLASH, REPLY_FLASH_TINT};
 
 use super::super::actions::{
     COMPOSER_KEY_CONTEXT, DeleteTable, DeleteTableColumn, DeleteTableRow, EditLastMessage,
@@ -235,8 +236,27 @@ impl Composer {
     }
     pub(super) fn render_reply_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let reply = self.reply.as_ref()?;
+        let (flash_serial, flashed_at) = self.reply_flash;
+        let flashing = flashed_at.is_some_and(|at| at.elapsed() < REPLY_FLASH);
+        let flash = (flashing && !cx.reduce_motion()).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(theme::radius(10.))
+                .with_animation(
+                    ElementId::Name(format!("reply-flash-{flash_serial}").into()),
+                    Animation::new(REPLY_FLASH).with_easing(ease_out_quint()),
+                    |layer, delta| {
+                        layer.bg(theme::accent().opacity(REPLY_FLASH_TINT * (1. - delta)))
+                    },
+                )
+        });
         Some(
             h_flex()
+                .relative()
+                .children(flash)
                 .w_full()
                 .h(px(52.))
                 .mb(px(8.))
@@ -861,6 +881,9 @@ impl Render for Composer {
                     cx.stop_propagation();
                 } else if this.editing.is_some() {
                     this.cancel_edit(window, cx);
+                    cx.stop_propagation();
+                } else if this.reply.is_some() {
+                    this.set_reply(None, cx);
                     cx.stop_propagation();
                 }
             }))

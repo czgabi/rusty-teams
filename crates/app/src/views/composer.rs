@@ -101,6 +101,8 @@ const DEMO_UPLOAD_STEP: Duration = Duration::from_millis(120);
 const DEMO_FAILURE_STEP: u8 = 6;
 const HISTORY_LIMIT: usize = 200;
 const PASTE_HINT_DURATION: Duration = Duration::from_secs(4);
+const REPLY_FLASH: Duration = Duration::from_millis(220);
+const REPLY_FLASH_TINT: f32 = 0.22;
 const IMAGE_TOKEN_PREFIX: &str = "image-";
 
 pub fn bind_keys(cx: &mut App) {
@@ -200,6 +202,9 @@ pub struct Composer {
     conversation_id: Option<String>,
     inline: bool,
     reply: Option<ReplyPreview>,
+    /// Counts reply target changes and when the last one was; the reply strip flashes once per change, not when a
+    /// restored draft brings the strip back.
+    reply_flash: (u64, Option<Instant>),
     editing: Option<EditPreview>,
     mention_inputs: HashMap<String, MentionInput>,
     mention_counter: usize,
@@ -335,6 +340,7 @@ impl Composer {
             conversation_id: None,
             inline: false,
             reply: None,
+            reply_flash: (0, None),
             editing: None,
             mention_inputs: HashMap::new(),
             mention_counter: 0,
@@ -1002,12 +1008,23 @@ impl Composer {
     /// The draft's images follow the user into this chat; any other switch clears the tray.
 
     pub fn set_reply(&mut self, reply: Option<ReplyPreview>, cx: &mut Context<Self>) {
+        if reply.is_some()
+            && reply.as_ref().map(|reply| &reply.message_id)
+                != self.reply.as_ref().map(|reply| &reply.message_id)
+        {
+            self.reply_flash = (self.reply_flash.0 + 1, Some(Instant::now()));
+        }
         self.reply = reply;
         if self.reply.is_some() {
             self.editing = None;
         }
         self.schedule_draft_save(cx);
         cx.notify();
+    }
+
+    /// The message the reply strip quotes.
+    pub fn reply_target_id(&self) -> Option<&str> {
+        self.reply.as_ref().map(|reply| reply.message_id.as_str())
     }
 
     pub fn begin_edit(&mut self, draft: Outgoing, window: &mut Window, cx: &mut Context<Self>) {

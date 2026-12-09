@@ -124,6 +124,29 @@ impl ConversationView {
             composer.focus(window, cx);
         });
     }
+    /// Right-click reply: on the message already quoted it drops the quote and keeps the text, on any other
+    /// message it quotes that one instead.
+    pub(super) fn toggle_reply(
+        &mut self,
+        message_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = if self.in_feed() {
+            self.reply_composer
+                .clone()
+                .filter(|_| self.reply_root.is_some())
+        } else {
+            Some(self.composer.clone())
+        };
+        if let Some(composer) = composer
+            && composer.read(cx).reply_target_id() == Some(message_id)
+        {
+            composer.update(cx, |composer, cx| composer.set_reply(None, cx));
+            return;
+        }
+        self.begin_reply(message_id, window, cx);
+    }
     pub(super) fn clear_pending(&mut self) {
         self.pending.clear();
         self.pending_outgoing.clear();

@@ -6,6 +6,7 @@ use super::account::{DENSITY, ENTER_KEY, account_select};
 use super::rows::{caption, toggle_row};
 use crate::app_state::AppState;
 use crate::theme;
+use app_base::ui_locale::tr;
 
 const MARKDOWN_DETAIL: &str = "Use mark-down language to define the structure and appearance of messages. Your formatting will take effect once you send your message. When this is on, the formatting options menu won't be visible.";
 const ACTIONS_DETAIL: &str = "Reactions and More options appear when you right click a message instead of when you point at it.";
@@ -17,8 +18,14 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
     let settings = state.account_chat_settings();
     let markdown_mode = state.markdown_mode;
     let actions_on_right_click = state.actions_on_right_click;
-    let (section_app, markdown_app, receipts_app, actions_app) =
-        (app.clone(), app.clone(), app.clone(), app.clone());
+    let right_click_reply = state.right_click_reply;
+    let (section_app, markdown_app, receipts_app, actions_app, reply_app) = (
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+        app.clone(),
+    );
     v_flex()
         .w_full()
         .child(caption("CHAT LIST"))
@@ -82,6 +89,20 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
             .on_click(move |_, _, cx| {
                 actions_app.update(cx, |state, cx| {
                     state.set_actions_on_right_click(!actions_on_right_click, cx)
+                })
+            }),
+        )
+        .child(
+            toggle_row(
+                "settings-right-click-reply",
+                tr("settings.chats.right_click_reply"),
+                tr("settings.chats.right_click_reply_detail"),
+                theme::text_muted(),
+                right_click_reply,
+            )
+            .on_click(move |_, _, cx| {
+                reply_app.update(cx, |state, cx| {
+                    state.set_right_click_reply(!right_click_reply, cx)
                 })
             }),
         )

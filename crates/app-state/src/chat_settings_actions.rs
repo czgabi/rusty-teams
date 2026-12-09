@@ -11,6 +11,7 @@ use crate::runtime;
 
 const META_MARKDOWN_MODE: &str = "compose.markdown_mode";
 const META_ACTIONS_ON_RIGHT_CLICK: &str = "chat.message_actions_on_right_click";
+const META_RIGHT_CLICK_REPLY: &str = "chat.right_click_reply";
 
 pub fn stored_markdown_mode(store: &Store) -> bool {
     store.meta(META_MARKDOWN_MODE).ok().flatten().as_deref() == Some("true")
@@ -23,6 +24,11 @@ pub fn stored_actions_on_right_click(store: &Store) -> bool {
         .flatten()
         .as_deref()
         == Some("true")
+}
+
+/// Own setting, off like Teams: a right-click on a message starts a reply while message actions stay on hover.
+pub fn stored_right_click_reply(store: &Store) -> bool {
+    store.meta(META_RIGHT_CLICK_REPLY).ok().flatten().as_deref() == Some("true")
 }
 
 /// Teams shows no read state at all while the own read receipts setting is off.
@@ -108,6 +114,16 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_right_click_reply(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.right_click_reply = enabled;
+        let _ = self.store.set_meta(
+            META_RIGHT_CLICK_REPLY,
+            if enabled { "true" } else { "false" },
+        );
+        cx.emit(AppEvent::ChatSettings);
+        cx.notify();
+    }
+
     pub fn chat_desktop_notifications(&self, chat_id: &str) -> DesktopNotifications {
         match &self.engine {
             Some(engine) => engine.chat_desktop_notifications(chat_id),
@@ -178,6 +194,16 @@ mod tests {
         assert!(!stored_actions_on_right_click(&store));
         store.set_meta(META_ACTIONS_ON_RIGHT_CLICK, "true").unwrap();
         assert!(stored_actions_on_right_click(&store));
+    }
+
+    #[test]
+    fn right_click_reply_is_a_local_setting_that_starts_off() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!stored_right_click_reply(&store));
+        store.set_meta(META_RIGHT_CLICK_REPLY, "true").unwrap();
+        assert!(stored_right_click_reply(&store));
+        store.set_meta(META_RIGHT_CLICK_REPLY, "false").unwrap();
+        assert!(!stored_right_click_reply(&store));
     }
 
     #[test]
