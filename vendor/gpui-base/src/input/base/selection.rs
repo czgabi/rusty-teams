@@ -7,7 +7,7 @@ use sum_tree::Bias;
 
 use super::cursor::CursorSelection;
 use super::{InputBaseState, RopeExt as _};
-use crate::text_boundary::word_range_from_chars;
+use crate::text_boundary::word_range_at;
 
 /// Unique identifier for a cursor/selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
@@ -117,14 +117,16 @@ impl TextSelector {
     /// Returns the start and end offsets of the selected word.
     pub(crate) fn word_range(text: &Rope, offset: usize) -> Option<Range<usize>> {
         let offset = text.clip_offset(offset, Bias::Left);
-        let Some(char) = text.char_at(offset) else {
-            return None;
-        };
+        if text.char_at(offset)? == '\n' {
+            return Some(offset..offset + 1);
+        }
 
-        let end = offset + char.len_utf8();
-        let prev_chars = text.chars_at(offset).reversed().take(128);
-        let next_chars = text.chars_at(end).take(128);
-        Some(word_range_from_chars(offset, char, prev_chars, next_chars))
+        // Segment only the line around the offset, by the rule Ctrl+arrows use.
+        let row = text.offset_to_point(offset).row;
+        let start = text.line_start_offset(row);
+        let line = text.slice(start..text.line_end_offset(row)).to_string();
+        let range = word_range_at(&line, offset - start)?;
+        Some(start + range.start..start + range.end)
     }
 }
 
