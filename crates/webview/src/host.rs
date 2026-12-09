@@ -45,6 +45,11 @@ const GUEST_CHECK_MS: u32 = 500;
 /// Checks in a row that see the guest token before the window hides, as on Linux.
 const GUEST_READY_CHECKS: u32 = 4;
 const GUEST_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const FULL_APP_TIMER: usize = 5;
+/// The full Teams app loads this long after a parked start, once the first sync had the CPU.
+const FULL_APP_DELAY_MS: u32 = 10_000;
+const FULL_APP_RETRY_MS: u32 = 1_000;
+const MAX_FULL_APP_WAITS: u32 = 5;
 const LOGIN_PROMPT_INTERVAL: Duration = Duration::from_secs(600);
 const WINDOW_WIDTH: i32 = 1100;
 const WINDOW_HEIGHT: i32 = 800;
@@ -89,6 +94,7 @@ pub(crate) struct Shared {
     calls: RefCell<CallTally>,
     busy_checks: Cell<u32>,
     guest: RefCell<Option<GuestWait>>,
+    full_app_waits: Cell<u32>,
 }
 
 thread_local! {
@@ -162,6 +168,7 @@ fn run(
         calls: RefCell::new(CallTally::default()),
         busy_checks: Cell::new(0),
         guest: RefCell::new(None),
+        full_app_waits: Cell::new(0),
     });
     SHARED.with(|slot| *slot.borrow_mut() = Some(shared.clone()));
     load(&shared);
@@ -213,11 +220,38 @@ static FIRST_PAGE_LOADED: AtomicBool = AtomicBool::new(false);
 /// `load` runs again after a host restart; only the first ready is a startup milestone.
 static FIRST_READY: AtomicBool = AtomicBool::new(false);
 
+/// With a profile from an earlier run, Teams starts on its park page: the MSAL cache there is
+/// enough for tokens, so sync does not wait for the full web app, which loads a little later.
+/// Without a usable cache the session finds no token and wakes the tab onto the full app.
 fn load(shared: &Rc<Shared>) {
-    match create_views(shared, |app| app.start_url(false)) {
+    let parked =
+        shared.config.user_data_folder.exists() && shared.windows.contains_key(&App::Teams);
+    if parked {
+        shared.sleep.borrow_mut().starting(App::Teams);
+    }
+    let first_url = |app: App| {
+        if parked && app == App::Teams {
+            app.park_url(false)
+        } else {
+            app.start_url(false)
+        }
+    };
+    match create_views(shared, first_url) {
         Ok(()) => {
             if !FIRST_READY.swap(true, Ordering::Relaxed) {
                 (shared.config.log)("perf: webview2 ready");
+            }
+            if parked {
+                (shared.config.log)("webview2: Teams starts on its park page");
+                shared.full_app_waits.set(0);
+                unsafe {
+                    SetTimer(
+                        Some(shared.windows[&App::Teams]),
+                        FULL_APP_TIMER,
+                        FULL_APP_DELAY_MS,
+                        None,
+                    )
+                };
             }
             shared.state.send_modify(|state| {
                 state.ready = true;
@@ -469,6 +503,37 @@ fn source_of(webview: &ICoreWebView2) -> String {
     match unsafe { webview.Source(&mut source) } {
         Ok(()) => take_pwstr(source),
         Err(_) => String::new(),
+    }
+}
+
+/// Loads the full Teams app on a tab that started parked. A sign-in, a wake or a guest sign-in
+/// that moved the tab on already did it.
+fn load_full_app(shared: &Shared, app: App) {
+    if shared.sleep.borrow().asleep() || !app.is_park_url(&current_url(shared, app)) {
+        return;
+    }
+    let Some(webview) = webview_of(shared, app) else {
+        return;
+    };
+    // The navigation ends the page context of a running call, as parking does.
+    let waits = shared.full_app_waits.get();
+    if shared.park_gate.borrow().in_flight(app) > 0 && waits < MAX_FULL_APP_WAITS {
+        shared.full_app_waits.set(waits + 1);
+        unsafe {
+            SetTimer(
+                Some(shared.windows[&app]),
+                FULL_APP_TIMER,
+                FULL_APP_RETRY_MS,
+                None,
+            )
+        };
+        return;
+    }
+    (shared.config.log)("perf: webview2 full Teams app loading");
+    shared.sleep.borrow_mut().starting(app);
+    set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+    unsafe {
+        let _ = webview.Navigate(&HSTRING::from(app.start_url(false)));
     }
 }
 
@@ -968,6 +1033,14 @@ extern "system" fn window_procedure(
             }
         }
         WM_TIMER if wparam.0 == GUEST_TIMER => check_guest_sign_in(&shared),
+        WM_TIMER if wparam.0 == FULL_APP_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(window), FULL_APP_TIMER);
+            }
+            if let Some(app) = app_of(&shared, window) {
+                load_full_app(&shared, app);
+            }
+        }
         WM_CLOSE => {
             unsafe {
                 let _ = ShowWindow(window, SW_HIDE);

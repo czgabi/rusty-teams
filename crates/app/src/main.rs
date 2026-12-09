@@ -589,6 +589,7 @@ fn main() {
                 agents::install(state.clone(), cx);
                 agent_direct::install(state.clone(), cx);
             }
+            diagnostics::milestone(format_args!("agents installed"));
             cx.set_global(crate::LiveWindowPlacement(window_placement::current));
             if let Some(previous) = handover {
                 take_over_after(previous, start_backend, cx);
@@ -646,10 +647,20 @@ fn main() {
                     let state = state.clone();
                     let store = state.read(cx).store.clone();
                     let options = main_window_options(&store, cx);
+                    static OPENING: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    diagnostics::milestone_once(&OPENING, format_args!("main window opening"));
                     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                        static NATIVE: std::sync::atomic::AtomicBool =
+                            std::sync::atomic::AtomicBool::new(false);
+                        diagnostics::milestone_once(&NATIVE, format_args!("native window ready"));
                         cx.new(|cx| {
                             window_placement::track_main_window(store, window, cx);
-                            AppShell::new(state, open_target, startup, window, cx)
+                            let shell = AppShell::new(state, open_target, startup, window, cx);
+                            static BUILT: std::sync::atomic::AtomicBool =
+                                std::sync::atomic::AtomicBool::new(false);
+                            diagnostics::milestone_once(&BUILT, format_args!("shell built"));
+                            shell
                         })
                     });
                     match opened {

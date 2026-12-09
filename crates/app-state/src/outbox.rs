@@ -486,32 +486,35 @@ impl AppState {
         }
     }
 
+    /// The outbox is read off the UI thread: this runs when the engine comes up, while sync writes.
     fn resend_outbox_via_engine(&mut self, engine: Arc<Engine>, cx: &mut Context<Self>) {
-        let Ok(records) = self.store.sending_outbox() else {
-            return;
-        };
-        let mut by_conversation: Vec<(String, Vec<OutboxRecord>)> = Vec::new();
-        let mut positions: HashMap<String, usize> = HashMap::new();
-        for record in records {
-            let position = *positions
-                .entry(record.conversation_id.clone())
-                .or_insert_with(|| {
-                    by_conversation.push((record.conversation_id.clone(), Vec::new()));
-                    by_conversation.len() - 1
-                });
-            by_conversation[position].1.push(record);
-        }
+        let store = self.store.clone();
         let (finished, mut finished_conversations) = tokio::sync::mpsc::unbounded_channel();
-        for (conversation_id, records) in by_conversation {
-            let (engine, finished) = (engine.clone(), finished.clone());
-            runtime::handle().spawn(async move {
-                for record in records {
-                    resend_record(&engine, record).await;
-                    let _ = finished.send(conversation_id.clone());
-                }
-            });
-        }
-        drop(finished);
+        runtime::handle().spawn(async move {
+            let Ok(records) = store.sending_outbox() else {
+                return;
+            };
+            let mut by_conversation: Vec<(String, Vec<OutboxRecord>)> = Vec::new();
+            let mut positions: HashMap<String, usize> = HashMap::new();
+            for record in records {
+                let position = *positions
+                    .entry(record.conversation_id.clone())
+                    .or_insert_with(|| {
+                        by_conversation.push((record.conversation_id.clone(), Vec::new()));
+                        by_conversation.len() - 1
+                    });
+                by_conversation[position].1.push(record);
+            }
+            for (conversation_id, records) in by_conversation {
+                let (engine, finished) = (engine.clone(), finished.clone());
+                runtime::handle().spawn(async move {
+                    for record in records {
+                        resend_record(&engine, record).await;
+                        let _ = finished.send(conversation_id.clone());
+                    }
+                });
+            }
+        });
         cx.spawn(async move |this, cx| {
             while let Some(conversation_id) = finished_conversations.recv().await {
                 this.update(cx, |state, cx| state.outbox_changed(conversation_id, cx))

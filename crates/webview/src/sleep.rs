@@ -135,6 +135,11 @@ impl<C> Sleep<C> {
         }
     }
 
+    /// Calls for `app` wait until its next page has loaded, e.g. the park page at start.
+    pub(crate) fn starting(&mut self, app: App) {
+        self.loading.insert(app);
+    }
+
     pub(crate) fn loaded(&mut self, app: App) -> Vec<C> {
         self.loading.remove(&app);
         self.queued.remove(&app).unwrap_or_default()
@@ -260,5 +265,14 @@ mod tests {
         assert_eq!(sleep.admit(App::Teams, 3), None);
         assert_eq!(sleep.reset(), vec![3]);
         assert_eq!(sleep.admit(App::Teams, 5), Some(5));
+    }
+
+    #[test]
+    fn calls_wait_for_a_starting_page() {
+        let mut sleep: Sleep<u32> = Sleep::default();
+        sleep.starting(App::Teams);
+        assert_eq!(sleep.admit(App::Teams, 1), None);
+        assert_eq!(sleep.loaded(App::Teams), vec![1]);
+        assert_eq!(sleep.admit(App::Teams, 2), Some(2));
     }
 }
