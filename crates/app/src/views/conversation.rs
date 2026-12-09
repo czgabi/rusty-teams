@@ -58,7 +58,7 @@ use super::channel_tabs::ChannelPane;
 use super::composer::{Composer, ComposerEvent, Outgoing};
 use super::find_panel::{FIND_PANEL_WIDTH, FindPanel};
 use super::group_name::GroupNameSlot;
-use super::message_actions::{Action, DelegateEntry, MessageMenu};
+use super::message_actions::{Action, DelegateEntry, MessageMenu, ReadByLists};
 use super::message_context_menu::OpenContextMenu;
 use super::message_row::{
     AVATAR_GAP, AVATAR_SIZE, RightPress, render_message_row, render_skeleton_row,
@@ -67,7 +67,6 @@ use super::new_chat::NewChatDraft;
 use super::pin_banner::{pin_banner_inset, pin_banner_overlay};
 use super::post_card::render_post;
 use super::reaction_picker::{PickHandler, ReactionPicker};
-use super::read_by_popover::OpenReadBy;
 use super::scroll_edge::edge_divider;
 use super::text_viewer::open_text_viewer;
 use super::toolbar_placement::{TimelineBounds, record_bounds};
@@ -306,8 +305,6 @@ pub struct ConversationView {
     recent: Entity<emoji::Recent>,
     picker: Entity<ReactionPicker>,
     reaction_details: Option<ReactionDetails>,
-    /// The own message whose "Read by" popover is open.
-    read_by_open: Option<OpenReadBy>,
     highlighted_message: Option<String>,
     fetched_jump: Option<String>,
     loading_post: Option<String>,
@@ -878,7 +875,6 @@ impl ConversationView {
             cx.observe_keystrokes(|this, event, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.close_reaction_details(cx);
-                    this.close_read_by(cx);
                     this.close_context_menu(false, cx);
                 }
             }),
@@ -945,7 +941,6 @@ impl ConversationView {
             recent,
             picker,
             reaction_details: None,
-            read_by_open: None,
             highlighted_message: None,
             fetched_jump: None,
             loading_post: None,
@@ -1029,7 +1024,6 @@ impl ConversationView {
             AppEvent::Selection if self.pinned => {}
             AppEvent::Selection => {
                 self.reaction_details = None;
-                self.read_by_open = None;
                 let (new_chat, selection) = {
                     let state = self.app.read(cx);
                     (state.new_chat, state.selection.clone())
@@ -1721,8 +1715,13 @@ impl ConversationView {
             delete: own.then(|| action(|this, key, _, cx| this.delete(key, cx))),
             mark_unread: (in_chat && !own)
                 .then(|| action(|this, key, _, cx| this.mark_unread_from(key, cx))),
-            read_by: (own && !message.deleted && message.has_read_by)
-                .then(|| action(|this, key, _, cx| this.open_read_by(key, cx))),
+            read_by: (own && !message.deleted && message.has_read_by).then(|| {
+                let (view, key) = (view.clone(), key.to_owned());
+                Rc::new(move |cx: &App| {
+                    view.upgrade()
+                        .and_then(|this| this.read(cx).read_by_lists(&key, cx))
+                }) as ReadByLists
+            }),
             refresh_card,
             delegate,
             manage_agents,
@@ -2146,10 +2145,7 @@ impl Render for ConversationView {
                     .flex_1()
                     .min_h_0()
                     .child(record_bounds(&self.timeline_bounds, timeline_top_inset))
-                    .on_scroll_wheel(cx.listener(|this, _, _, cx| {
-                        this.close_reaction_details(cx);
-                        this.close_read_by(cx);
-                    }))
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.close_reaction_details(cx)))
                     .child(body)
                     .children(typing_line.map(|line| {
                         div()
@@ -2220,10 +2216,6 @@ impl Render for ConversationView {
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                 if this.reaction_details.is_some() {
                     this.close_reaction_details(cx);
-                    cx.stop_propagation();
-                }
-                if this.read_by_open.is_some() {
-                    this.close_read_by(cx);
                     cx.stop_propagation();
                 }
             }))

@@ -18,7 +18,6 @@ use super::profile_card::opens_profile;
 use super::reaction_picker::PickHandler;
 use super::reaction_pills::{ReactionControls, reaction_pills};
 use super::reaction_proposal_pill::{ReactionPill, reaction_pill};
-use super::read_by_popover::{ReadByPopover, read_by_popover};
 use super::scheduled_toolbar::{ScheduledMenu, scheduled_toolbar};
 use super::toolbar_placement::{HoverChange, TimelineBounds, placed_toolbar};
 use super::translation_line::{TranslationActions, translation_line};
@@ -145,8 +144,6 @@ pub struct RowActions {
     pub call: CallActions,
     pub reaction_proposal: Option<ReactionPill>,
     pub undo_delete: SharedRowAction,
-    /// Set while this row's "Read by" popover is open.
-    pub read_by: Option<ReadByPopover>,
     pub compact: bool,
     pub appear: Option<AppearKind>,
 }
@@ -890,11 +887,8 @@ fn own_row(
     directory: &Directory,
     delivery: DeliveryActions,
     mut extras: BubbleExtras,
-    read_by: Option<ReadByPopover>,
     cx: &App,
 ) -> Div {
-    let read_by =
-        read_by.map(|popover| read_by_popover(popover, directory, extras.timeline.clone()));
     let translation = extras.translation.take();
     let agent_run = extras.agent_run.take();
     let reaction_proposal = extras.reaction_proposal.take();
@@ -902,11 +896,9 @@ fn own_row(
     column = column.child(
         h_flex().w_full().justify_end().child(
             div()
-                .relative()
                 .min_w_0()
                 .max_w(bubble_max_width(&extras.timeline, 0., extras.compact))
-                .child(bubble(row, index, true, directory, extras, cx))
-                .children(read_by),
+                .child(bubble(row, index, true, directory, extras, cx)),
         ),
     );
     column = column.children(agent_chip(agent_run));
@@ -963,7 +955,6 @@ pub fn render_message_row(
         pinned: _,
         reaction_proposal,
         undo_delete,
-        read_by,
         compact,
         appear: appear_kind,
     } = actions;
@@ -994,7 +985,7 @@ pub fn render_message_row(
         container = container.child(new_marker());
     }
     let body = if own {
-        own_row(row, index, directory, delivery, extras, read_by, cx)
+        own_row(row, index, directory, delivery, extras, cx)
     } else {
         others_row(row, index, directory, bot.as_ref(), delivery, extras, cx)
     };

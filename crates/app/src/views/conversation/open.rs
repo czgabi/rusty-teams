@@ -645,18 +645,9 @@ impl ConversationView {
         {
             return;
         }
-        let subscription = cx.observe(&self.scroller, |this, scroller, cx| {
+        let subscription = cx.observe(&self.scroller, |this, _, cx| {
             if this.in_feed() {
                 cx.notify();
-            }
-            // A jump can take the open popover's row out of layout, where it cannot see itself move.
-            let top_item = scroller.read(cx).top_item();
-            if this
-                .read_by_open
-                .as_ref()
-                .is_some_and(|open| open.top_item != top_item)
-            {
-                this.close_read_by(cx);
             }
         });
         self.scroller_watch = Some((scroller_id, subscription));
@@ -919,7 +910,6 @@ impl ConversationView {
         }
         let old_rows = std::mem::replace(&mut *self.rows.borrow_mut(), new_rows);
         self.drop_stale_reaction_details();
-        self.refresh_read_by(cx);
         let new_len = self.rows.borrow().len();
         let in_feed = self.in_feed();
         let older_anchor = self.older_anchor.take().and_then(|key| {
@@ -1402,7 +1392,7 @@ impl ConversationView {
         Some(DateTime::<Utc>::MAX_UTC)
     }
     /// The lists of one own message that has them, read from the store when they are asked for.
-    fn read_by_lists(&self, key: &str, cx: &App) -> Option<ReadBy> {
+    pub(super) fn read_by_lists(&self, key: &str, cx: &App) -> Option<ReadBy> {
         let conversation_id = self
             .rows
             .borrow()
@@ -1428,40 +1418,6 @@ impl ConversationView {
             cx,
         );
         crate::read_by::read_by(&receipt_state, &chat, &my_user_id, self.next_own_at(key))
-    }
-    pub(super) fn open_read_by(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(lists) = self.read_by_lists(key, cx) else {
-            return;
-        };
-        self.read_by_open = Some(OpenReadBy {
-            key: key.to_owned(),
-            lists: Rc::new(lists),
-            placed: Rc::default(),
-            top_item: self.scroller.read(cx).top_item(),
-        });
-        cx.notify();
-    }
-    pub(super) fn close_read_by(&mut self, cx: &mut Context<Self>) {
-        if self.read_by_open.take().is_some() {
-            cx.notify();
-        }
-    }
-    /// Rebuilds the open popover's lists only, or closes it once its message has none, e.g. after read receipts
-    /// were turned off.
-    fn refresh_read_by(&mut self, cx: &App) {
-        let Some(key) = self.read_by_open.as_ref().map(|open| open.key.clone()) else {
-            return;
-        };
-        match self.read_by_lists(&key, cx) {
-            Some(lists) => {
-                if let Some(open) = self.read_by_open.as_mut()
-                    && *open.lists != lists
-                {
-                    open.lists = Rc::new(lists);
-                }
-            }
-            None => self.read_by_open = None,
-        }
     }
     pub(super) fn track_receipt_fades(&mut self, receipts: &mut HashMap<String, Receipt>) -> bool {
         let Some(current) = self.current.as_ref() else {

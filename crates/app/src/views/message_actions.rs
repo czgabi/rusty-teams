@@ -8,20 +8,27 @@ use gpui_kit::component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     popover::Popover,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::avatar::person_avatar;
+use super::profile_card::open_profile;
 use super::reaction_picker::{DoneHandler, PickHandler, ReactionPicker};
 use super::toolbar_placement::{HoverChange, TOOLBAR_HEIGHT, toolbar_slot};
 use super::widgets::{icon, symbol};
+use crate::app_state::AppHandle;
 use crate::emoticons::emoji_presentation;
 use crate::forward_selection::{FORWARD_LABEL, MULTIPLE_MESSAGES_LABEL, THIS_MESSAGE_LABEL};
 use crate::post_follow::follow_label;
+use crate::reaction_model::reaction_time_label;
+use crate::read_by::{ReadBy, ReadByPerson};
 use crate::rows::reaction_glyph;
 use crate::share_outlook::SHARE_TO_OUTLOOK_LABEL;
 use crate::theme::{self, ElevatedSurface as _};
 use app_base::ui_locale::tr;
+use chrono::Local;
 
 const TRANSLATION_LABEL: &str = "Translation";
 const AGENTS_LABEL: &str = "Agents";
@@ -32,9 +39,14 @@ const DELEGATE_ITEM_WIDTH: f32 = 188.;
 const DELEGATE_AGENT_SIZE: f32 = 11.;
 const ADD_REACTION_ICON: f32 = 15.;
 const ADD_REACTION_EXTRA_WIDTH: f32 = 8.;
+const READ_BY_ITEM_WIDTH: f32 = 220.;
+const READ_BY_AVATAR: f32 = 24.;
+const READ_BY_MAX_HEIGHT: f32 = 360.;
 
 pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type OpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+/// Reads one message's "Read by" lists from the store when its menu opens.
+pub type ReadByLists = Rc<dyn Fn(&App) -> Option<ReadBy>>;
 
 #[derive(Clone)]
 pub struct DelegateEntry {
@@ -64,7 +76,7 @@ pub struct MessageMenu {
     pub delete: Option<Action>,
     pub mark_unread: Option<Action>,
     /// Own messages in 1:1 and group chats while read receipts are shown.
-    pub read_by: Option<Action>,
+    pub read_by: Option<ReadByLists>,
     pub refresh_card: Option<Action>,
     pub delegate: Vec<DelegateEntry>,
     pub manage_agents: Option<Action>,
@@ -221,7 +233,7 @@ pub struct MenuActions {
     edit: Option<Action>,
     delete: Option<Action>,
     mark_unread: Option<Action>,
-    read_by: Option<Action>,
+    read_by: Option<ReadByLists>,
     refresh_card: Option<Action>,
     share_to_outlook: Option<Action>,
     delegate: Vec<DelegateEntry>,
@@ -360,11 +372,18 @@ impl MenuActions {
         if let Some(mark_unread) = self.mark_unread.clone() {
             popup = popup.item(item("Mark as unread", IconName::EyeOff, mark_unread));
         }
-        if let Some(read_by) = self.read_by.clone() {
-            popup = popup.item(
-                PopupMenuItem::new(tr("read_by.title"))
-                    .icon(IconName::CheckCheck)
-                    .on_click(move |_, window, cx| read_by(window, cx)),
+        if let Some(lists) = self
+            .read_by
+            .as_ref()
+            .and_then(|read_by| read_by(cx))
+            .filter(|lists| !lists.read.is_empty() || !lists.unread.is_empty())
+        {
+            popup = popup.submenu_with_icon(
+                Some(IconName::CheckCheck.into()),
+                tr("read_by.title"),
+                window,
+                cx,
+                move |submenu, _, _| read_by_entries(submenu, &lists),
             );
         }
         if let Some(share_to_outlook) = self.share_to_outlook.clone() {
@@ -397,6 +416,67 @@ impl MenuActions {
         }
         popup
     }
+}
+
+/// Who read the message, then who has not; a person opens their profile card.
+fn read_by_entries(submenu: PopupMenu, lists: &ReadBy) -> PopupMenu {
+    let mut submenu = submenu.max_h(px(READ_BY_MAX_HEIGHT)).scrollable(true);
+    let sections = [
+        (tr("read_by.title"), &lists.read),
+        (tr("read_by.not_read"), &lists.unread),
+    ];
+    for (index, (label, people)) in sections.into_iter().enumerate() {
+        if people.is_empty() {
+            continue;
+        }
+        if index > 0 && !lists.read.is_empty() {
+            submenu = submenu.separator();
+        }
+        submenu = submenu.label(format!("{label} ({})", people.len()));
+        for person in people {
+            submenu = submenu.item(read_by_item(person));
+        }
+    }
+    submenu
+}
+
+fn read_by_item(person: &ReadByPerson) -> PopupMenuItem {
+    let (user_id, face_id, name, at) = (
+        person.user_id.clone(),
+        person.user_id.clone(),
+        person.name.clone(),
+        person.at,
+    );
+    PopupMenuItem::element(move |_, cx| {
+        let avatar = cx.try_global::<AppHandle>().map(|handle| {
+            person_avatar(
+                &handle.0.read(cx).directory,
+                face_id.as_deref(),
+                &name,
+                READ_BY_AVATAR,
+            )
+        });
+        h_flex()
+            .w(px(READ_BY_ITEM_WIDTH))
+            .gap(px(8.))
+            .items_center()
+            .children(avatar)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(name.clone()))
+                    .children(at.map(|time| {
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme::text_muted())
+                            .child(reaction_time_label(time, &Local::now()))
+                    })),
+            )
+    })
+    .when_some(user_id, |item, user_id| {
+        item.on_click(move |event, _, cx| open_profile(&user_id, event.position(), cx))
+    })
 }
 
 fn more_button(menu: &MessageMenu, cx: &App) -> AnyElement {

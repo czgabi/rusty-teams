@@ -344,19 +344,6 @@ impl RenderEnv {
             }
         });
         let bot = self.bot_identity(message, cx);
-        let read_by = view
-            .upgrade()
-            .filter(|_| actionable && message.has_read_by)
-            .and_then(|entity| {
-                let entity = entity.read(cx);
-                let open = entity.read_by_open.as_ref()?;
-                (open.key == message.key).then(|| {
-                    let view = view.clone();
-                    open.popover(Rc::new(move |cx: &mut App| {
-                        view.update(cx, |this, cx| this.close_read_by(cx)).ok();
-                    }))
-                })
-            });
         let actionable_run = (is_real && !message.deleted)
             .then(|| self.agent_runs.borrow().get(&message.key).cloned())
             .flatten();
@@ -417,7 +404,6 @@ impl RenderEnv {
             call: self.call_actions(message, cx),
             reaction_proposal,
             undo_delete: self.undo_delete_action(message, is_real, view, cx),
-            read_by: read_by.filter(|_| !selecting),
             compact: self.app.read(cx).account_chat_settings().message_density
                 == teams_core::MessageDensity::Compact,
             appear: self.appearing.get(&message.key).copied(),
