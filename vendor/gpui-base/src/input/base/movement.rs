@@ -48,9 +48,17 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Called after moving the cursor. Updates the active selection's
     /// `column_anchor` if we know where the cursor now is.
+    ///
+    /// After an edit the last layout still shows the old text, so an x read
+    /// from it belongs to another character (or, in a soft-wrapped paragraph
+    /// whose wrap points moved, to another row). The anchor is dropped then;
+    /// the next Up/Down reads it from the layout of the edited text.
     pub(super) fn update_preferred_column(&mut self) {
-        let anchor =
-            self.preferred_column_for_with_affinity(self.cursor(), self.cursor_line_end_affinity);
+        let anchor = if self.layout_outdated {
+            None
+        } else {
+            self.preferred_column_for_with_affinity(self.cursor(), self.cursor_line_end_affinity)
+        };
         self.active_selection_mut().column_anchor = anchor;
     }
 
@@ -274,17 +282,19 @@ impl<M: InputModeKind> InputBaseState<M> {
                         sel.column_anchor,
                         s.line_end_affinity_for(sel),
                     )
-                } else if move_lines < 0 {
-                    let e = s.previous_boundary(sel.start.saturating_sub(1));
-                    (e, s.preferred_column_for(e), false)
                 } else {
-                    let e = s.next_boundary(sel.end.saturating_sub(1));
+                    // Collapse to the edge in the direction of travel. The
+                    // caret's own edge keeps the column the previous vertical
+                    // moves remembered (Shift+Down, then Down); the other edge
+                    // has no remembered column and starts from its own x.
+                    let e = if move_lines < 0 { sel.start } else { sel.end };
                     let affinity = s.line_end_affinity_at(e);
-                    (
-                        e,
-                        s.preferred_column_for_with_affinity(e, affinity),
-                        affinity,
-                    )
+                    let anchor = if e == sel.cursor_offset() {
+                        sel.column_anchor
+                    } else {
+                        None
+                    };
+                    (e, anchor, affinity)
                 };
                 let anchor =
                     anchor.or_else(|| s.preferred_column_for_with_affinity(effective, affinity));
@@ -475,8 +485,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.move_all_cursors(
             |s, sel| {
                 let offset = s.end_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel));
-                // The caret belongs at the end of the visual row it is on.
-                (offset, s.preferred_column_for(offset), true)
+                // The caret belongs at the end of the visual row it is on, and
+                // so does the x a following Up/Down keeps: without the
+                // affinity a soft-wrapped row's end reads as the next row's
+                // start.
+                (
+                    offset,
+                    s.preferred_column_for_with_affinity(offset, true),
+                    true,
+                )
             },
             Some(MoveDirection::Down),
             window,

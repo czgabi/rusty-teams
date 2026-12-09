@@ -406,6 +406,9 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The text bounds
     pub(super) last_bounds: Option<Bounds<Pixels>>,
     pub(super) last_selected_range: Option<CursorSelection>,
+    /// The text changed after `last_layout` was laid out: its rows still show
+    /// the old text until the next prepaint.
+    pub(super) layout_outdated: bool,
     pub(super) selecting: bool,
     /// Anchor point of an in-progress columnar (block) selection.
     pub(super) column_select_start: Option<ColumnarPoint>,
@@ -766,6 +769,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             number_max: None,
             mode: LayoutMode::default(),
             last_layout: None,
+            layout_outdated: false,
             last_bounds: None,
             last_selected_range: None,
             column_select_start: None,
@@ -3815,6 +3819,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             let old_text = self.text.clone();
             self.mode.adjust_auto_closed_pair(range, new_text.len());
             self.text.replace(range.clone(), new_text);
+            self.layout_outdated = true;
 
             M::adjust_annotations(self, range, new_text.len());
             recorded |= self.push_history(
@@ -4159,6 +4164,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         let old_text = self.text.clone();
         self.mode.adjust_auto_closed_pair(&range, new_text.len());
         self.text.replace(range.clone(), new_text);
+        self.layout_outdated = true;
 
         let mut new_offset = (range.start + new_text.len()).min(self.text.len());
 
@@ -4322,6 +4328,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         let old_text = self.text.clone();
         self.mode.adjust_auto_closed_pair(&range, new_text.len());
         self.text.replace(range.clone(), new_text);
+        self.layout_outdated = true;
 
         if self.is_single_line() {
             let pending_text = self.text.to_string();
@@ -9185,6 +9192,94 @@ mod tests {
                 state.set_selected_range(last_row_start..last_row_start, cx);
                 state.select_down(&SelectDown, window, cx);
                 assert_eq!(state.selected_range(), last_row_start..len);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_up_down_keep_the_column_across_a_short_line(cx: &mut TestAppContext) {
+        // Rows start at 0, 9, 12 and 21; "ab" is shorter than column 4.
+        let text = "abcdefgh
+ab
+abcdefgh
+abcdefgh";
+        let view = InputView::build_textarea(cx, move |state| state.rows(6).default_value(text));
+        let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_selected_range(4..4, cx);
+                state.down(&MoveDown, window, cx);
+                assert_eq!(state.cursor(), 11);
+                state.down(&MoveDown, window, cx);
+                assert_eq!(state.cursor(), 16);
+                state.up(&MoveUp, window, cx);
+                assert_eq!(state.cursor(), 11);
+                state.up(&MoveUp, window, cx);
+                assert_eq!(state.cursor(), 4);
+
+                // Shift+Down keeps the same column, and Down after it too.
+                state.select_down(&SelectDown, window, cx);
+                state.select_down(&SelectDown, window, cx);
+                assert_eq!(state.selected_range(), 4..16);
+                state.down(&MoveDown, window, cx);
+                assert_eq!(state.cursor(), 25);
+
+                // A horizontal move takes the column it lands on.
+                state.set_selected_range(25..25, cx);
+                state.left(&MoveLeft, window, cx);
+                state.up(&MoveUp, window, cx);
+                assert_eq!(state.cursor(), 15);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_up_with_a_selection_starts_from_its_start(cx: &mut TestAppContext) {
+        let text = "abcdefgh
+abcdefgh";
+        let view = InputView::build_textarea(cx, move |state| state.rows(4).default_value(text));
+        let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                // Line 2, columns 2..4: Up goes to column 2 of line 1, not
+                // two characters further left.
+                state.set_selected_range(11..13, cx);
+                state.up(&MoveUp, window, cx);
+                assert_eq!(state.cursor(), 2);
+
+                state.set_selected_range(2..4, cx);
+                state.down(&MoveDown, window, cx);
+                assert_eq!(state.cursor(), 13);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_an_edit_does_not_keep_a_column_read_from_the_old_layout(cx: &mut TestAppContext) {
+        let text = "abcdefgh
+abcdefgh";
+        let view = InputView::build_textarea(cx, move |state| state.rows(4).default_value(text));
+        let mut visual = VisualTestContext::from_window(view.window_handle.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_selected_range(2..2, cx);
+                assert!(state.active_selection().column_anchor.is_some());
+                state.replace_text_in_range(None, "XY", window, cx);
+                // The layout still shows "abcdefgh": no column from it.
+                assert!(state.layout_outdated);
+                assert_eq!(state.active_selection().column_anchor, None);
+            });
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                assert!(!state.layout_outdated);
+                // "abXYcdefgh": the caret is at column 4, and so is Down.
+                state.down(&MoveDown, window, cx);
+                assert_eq!(state.cursor(), 11 + 4);
             });
         });
     }
