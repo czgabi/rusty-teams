@@ -532,21 +532,42 @@ impl AppState {
     }
 
     fn chat_sections(&self) -> Vec<Section> {
-        let input = SectionInput {
+        build_sections(&self.section_input(Utc::now()))
+    }
+
+    /// What the chat list is built from, as the sidebar draws it.
+    pub fn section_input(&self, now: DateTime<Utc>) -> SectionInput<'_> {
+        SectionInput {
             chats: &self.sidebar.chats,
             directory: &self.directory,
             collapsed: &self.collapsed,
             expanded_lists: &self.expanded_lists,
             typing: &self.typing,
-            now: Utc::now(),
+            now,
             offset: app_base::format::Zone::Local,
-            hide_quiet_meetings: self.hide_quiet_meeting_chats,
+            hide_quiet_meetings: self.hide_quiet_meeting_chats && !self.quiet_meeting_chats_shown,
             open_chat_id: match &self.selection {
                 Some(Selection::Chat(chat_id)) => Some(chat_id.as_str()),
                 _ => None,
             },
-        };
-        build_sections(&input)
+            opened_chats: &self.opened_chats,
+        }
+    }
+
+    /// Shows the hidden meeting chats until the app quits.
+    pub fn show_quiet_meeting_chats(&mut self, cx: &mut Context<Self>) {
+        self.quiet_meeting_chats_shown = true;
+        cx.emit(crate::app_state::AppEvent::Sidebar);
+        cx.notify();
+    }
+
+    /// Keeps a chat in the list for this session even when it is a quiet meeting chat, e.g. one
+    /// opened in a pop-out window.
+    pub fn keep_chat_in_list(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        if self.opened_chats.insert(chat_id.to_owned()) {
+            cx.emit(crate::app_state::AppEvent::Sidebar);
+            cx.notify();
+        }
     }
 
     pub fn run_chat_action(

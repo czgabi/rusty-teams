@@ -40,10 +40,10 @@ use crate::local_previews::LocalPreview;
 use crate::notice::truncated;
 use crate::sidebar_model::{
     AvatarSpec, ChannelOrderInput, ChatItem, DELETED_CHAT_PREVIEW, EMPTY_FOLDER_HINT, MentionBadge,
-    NameStyle, NameWeight, Preview, Section, SectionInput, SectionKind, Step, build_sections,
-    channel_badge, channel_name_style, channel_shown, channel_shows_unread,
-    older_chats_trigger_resets, step_id, team_badge, team_channel_rows, team_hoisted,
-    team_name_style, visible_channel_ids, wants_older_chats,
+    NameStyle, NameWeight, Preview, Section, SectionKind, Step, build_sections, channel_badge,
+    channel_name_style, channel_shown, channel_shows_unread, older_chats_trigger_resets, step_id,
+    team_badge, team_channel_rows, team_hoisted, team_name_style, visible_channel_ids,
+    wants_older_chats,
 };
 use crate::theme;
 use gpui_kit::component::input::InputState;
@@ -1010,6 +1010,30 @@ impl SidebarView {
             }))
     }
 
+    /// Our own row under a section whose quiet meeting chats are hidden (Settings > Chats); a
+    /// click shows them until the app quits.
+    fn quiet_meetings_row(&self, section: &Section, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut args = HashMap::new();
+        args.insert("count".to_owned(), section.quiet_meetings.to_string());
+        div()
+            .id(SharedString::from(format!("quiet-meetings-{}", section.id)))
+            .mx(px(6.))
+            .pl(px(10. + AVATAR_SIZE + 12.))
+            .h(px(SEE_MORE_HEIGHT))
+            .flex()
+            .items_center()
+            .rounded(theme::radius(6.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(theme::text_faint())
+            .hover(|row| row.bg(theme::row_hover()).text_color(theme::text_muted()))
+            .child(tr_args("sidebar.show_quiet_meetings", &args))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state
+                    .update(cx, |state, cx| state.show_quiet_meeting_chats(cx));
+            }))
+    }
+
     fn chat_row(
         &self,
         item: &ChatItem,
@@ -1233,22 +1257,7 @@ impl SidebarView {
         let proposal_agents = crate::agent_api::pending_agents(cx);
         let (sections, section_menus, menu, local_previews) = {
             let state = self.state.read(cx);
-            let now = Utc::now();
-            let offset = app_base::format::Zone::Local;
-            let input = SectionInput {
-                chats: &state.sidebar.chats,
-                directory: &state.directory,
-                collapsed: &state.collapsed,
-                expanded_lists: &state.expanded_lists,
-                typing: &state.typing,
-                now,
-                offset,
-                hide_quiet_meetings: state.hide_quiet_meeting_chats,
-                open_chat_id: match &state.selection {
-                    Some(Selection::Chat(chat_id)) => Some(chat_id.as_str()),
-                    _ => None,
-                },
-            };
+            let input = state.section_input(Utc::now());
             let started = std::time::Instant::now();
             let sections = if self.chat_filter.is_active() {
                 let mentioned = self.mentioned_chats(cx);
@@ -1365,6 +1374,11 @@ impl SidebarView {
             if section.hidden_count > 0 || section.list_expanded {
                 list = with_spacer(list, &mut skipped_height);
                 list = list.child(self.see_more_row(section, cx));
+                y += SEE_MORE_HEIGHT;
+            }
+            if section.quiet_meetings > 0 {
+                list = with_spacer(list, &mut skipped_height);
+                list = list.child(self.quiet_meetings_row(section, cx));
                 y += SEE_MORE_HEIGHT;
             }
             if section.show_empty_hint {
@@ -2364,6 +2378,7 @@ mod tests {
             hidden_count: 0,
             list_expanded: false,
             show_empty_hint: false,
+            quiet_meetings: 0,
         }
     }
 

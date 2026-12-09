@@ -78,6 +78,8 @@ fn forget(chat_id: &str, cx: &mut App) {
 }
 
 pub fn pop_out_chat(app: &Entity<AppState>, chat_id: &str, cx: &mut App) {
+    // A chat open in its own window counts as opened: a quiet meeting chat stays in the list.
+    app.update(cx, |state, cx| state.keep_chat_in_list(chat_id, cx));
     let pop_outs = cx.default_global::<ChatPopOuts>();
     if pop_outs.opening.iter().any(|opening| opening == chat_id) {
         return;

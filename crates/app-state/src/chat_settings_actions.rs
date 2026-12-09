@@ -1,3 +1,6 @@
+use std::path::Path;
+
+use app_base::app_settings::AppSettings;
 use gpui_kit::Context;
 use store::Store;
 use teams_core::{
@@ -26,13 +29,44 @@ pub fn stored_actions_on_right_click(store: &Store) -> bool {
         == Some("true")
 }
 
-pub fn stored_hide_quiet_meeting_chats(store: &Store) -> bool {
-    store
-        .meta(META_HIDE_QUIET_MEETING_CHATS)
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some("true")
+/// App-wide (ADR 0034), so an org switch keeps it. `app_wide` is the app settings file; the first
+/// start that has it takes over the value this org's cache kept before. Without the file (demo,
+/// `--database`) the cache keeps it.
+pub fn stored_hide_quiet_meeting_chats(store: &Store, app_wide: Option<&Path>) -> bool {
+    let cached = || {
+        store
+            .meta(META_HIDE_QUIET_MEETING_CHATS)
+            .ok()
+            .flatten()
+            .map(|text| text == "true")
+    };
+    let Some(path) = app_wide else {
+        return cached().unwrap_or(false);
+    };
+    if let Some(hide) = AppSettings::load(path).hide_quiet_meeting_chats {
+        return hide;
+    }
+    let Some(hide) = cached() else {
+        return false;
+    };
+    AppSettings::update(path, |settings| {
+        settings.hide_quiet_meeting_chats = Some(hide)
+    });
+    hide
+}
+
+fn save_hide_quiet_meeting_chats(store: &Store, app_wide: Option<&Path>, hide: bool) {
+    match app_wide {
+        Some(path) => AppSettings::update(path, |settings| {
+            settings.hide_quiet_meeting_chats = Some(hide)
+        }),
+        None => {
+            let value = if hide { "true" } else { "false" };
+            if let Err(error) = store.set_meta(META_HIDE_QUIET_MEETING_CHATS, value) {
+                crate::diagnostics::record(format!("meeting chat setting not saved: {error}"));
+            }
+        }
+    }
 }
 
 /// Teams shows no read state at all while the own read receipts setting is off.
@@ -110,9 +144,10 @@ impl AppState {
 
     pub fn set_hide_quiet_meeting_chats(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.hide_quiet_meeting_chats = enabled;
-        let _ = self.store.set_meta(
-            META_HIDE_QUIET_MEETING_CHATS,
-            if enabled { "true" } else { "false" },
+        save_hide_quiet_meeting_chats(
+            &self.store,
+            app_base::app_settings::path().as_deref(),
+            enabled,
         );
         cx.emit(AppEvent::Sidebar);
         cx.notify();
@@ -206,5 +241,38 @@ mod tests {
         assert!(!stored_markdown_mode(&store));
         store.set_meta(META_MARKDOWN_MODE, "true").unwrap();
         assert!(stored_markdown_mode(&store));
+    }
+    #[test]
+    fn hiding_quiet_meeting_chats_is_app_wide_and_takes_over_the_org_value_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory
+            .path()
+            .join(app_base::app_settings::APP_SETTINGS_FILE);
+        let first_org = Store::open_in_memory().unwrap();
+        let other_org = Store::open_in_memory().unwrap();
+        assert!(!stored_hide_quiet_meeting_chats(&first_org, Some(&file)));
+        assert!(!file.exists());
+        first_org
+            .set_meta(META_HIDE_QUIET_MEETING_CHATS, "true")
+            .unwrap();
+        assert!(stored_hide_quiet_meeting_chats(&first_org, Some(&file)));
+        assert!(stored_hide_quiet_meeting_chats(&other_org, Some(&file)));
+        save_hide_quiet_meeting_chats(&other_org, Some(&file), false);
+        assert!(!stored_hide_quiet_meeting_chats(&first_org, Some(&file)));
+        assert_eq!(
+            first_org
+                .meta(META_HIDE_QUIET_MEETING_CHATS)
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+    }
+
+    #[test]
+    fn without_the_app_wide_file_the_cache_keeps_the_meeting_chat_setting() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!stored_hide_quiet_meeting_chats(&store, None));
+        save_hide_quiet_meeting_chats(&store, None, true);
+        assert!(stored_hide_quiet_meeting_chats(&store, None));
     }
 }

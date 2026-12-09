@@ -385,7 +385,7 @@ settings:
     message_actions: Nachrichtenaktionen per Rechtsklick anzeigen
     muted_section: Stummgeschaltete Einträge in eigenem Abschnitt anzeigen
     hide_quiet_meetings: Besprechungschats ohne aktuelle Aktivität ausblenden
-    hide_quiet_meetings_detail: "Besprechungschats ohne neue Nachricht seit 14 Tagen verschwinden aus der Chatliste, außer sie sind ungelesen, angeheftet oder geöffnet. Filter finden sie weiterhin."
+    hide_quiet_meetings_detail: "Besprechungschats, deren letzte Nachricht älter als 14 Tage ist, verschwinden aus der Chatliste, außer sie sind ungelesen, geöffnet, in den Favoriten oder in einem Ordner. Besprechungschats ohne Nachrichten bleiben. Filter finden sie weiterhin."
     enter_to: Beim Schreiben einer Nachricht führt Eingabetaste zu
     markdown: Nachrichten mit Mark-down formatieren
     markdown_detail: "Verwenden Sie Mark-down, um Struktur und Darstellung von Nachrichten festzulegen. Die Formatierung gilt nach dem Senden. Ist diese Option aktiv, ist das Formatierungsmenü ausgeblendet."
@@ -877,6 +877,7 @@ sidebar:
   not_sent: Nicht gesendet
   see_more: "Mehr anzeigen (%{count})"
   see_less: Weniger anzeigen
+  show_quiet_meetings: "Ausgeblendete Besprechungschats anzeigen (%{count})"
   new_section: Neuer Abschnitt
   rename_section: Abschnitt umbenennen
   move_up: Nach oben

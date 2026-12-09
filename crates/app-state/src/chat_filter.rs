@@ -212,6 +212,7 @@ pub fn filtered_sections(
             hidden_count: 0,
             list_expanded: false,
             show_empty_hint: false,
+            quiet_meetings: 0,
             ..section
         })
         .collect()
@@ -374,6 +375,7 @@ mod tests {
             offset: FixedOffset::east_opt(0).unwrap().into(),
             hide_quiet_meetings: false,
             open_chat_id: None,
+            opened_chats: &expanded,
         };
         let filter = ChatFilter {
             text: "release".into(),
