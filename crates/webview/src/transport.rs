@@ -64,6 +64,8 @@ pub struct HostState {
     pub guest_sign_in: GuestSignIn,
     /// The guest sign-in `guest_sign_in` belongs to, as `sign_in_to_tenant` returned it.
     pub guest_sign_in_id: u64,
+    /// The shown guest sign-in window has another account active than the app's.
+    pub guest_other_account: bool,
 }
 
 /// The sign-in window of a guest org (ADR 0017).
@@ -124,6 +126,11 @@ impl WebViewTransport {
         self.send(UiRequest::GuestSignIn { id, url, check })
             .ok()
             .map(|()| id)
+    }
+
+    /// The id the next [`WebViewTransport::sign_in_to_tenant`] returns; earlier ones are older.
+    pub fn next_guest_sign_in_id(&self) -> u64 {
+        self.next_guest_sign_in.load(Ordering::Relaxed)
     }
 
     /// Brings the Teams window to the front.
@@ -246,6 +253,7 @@ mod tests {
                 .collect(),
             guest_sign_in: GuestSignIn::Idle,
             guest_sign_in_id: 0,
+            guest_other_account: false,
         }
     }
 

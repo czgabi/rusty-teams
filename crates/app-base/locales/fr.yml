@@ -676,6 +676,7 @@ auth:
     offline: Un problème est survenu lors de la connexion à Teams. Reconnectez-vous pour poursuivre la conversation.
     sign_in: "Connexion requise. Connectez-vous à Teams dans la fenêtre de navigateur qui s'est ouverte."
     sign_in_window: "Connexion requise. Connectez-vous à Teams dans la fenêtre de connexion qui s'est ouverte."
+    sign_in_other_account: "Connexion requise. La fenêtre de connexion affiche un autre compte : revenez-y au vôtre."
     back_to_org: "Retour à %{name}"
     personal_account_unsupported: "Les comptes Microsoft personnels ne sont pas encore pris en charge. Connectez-vous avec un compte professionnel ou scolaire. L'application vérifie à nouveau une fois par minute."
     live_unavailable: Mises à jour en direct indisponibles

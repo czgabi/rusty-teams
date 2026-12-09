@@ -4,6 +4,7 @@
 //! This state drives splash/banner copy so the user is not stuck on a generic
 //! «Signing in» line with no pointer to the browser window.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,19 @@ pub fn set(state: BrowserSignInState) {
     if let Ok(mut guard) = slot().lock() {
         *guard = state;
     }
+}
+
+/// The guest sign-in window shows another account than the app's: the banner tells the user.
+static OTHER_ACCOUNT: AtomicBool = AtomicBool::new(false);
+
+/// Notes whether the sign-in window has another account active. Publish the sign-in state again
+/// afterwards, so the banner reads it.
+pub fn set_other_account(other: bool) {
+    OTHER_ACCOUNT.store(other, Ordering::SeqCst);
+}
+
+pub fn other_account() -> bool {
+    OTHER_ACCOUNT.load(Ordering::SeqCst)
 }
 
 /// A refusal sooner than this after a guest window signed in means the window did not help:

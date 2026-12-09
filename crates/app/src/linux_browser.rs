@@ -21,6 +21,8 @@ const META_EMAIL: &str = "me_email";
 #[cfg(target_os = "linux")]
 const META_USER_ID: &str = "me_user_id";
 const HIDE_STABLE_CHECKS: u32 = 4;
+/// How often the guest tenant is asked for a token of the refused scope while its window shows.
+const GUEST_TOKEN_PROBE_EVERY: Duration = Duration::from_secs(4);
 /// Guest sign-in windows left in this run.
 static GUEST_BUDGET: Mutex<GuestSignInBudget> = Mutex::new(GuestSignInBudget::new());
 /// What finishes the guest sign-in in the visible window.
@@ -58,9 +60,10 @@ static UI_EVENTS: OnceLock<mpsc::UnboundedSender<BackendEvent>> = OnceLock::new(
 static LOGIN_LAUNCH: AtomicU8 = AtomicU8::new(LoginLaunch::Idle as u8);
 /// Tenant of the guest sign-in in the visible window: it hides only once that tenant has a token.
 static GUEST_SIGN_IN_TENANT: Mutex<Option<String>> = Mutex::new(None);
-/// Guest tenant the shared tab is (or will be) on after a guest sign-in. Survives hide so a later
-/// MFA page in headless does not open the plain home sign-in window.
-static GUEST_SESSION_TENANT: Mutex<Option<String>> = Mutex::new(None);
+/// Guest tenant the shared tab is (or will be) on after a guest sign-in, and the scope it last
+/// refused. Survives hide so a later MFA page in headless does not open the plain home sign-in
+/// window, but that tenant's again.
+static GUEST_SESSION: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -172,7 +175,8 @@ pub fn request_login_window(force: bool) {
 
 /// Opens the sign-in window on the guest org's Teams, where its tenant can ask for MFA: one window per
 /// sign-in, with a second launch only when the first failed. A window that signed in allows another one
-/// after GUEST_RENEW_GAP, since Teams web may renew the guest tokens only while it shows that tenant.
+/// after [`GUEST_RENEW_GAP`](crate::browser_sign_in::GUEST_RENEW_GAP) (`GuestSignInBudget`), since
+/// Teams web may renew the guest tokens only while it shows that tenant.
 /// `false` when that was used up or cannot be shown, so the caller leaves the guest org instead.
 /// A window that is showing or opening is another sign-in in progress: wait for it, the refusal comes again.
 /// `scope` is the refused one: a new token for its resource finishes the sign-in.
@@ -195,22 +199,24 @@ pub fn request_guest_sign_in(tenant_id: &str, scope: &str) -> bool {
     let tenant = tenant_id.to_owned();
     // Before launch: hide_after_login must not run the home IC3 check while the guest window opens.
     set_guest_sign_in_tenant(Some(tenant.clone()));
-    set_guest_session_tenant(Some(tenant.clone()));
+    set_guest_session(Some((tenant.clone(), scope.to_owned())));
     set_guest_sign_in_check(Some(GuestCheck {
         realm: tenant.clone(),
         scope: scope.to_owned(),
         since_ms: session::guest_sign_in::unix_millis(),
-        home_account: None,
+        home_account: session::guest_sign_in::home_account().map(str::to_owned),
     }));
     LOGIN_LAUNCH.store(LoginLaunch::Opening as u8, Ordering::SeqCst);
     publish_sign_in(BrowserSignInState::Opening);
     app_base::runtime::handle().spawn(async move {
         // The account active before the window: another one picked there does not finish it.
-        let home_account = browser
-            .teams_guest_report(&tenant)
-            .await
-            .as_ref()
-            .and_then(session::guest_sign_in::active_home_account);
+        let home_account = session::guest_sign_in::expected_home_account(
+            browser
+                .teams_guest_report(&tenant)
+                .await
+                .as_ref()
+                .and_then(session::guest_sign_in::active_home_account),
+        );
         if let Ok(mut slot) = GUEST_SIGN_IN_CHECK.lock()
             && let Some(check) = slot.as_mut()
         {
@@ -249,17 +255,23 @@ fn guest_sign_in_tenant() -> Option<String> {
         .and_then(|slot| slot.clone())
 }
 
-fn set_guest_session_tenant(tenant: Option<String>) {
-    if let Ok(mut slot) = GUEST_SESSION_TENANT.lock() {
-        *slot = tenant;
+/// The guest tenant the shared tab is on, and the scope it refused last.
+fn set_guest_session(session: Option<(String, String)>) {
+    if let Ok(mut slot) = GUEST_SESSION.lock() {
+        *slot = session;
     }
 }
 
-fn guest_session_tenant() -> Option<String> {
-    GUEST_SESSION_TENANT
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
+fn guest_session() -> Option<(String, String)> {
+    GUEST_SESSION.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// Notes whether the guest sign-in window has another account active; the banner says so.
+fn note_other_account(other: bool) {
+    if crate::browser_sign_in::other_account() != other {
+        crate::browser_sign_in::set_other_account(other);
+        publish_sign_in(BrowserSignInState::AwaitingSignIn);
+    }
 }
 
 fn set_guest_sign_in_check(check: Option<GuestCheck>) {
@@ -357,6 +369,7 @@ impl HideAfterLogin {
 /// Moves a managed visible Chrome window back to headless once Teams sign-in completes, matching WebView2 on Windows.
 async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify>) {
     let mut tracker = HideAfterLogin::default();
+    let mut last_token_probe: Option<std::time::Instant> = None;
     loop {
         tokio::time::sleep(HIDE_POLL).await;
         if browser.is_busy() {
@@ -365,10 +378,12 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
         }
         if !browser.is_visible_managed() {
             tracker.reset();
+            last_token_probe = None;
             // A guest window that is still opening keeps what finishes it.
             if login_launch() != LoginLaunch::Opening {
                 set_guest_sign_in_tenant(None);
                 set_guest_sign_in_check(None);
+                crate::browser_sign_in::set_other_account(false);
             }
             continue;
         }
@@ -381,18 +396,35 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
                 && has_signed_in_app_tab(&status.tabs)
         });
         // Home sign-in waits for an IC3 token. A guest sign-in waits for a new token of that
-        // tenant for the refused resource, of the account that was active before the window.
-        let session_ready = if guest.is_some() {
-            let check = guest_sign_in_check();
-            teams_loaded
-                && match check {
-                    Some(check) => browser.teams_guest_sign_in_ready(&check).await,
-                    None => false,
+        // tenant for the refused resource, of the account that was active before the window:
+        // in the page, or from the tenant itself every GUEST_TOKEN_PROBE_EVERY, since Teams web
+        // may never ask for that resource on its own. This loop runs one probe at a time.
+        let check = guest.as_ref().and_then(|_| guest_sign_in_check());
+        let mut tenant_gave_token = false;
+        let session_ready = match &check {
+            Some(check) if teams_loaded => {
+                let report = browser.teams_guest_report(&check.realm).await;
+                let now = session::guest_sign_in::unix_millis();
+                if let Some(report) = &report {
+                    note_other_account(session::guest_sign_in::other_account_active(report, check));
                 }
-        } else {
-            teams_loaded && browser.teams_sign_in_ready().await
+                let probe_due =
+                    last_token_probe.is_none_or(|last| last.elapsed() >= GUEST_TOKEN_PROBE_EVERY);
+                if probe_due {
+                    last_token_probe = Some(std::time::Instant::now());
+                    tenant_gave_token = browser.teams_guest_token_probe(check).await;
+                }
+                report.is_some_and(|report| {
+                    session::guest_sign_in::guest_sign_in_ready(&report, check, now)
+                })
+            }
+            _ if guest.is_some() => false,
+            _ => teams_loaded && browser.teams_sign_in_ready().await,
         };
-        if tracker.step(status.as_ref(), session_ready) {
+        if tenant_gave_token {
+            tracker.reset();
+        }
+        if tenant_gave_token || tracker.step(status.as_ref(), session_ready) {
             if guest.is_some()
                 && let Ok(mut budget) = GUEST_BUDGET.lock()
             {
@@ -409,8 +441,9 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
                 log::error!("Failed to switch Chrome to headless: {error}");
                 publish_sign_in(BrowserSignInState::Failed(error.to_string()));
             } else {
-                if let Some(realm) = guest {
-                    set_guest_session_tenant(Some(realm));
+                crate::browser_sign_in::set_other_account(false);
+                if let Some(check) = check {
+                    set_guest_session(Some((check.realm, check.scope)));
                 }
                 headless_notify.notify_waiters();
                 trigger_live_retry();
@@ -540,11 +573,11 @@ pub fn start(store: Arc<store::Store>, context: TeamsContext) -> Arc<dyn session
                     }
                     // After a guest sign-in the shared tab stays on that tenant. Opening the plain
                     // home window here would show the home org and hide again (the original trap).
-                    if let Some(tenant) = guest_session_tenant() {
+                    if let Some((tenant, scope)) = guest_session() {
                         log::info!(
                             "Teams sign-in required in guest tenant {tenant}: opening that org's window"
                         );
-                        if !request_guest_sign_in(&tenant) {
+                        if !request_guest_sign_in(&tenant, &scope) {
                             log::info!(
                                 "guest org sign-in already used up; not opening the home window"
                             );

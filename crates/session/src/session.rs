@@ -537,6 +537,7 @@ impl Session {
             "maxBytes": MAX_DOWNLOAD_BYTES,
             "forceRefresh": self.force_refresh.load(Ordering::SeqCst) > 0,
             "tenant": self.tenant(),
+            "homeAccount": crate::guest_sign_in::home_account(),
         })
         .to_string()
     }

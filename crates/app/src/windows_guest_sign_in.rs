@@ -22,6 +22,9 @@ static BUDGET: Mutex<GuestSignInBudget> = Mutex::new(GuestSignInBudget::new());
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
 /// Stands for a sign-in whose id the host has not returned yet.
 const REQUESTING: u64 = u64::MAX;
+/// While ACTIVE is REQUESTING: the lowest id the requested window can have. Ends of older windows
+/// (e.g. the one `UiRequest::GuestSignIn` replaces) are not this one's.
+static REQUESTED_FROM: AtomicU64 = AtomicU64::new(0);
 
 /// Lets the guest sign-in state reach the splash and the banner.
 pub fn attach_ui_events(sender: mpsc::UnboundedSender<BackendEvent>) {
@@ -35,26 +38,28 @@ pub fn install(host: Arc<WebViewTransport>) {
         return;
     }
     app_base::runtime::handle().spawn(async move {
-        let mut last = (0, GuestSignIn::Idle);
+        let mut last = (0, GuestSignIn::Idle, false);
         while state.changed().await.is_ok() {
             let now = {
                 let state = state.borrow_and_update();
-                (state.guest_sign_in_id, state.guest_sign_in)
+                (
+                    state.guest_sign_in_id,
+                    state.guest_sign_in,
+                    state.guest_other_account,
+                )
             };
             // Every sign-in has its own id, so two ends in a row (e.g. two windows that could
-            // not show) are both seen; other host changes repeat the last pair.
+            // not show) are both seen; other host changes repeat the last triple.
             if now != last {
                 last = now;
-                follow(now.0, now.1);
+                follow(now.0, now.1, now.2);
             }
         }
     });
 }
 
-fn follow(id: u64, phase: GuestSignIn) {
-    let current = ACTIVE.load(Ordering::SeqCst);
-    // The host may report before `request_guest_sign_in` stored the id it got back.
-    if current != id && current != REQUESTING {
+fn follow(id: u64, phase: GuestSignIn, other_account: bool) {
+    if !follows(ACTIVE.load(Ordering::SeqCst), id) {
         return;
     }
     match phase {
@@ -64,10 +69,12 @@ fn follow(id: u64, phase: GuestSignIn) {
             if let Ok(mut budget) = BUDGET.lock() {
                 budget.shown();
             }
+            crate::browser_sign_in::set_other_account(other_account);
             publish(BrowserSignInState::AwaitingSignIn);
         }
         GuestSignIn::Finished => {
             ACTIVE.store(0, Ordering::SeqCst);
+            crate::browser_sign_in::set_other_account(false);
             if let Ok(mut budget) = BUDGET.lock() {
                 budget.signed_in(Instant::now());
             }
@@ -81,8 +88,24 @@ fn follow(id: u64, phase: GuestSignIn) {
         }
         GuestSignIn::Abandoned => {
             ACTIVE.store(0, Ordering::SeqCst);
+            crate::browser_sign_in::set_other_account(false);
             publish(BrowserSignInState::Idle);
         }
+    }
+}
+
+/// Whether a host report of window `id` belongs to the sign-in in `active`. The host may report
+/// before `request_guest_sign_in` stored the id it got back; only ids from REQUESTED_FROM on are
+/// then the requested one.
+fn follows(active: u64, id: u64) -> bool {
+    follows_from(active, id, REQUESTED_FROM.load(Ordering::SeqCst))
+}
+
+fn follows_from(active: u64, id: u64, requested_from: u64) -> bool {
+    match active {
+        0 => false,
+        REQUESTING => id >= requested_from,
+        active => active == id,
     }
 }
 
@@ -133,6 +156,7 @@ pub fn request_guest_sign_in(tenant_id: &str, scope: &str) -> bool {
         return false;
     };
     // Before the request: the host may report the window before this returns.
+    REQUESTED_FROM.store(host.next_guest_sign_in_id(), Ordering::SeqCst);
     if ACTIVE
         .compare_exchange(0, REQUESTING, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -161,4 +185,19 @@ pub fn request_guest_sign_in(tenant_id: &str, scope: &str) -> bool {
     let _ = ACTIVE.compare_exchange(REQUESTING, id, Ordering::SeqCst, Ordering::SeqCst);
     log::info!("guest org {tenant_id} asks for a sign-in: opening its Teams");
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{REQUESTING, follows_from};
+
+    #[test]
+    fn a_requested_window_ignores_ends_of_older_ones() {
+        // Window 3 is being requested; window 2's end (e.g. the one it replaces) is not its own.
+        assert!(!follows_from(REQUESTING, 2, 3));
+        assert!(follows_from(REQUESTING, 3, 3));
+        assert!(follows_from(5, 5, 3));
+        assert!(!follows_from(5, 4, 3));
+        assert!(!follows_from(0, 3, 3));
+    }
 }

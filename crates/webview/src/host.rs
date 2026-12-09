@@ -46,6 +46,8 @@ const GUEST_CHECK_MS: u32 = 500;
 /// Checks in a row that see the guest token before the window hides, as on Linux.
 const GUEST_READY_CHECKS: u32 = 4;
 const GUEST_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often the guest tenant is asked for a token of the refused scope while its window shows.
+const GUEST_TOKEN_PROBE_EVERY: Duration = Duration::from_secs(4);
 /// A guest sign-in window left this long counts as given up, so it no longer keeps the tab up.
 const GUEST_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const FULL_APP_TIMER: usize = 5;
@@ -81,6 +83,12 @@ struct GuestWait {
     pending_url: Option<String>,
     ready_checks: u32,
     probing: Option<Instant>,
+    /// The token probe in flight (its number, when it started); one at a time.
+    token_probe: Option<(u64, Instant)>,
+    token_probes: u64,
+    last_token_probe: Option<Instant>,
+    /// The page's active account is not the expected one.
+    other_account: bool,
 }
 
 pub(crate) struct Shared {
@@ -579,6 +587,7 @@ fn start_guest_sign_in(shared: &Rc<Shared>, id: u64, url: String, mut check: Gue
         return;
     };
     check.since_ms = unix_millis();
+    check.home_account = session::guest_sign_in::home_account().map(str::to_owned);
     let expression = session::guest_sign_in::guest_page_expression(&check.realm);
     *shared.guest.borrow_mut() = Some(GuestWait {
         id,
@@ -587,6 +596,10 @@ fn start_guest_sign_in(shared: &Rc<Shared>, id: u64, url: String, mut check: Gue
         pending_url: Some(url),
         ready_checks: 0,
         probing: None,
+        token_probe: None,
+        token_probes: 0,
+        last_token_probe: None,
+        other_account: false,
     });
     let on_app = app.is_app_url(&current_url(shared, app));
     let asked = on_app
@@ -595,9 +608,11 @@ fn start_guest_sign_in(shared: &Rc<Shared>, id: u64, url: String, mut check: Gue
                 if let Some(guest) = shared.guest.borrow_mut().as_mut()
                     && guest.id == id
                 {
-                    guest.check.home_account = report
-                        .as_ref()
-                        .and_then(session::guest_sign_in::active_home_account);
+                    guest.check.home_account = session::guest_sign_in::expected_home_account(
+                        report
+                            .as_ref()
+                            .and_then(session::guest_sign_in::active_home_account),
+                    );
                 }
                 navigate_guest_sign_in(&shared, id);
             }
@@ -634,6 +649,7 @@ fn navigate_guest_sign_in(shared: &Shared, id: u64) {
     shared.state.send_modify(|state| {
         state.guest_sign_in = GuestSignIn::Shown;
         state.guest_sign_in_id = id;
+        state.guest_other_account = false;
     });
     show(shared, app);
     unsafe {
@@ -682,11 +698,13 @@ fn evaluate_guest_page(
     .is_ok()
 }
 
-/// Asks the page whether the guest tenant has its token yet, one probe at a time. A window left
-/// open for GUEST_SIGN_IN_TIMEOUT is given up.
+/// Asks the page whether the guest tenant has its token yet, one report at a time, and every
+/// GUEST_TOKEN_PROBE_EVERY asks the tenant itself for a token of the refused scope (one probe at a
+/// time): Teams web may never ask for that resource on its own. A window left open for
+/// GUEST_SIGN_IN_TIMEOUT is given up.
 fn check_guest_sign_in(shared: &Rc<Shared>) {
     let app = App::Teams;
-    let (expression, check) = {
+    let (id, report, probe) = {
         let mut slot = shared.guest.borrow_mut();
         let Some(guest) = slot.as_mut() else {
             unsafe {
@@ -708,53 +726,117 @@ fn check_guest_sign_in(shared: &Rc<Shared>) {
             }
             return;
         }
-        if guest
-            .probing
-            .is_some_and(|started| started.elapsed() < GUEST_PROBE_TIMEOUT)
-        {
-            return;
-        }
-        guest.probing = None;
         if !is_running_app(app, &current_url(shared, app)) {
             guest.ready_checks = 0;
             return;
         }
-        guest.probing = Some(Instant::now());
-        (
-            session::guest_sign_in::guest_page_expression(&guest.check.realm),
-            guest.check.clone(),
-        )
+        let now = Instant::now();
+        let reporting = guest
+            .probing
+            .is_some_and(|started| started.elapsed() < GUEST_PROBE_TIMEOUT);
+        let report = (!reporting).then(|| {
+            guest.probing = Some(now);
+            (
+                session::guest_sign_in::guest_page_expression(&guest.check.realm),
+                guest.check.clone(),
+            )
+        });
+        let probe_due = !guest
+            .token_probe
+            .is_some_and(|(_, started)| started.elapsed() < GUEST_PROBE_TIMEOUT)
+            && guest
+                .last_token_probe
+                .is_none_or(|last| last.elapsed() >= GUEST_TOKEN_PROBE_EVERY);
+        let probe = probe_due
+            .then(|| session::guest_sign_in::guest_token_probe_expression(&guest.check))
+            .flatten()
+            .map(|expression| {
+                guest.token_probes += 1;
+                guest.token_probe = Some((guest.token_probes, now));
+                guest.last_token_probe = Some(now);
+                (guest.token_probes, expression)
+            });
+        (guest.id, report, probe)
     };
     let Some(webview) = webview_of(shared, app) else {
+        if let Some(guest) = shared.guest.borrow_mut().as_mut() {
+            guest.probing = None;
+            guest.token_probe = None;
+        }
         return;
     };
-    let sent = evaluate_guest_page(&webview, &expression, move |report| {
-        let ready = report.is_some_and(|report| {
-            session::guest_sign_in::guest_sign_in_ready(&report, &check, unix_millis())
+    if let Some((expression, check)) = report {
+        let sent = evaluate_guest_page(&webview, &expression, move |report| {
+            let (ready, other_account) = report.map_or((false, false), |report| {
+                (
+                    session::guest_sign_in::guest_sign_in_ready(&report, &check, unix_millis()),
+                    session::guest_sign_in::other_account_active(&report, &check),
+                )
+            });
+            if let Some(shared) = self::shared() {
+                guest_checked(&shared, id, ready, other_account);
+            }
         });
-        if let Some(shared) = self::shared() {
-            guest_checked(&shared, ready);
+        if !sent && let Some(guest) = shared.guest.borrow_mut().as_mut() {
+            guest.probing = None;
         }
-    });
-    if !sent && let Some(guest) = shared.guest.borrow_mut().as_mut() {
-        guest.probing = None;
+    }
+    if let Some((number, expression)) = probe {
+        let sent = evaluate_guest_page(&webview, &expression, move |answer| {
+            let token = answer
+                .as_ref()
+                .is_some_and(session::guest_sign_in::guest_token_probe_ready);
+            if let Some(shared) = self::shared() {
+                guest_token_probed(&shared, id, number, token);
+            }
+        });
+        if !sent
+            && let Some(guest) = shared.guest.borrow_mut().as_mut()
+            && guest.token_probe.is_some_and(|(probe, _)| probe == number)
+        {
+            guest.token_probe = None;
+        }
     }
 }
 
-fn guest_checked(shared: &Shared, ready: bool) {
+fn guest_checked(shared: &Shared, id: u64, ready: bool, other_account: bool) {
     let finished = {
         let mut slot = shared.guest.borrow_mut();
-        let Some(guest) = slot.as_mut() else {
+        let Some(guest) = slot.as_mut().filter(|guest| guest.id == id) else {
             return;
         };
         guest.probing = None;
         guest.ready_checks = if ready { guest.ready_checks + 1 } else { 0 };
+        if guest.other_account != other_account {
+            guest.other_account = other_account;
+            shared
+                .state
+                .send_modify(|state| state.guest_other_account = other_account);
+        }
         guest.ready_checks >= GUEST_READY_CHECKS
     };
     if finished {
         (shared.config.log)("webview2: guest org sign-in finished");
         end_guest_sign_in(shared, GuestSignIn::Finished);
     }
+}
+
+/// The answer of token probe `number` of guest sign-in `id`: a token finishes the sign-in.
+fn guest_token_probed(shared: &Shared, id: u64, number: u64, token: bool) {
+    {
+        let mut slot = shared.guest.borrow_mut();
+        let Some(guest) = slot.as_mut().filter(|guest| guest.id == id) else {
+            return;
+        };
+        if guest.token_probe.is_some_and(|(probe, _)| probe == number) {
+            guest.token_probe = None;
+        }
+        if !token {
+            return;
+        }
+    }
+    (shared.config.log)("webview2: guest org gave a token: sign-in finished");
+    end_guest_sign_in(shared, GuestSignIn::Finished);
 }
 
 fn end_guest_sign_in(shared: &Shared, outcome: GuestSignIn) {
@@ -770,6 +852,7 @@ fn end_guest_sign_in(shared: &Shared, outcome: GuestSignIn) {
     shared.state.send_modify(|state| {
         state.guest_sign_in = outcome;
         state.guest_sign_in_id = guest.id;
+        state.guest_other_account = false;
     });
 }
 

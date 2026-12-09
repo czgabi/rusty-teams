@@ -1,4 +1,4 @@
-(async ({requests, resource, scope, marginMs, concurrency, maxBytes, forceRefresh, nestedApp, tenant}) => {
+(async ({requests, resource, scope, marginMs, concurrency, maxBytes, forceRefresh, nestedApp, tenant, homeAccount, onlyHomeAccount}) => {
   const fresh = (expires) => expires > Date.now() + marginMs;
   const normalize = (value) => value.toLowerCase().replace(/\/\/+(?=[^/]*$)/, '/');
   const covers = (value, name) => value === name || value === name + '.all';
@@ -27,7 +27,11 @@
       opened++;
     }
   }
-  const ownAccount = (entry) => !activeHome || entry.homeAccountId === activeHome;
+  // The app's account once a sign-in window could switch MSAL's active one; it wins while it still has tokens
+  // (always with onlyHomeAccount, e.g. for the guest sign-in probe).
+  const pinned = homeAccount && (onlyHomeAccount || entries.some((entry) => entry.homeAccountId === homeAccount));
+  const account = pinned ? homeAccount : activeHome;
+  const ownAccount = (entry) => !account || entry.homeAccountId === account;
   const homeTenant = (entry) => (entry.homeAccountId || '').split('.')[1];
   // Without a tenant the account's home tenant; a guest tenant is reached with the same account's refresh token.
   const inTenant = (entry) => tenant ? entry.realm === tenant : (!entry.realm || entry.realm === homeTenant(entry));

@@ -1,9 +1,32 @@
 //! Pages for a guest org's sign-in: Teams opened in that tenant, and the check that the sign-in
 //! there finished. Shared by the managed browser (Linux, macOS) and the WebView2 host (Windows).
 
-use serde_json::Value;
+use std::sync::OnceLock;
+
+use serde_json::{Value, json};
 
 use crate::App;
+use crate::session::FETCH_SCRIPT;
+
+/// The account the app runs as: MSAL's active account when a guest sign-in first asked, before
+/// any sign-in window could switch it. The page scripts use it instead of the page's active
+/// account (fetch.js `homeAccount`), so an account picked in that window does not take over.
+static HOME_ACCOUNT: OnceLock<String> = OnceLock::new();
+
+/// The pinned account of [`HOME_ACCOUNT`], `None` until a guest sign-in read it.
+pub fn home_account() -> Option<&'static str> {
+    HOME_ACCOUNT.get().map(String::as_str)
+}
+
+/// The account a guest sign-in expects: the pinned one, else `active` (the page's active account
+/// before the window opens), which then becomes the pinned one.
+pub fn expected_home_account(active: Option<String>) -> Option<String> {
+    match (HOME_ACCOUNT.get(), active) {
+        (Some(pinned), _) => Some(pinned.clone()),
+        (None, Some(active)) => Some(HOME_ACCOUNT.get_or_init(|| active).clone()),
+        (None, None) => None,
+    }
+}
 
 /// Teams opened in a guest tenant, as its deep links do; that tenant's sign-in (e.g. MFA) shows
 /// there. `None` for anything that is not a tenant id.
@@ -52,7 +75,8 @@ const GUEST_PAGE_TEMPLATE: &str = r#"(async () => {
     else entries.push([key, entry]);
   }
   const unsealEntries = __UNSEAL__;
-  entries.push(...await unsealEntries(sealed, new Map()));
+  const memo = (window.__rustyTeamsUnsealed = window.__rustyTeamsUnsealed || new Map());
+  entries.push(...await unsealEntries(sealed, memo));
   const realm = __REALM__;
   let activeHome = null;
   const tokens = [];
@@ -118,6 +142,49 @@ pub fn guest_sign_in_ready(report: &Value, check: &GuestCheck, now_ms: u64) -> b
             && seconds("cachedAt").saturating_mul(1000) >= check.since_ms
             && for_resource(text("target"), &check.scope)
     })
+}
+
+/// Whether the page's active account is another one than the account `check` expects, e.g. one
+/// picked in the sign-in window. Its tokens never finish the sign-in.
+pub fn other_account_active(report: &Value, check: &GuestCheck) -> bool {
+    matches!(
+        (&check.home_account, active_home_account(report)),
+        (Some(expected), Some(active)) if *expected != active
+    )
+}
+
+/// Margin the token probe asks for: as the session's default refresh margin.
+const PROBE_MARGIN_MS: u64 = 120_000;
+
+/// Page script that asks the guest tenant for a new token of the refused scope with the expected
+/// account's refresh token only, as the app's own lookups do (fetch.js with no requests and a
+/// forced refresh). It answers `{results: []}` once the tenant gives a token (e.g. after MFA in the
+/// window), else `{noToken: true, ...}`. `None` for a scope without a resource.
+pub fn guest_token_probe_expression(check: &GuestCheck) -> Option<String> {
+    let (resource, name) = check.scope.rsplit_once('/')?;
+    if resource.is_empty() || name.is_empty() {
+        return None;
+    }
+    let payload = json!({
+        "requests": [],
+        "resource": resource,
+        "scope": name,
+        "nestedApp": null,
+        "marginMs": PROBE_MARGIN_MS,
+        "concurrency": 1,
+        "maxBytes": 1,
+        "forceRefresh": true,
+        "tenant": check.realm.to_ascii_lowercase(),
+        "homeAccount": check.home_account,
+        "onlyHomeAccount": true,
+    });
+    Some(format!("({})({payload})", FETCH_SCRIPT.as_str()))
+}
+
+/// Whether the answer of [`guest_token_probe_expression`] holds a token.
+pub fn guest_token_probe_ready(answer: &Value) -> bool {
+    answer.get("noToken").and_then(Value::as_bool) != Some(true)
+        && answer.get("results").is_some_and(Value::is_array)
 }
 
 /// Whether a token `target` (space-separated scopes) is for the resource of `scope`
@@ -276,6 +343,60 @@ mod tests {
             &check(Some(HOME)),
             NOW
         ));
+    }
+
+    #[test]
+    fn the_guest_check_reuses_opened_entries() {
+        let script = guest_page_expression("aaaa-01");
+        assert!(script.contains("window.__rustyTeamsUnsealed"));
+    }
+
+    #[test]
+    fn another_active_account_is_told() {
+        let other = report("oid-2.home-tid", Vec::new());
+        assert!(other_account_active(&other, &check(Some(HOME))));
+        assert!(!other_account_active(&other, &check(None)));
+        assert!(!other_account_active(
+            &report(HOME, Vec::new()),
+            &check(Some(HOME))
+        ));
+        assert!(!other_account_active(
+            &json!({"tokens": []}),
+            &check(Some(HOME))
+        ));
+    }
+
+    #[test]
+    fn the_token_probe_forces_a_refresh_in_the_guest_tenant_for_the_expected_account() {
+        let check = GuestCheck {
+            realm: "AAAA-01".into(),
+            ..check(Some(HOME))
+        };
+        let script = guest_token_probe_expression(&check).expect("a resource scope");
+        assert!(script.contains(r#""requests":[]"#));
+        assert!(script.contains(r#""resource":"https://ic3.teams.office.com""#));
+        assert!(script.contains(r#""scope":".default""#));
+        assert!(script.contains(r#""forceRefresh":true"#));
+        assert!(script.contains(r#""tenant":"aaaa-01""#));
+        assert!(script.contains(r#""homeAccount":"oid-1.home-tid""#));
+        assert!(script.contains(r#""onlyHomeAccount":true"#));
+        assert!(!script.contains("__UNSEAL__"));
+        let no_resource = GuestCheck {
+            scope: "Teams.AccessAsUser.All".into(),
+            ..check
+        };
+        assert!(guest_token_probe_expression(&no_resource).is_none());
+    }
+
+    #[test]
+    fn only_a_probe_answer_with_a_token_is_ready() {
+        assert!(guest_token_probe_ready(&json!({"results": []})));
+        assert!(!guest_token_probe_ready(&json!({
+            "noToken": true,
+            "refreshError": "interaction_required: AADSTS50076",
+        })));
+        assert!(!guest_token_probe_ready(&json!({})));
+        assert!(!guest_token_probe_ready(&Value::Null));
     }
 
     #[test]

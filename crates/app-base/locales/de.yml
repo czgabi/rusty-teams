@@ -830,6 +830,7 @@ auth:
     offline: "Beim Verbinden mit Teams ist etwas schiefgelaufen. Stelle die Verbindung wieder her, um weiterzuschreiben."
     sign_in: Anmeldung nötig. Melde dich in dem geöffneten Browserfenster bei Teams an.
     sign_in_window: Anmeldung nötig. Melde dich in dem geöffneten Anmeldefenster bei Teams an.
+    sign_in_other_account: "Anmeldung nötig. Im Anmeldefenster ist ein anderes Konto aktiv: Wechsle dort zurück zu deinem."
     back_to_org: "Zurück zu %{name}"
     personal_account_unsupported: Persönliche Microsoft-Konten werden noch nicht unterstützt. Melde dich mit einem Arbeits- oder Schulkonto an. Die App prüft etwa einmal pro Minute erneut.
     live_unavailable: Live-Updates nicht verfügbar

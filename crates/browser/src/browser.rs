@@ -536,6 +536,19 @@ impl Browser {
             })
     }
 
+    /// True when the guest tenant of `check` gives the expected account a token of the refused
+    /// scope now (`session::guest_sign_in::guest_token_probe_expression`), asked from the Teams page.
+    pub async fn teams_guest_token_probe(&self, check: &GuestCheck) -> bool {
+        if tenant_start_url(&check.realm).is_some()
+            && let Some(expression) = session::guest_sign_in::guest_token_probe_expression(check)
+            && let Some(answer) = self.teams_page_value(&expression).await
+        {
+            session::guest_sign_in::guest_token_probe_ready(&answer)
+        } else {
+            false
+        }
+    }
+
     /// The Teams page's guest report for `realm` (`session::guest_sign_in::guest_page_expression`);
     /// `None` without a loaded Teams tab.
     pub async fn teams_guest_report(&self, realm: &str) -> Option<Value> {

@@ -117,6 +117,18 @@ pub fn banner_text(kind: BannerKind, last_sync: Option<DateTime<Utc>>) -> Banner
     }
 }
 
+/// Whether the sign-in banner says that the sign-in window has another account active, which
+/// never finishes a guest org's sign-in.
+fn names_other_account(
+    kind: BannerKind,
+    browser_sign_in: &BrowserSignInState,
+    other_account: bool,
+) -> bool {
+    other_account
+        && kind == BannerKind::SignIn
+        && *browser_sign_in == BrowserSignInState::AwaitingSignIn
+}
+
 /// The way back to the home org, offered while an open guest org cannot connect.
 fn leave_label(kind: BannerKind, orgs: &app_base::orgs::Orgs) -> Option<String> {
     let stuck = matches!(
@@ -228,6 +240,13 @@ impl AppState {
             && self.browser_sign_in == BrowserSignInState::AwaitingSignIn
         {
             banner.action = Some(app_base::ui_locale::tr("auth.sign_in"));
+        }
+        if names_other_account(
+            kind,
+            &self.browser_sign_in,
+            crate::browser_sign_in::other_account(),
+        ) {
+            banner.text = app_base::ui_locale::tr("auth.banner.sign_in_other_account");
         }
         Some(banner)
     }
@@ -383,6 +402,16 @@ mod tests {
             ),
             Some(BannerKind::SignIn)
         );
+    }
+
+    #[test]
+    fn only_a_waiting_sign_in_window_names_another_account() {
+        let awaiting = crate::browser_sign_in::BrowserSignInState::AwaitingSignIn;
+        let idle = crate::browser_sign_in::BrowserSignInState::Idle;
+        assert!(names_other_account(BannerKind::SignIn, &awaiting, true));
+        assert!(!names_other_account(BannerKind::SignIn, &awaiting, false));
+        assert!(!names_other_account(BannerKind::SignIn, &idle, true));
+        assert!(!names_other_account(BannerKind::Offline, &awaiting, true));
     }
 
     #[test]

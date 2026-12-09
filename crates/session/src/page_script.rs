@@ -71,6 +71,7 @@ impl Session {
             "maxBytes": 1,
             "forceRefresh": force_refresh,
             "tenant": self.tenant(),
+            "homeAccount": crate::guest_sign_in::home_account(),
         });
         let script = format!(
             "{head}{TOKEN_MARKER}\nconst args = {args};\n{body}\n}})",

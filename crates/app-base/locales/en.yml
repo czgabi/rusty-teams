@@ -830,6 +830,7 @@ auth:
     offline: Something went wrong while connecting to Teams. Reconnect to keep the conversation going.
     sign_in: Sign-in required. Sign in to Teams in the browser window that opened.
     sign_in_window: Sign-in required. Sign in to Teams in the sign-in window that opened.
+    sign_in_other_account: "Sign-in required. The sign-in window shows another account: switch back to yours there."
     back_to_org: "Back to %{name}"
     personal_account_unsupported: Personal Microsoft accounts are not supported yet. Sign in with a work or school account. The app checks again once a minute.
     live_unavailable: Live updates unavailable

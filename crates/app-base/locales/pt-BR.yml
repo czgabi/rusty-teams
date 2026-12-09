@@ -830,6 +830,7 @@ auth:
     offline: Algo deu errado ao conectar ao Teams. Reconecte para continuar a conversa.
     sign_in: Login necessário. Entre no Teams na janela do navegador que foi aberta.
     sign_in_window: Login necessário. Entre no Teams na janela de entrada que foi aberta.
+    sign_in_other_account: "Login necessário. A janela de entrada mostra outra conta: volte para a sua nela."
     back_to_org: "Voltar para %{name}"
     personal_account_unsupported: Contas pessoais da Microsoft ainda não são compatíveis. Entre com uma conta corporativa ou de estudante. O app verifica novamente a cada minuto.
     live_unavailable: Atualizações em tempo real indisponíveis
