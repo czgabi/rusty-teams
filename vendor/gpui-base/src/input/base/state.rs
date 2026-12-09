@@ -17,7 +17,6 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use sum_tree::Bias;
-use unicode_segmentation::*;
 
 use super::{
     DiagnosticSet, DisplayMap, InputContextMenuCapabilities, InputEditorStyle,
@@ -40,6 +39,7 @@ use crate::input::movement::MoveDirection;
 use crate::input::{
     InputExtras as _, Position, RopeExt as _, element::RIGHT_MARGIN, layout::LastLayout,
 };
+use crate::text_boundary;
 use crate::{AutoScroll, StepAction};
 
 /// Vertical clearance to retain when revealing a text position.
@@ -395,6 +395,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) selections: Selections,
     /// Range for save the selected word, use to keep word range when drag move.
     pub(super) selected_word_range: Option<CursorSelection>,
+    /// Whether a drag from `selected_word_range` grows by words or by lines.
+    pub(super) selected_unit: super::selection::SelectionUnit,
     /// The marked range is the temporary insert text on IME typing.
     pub(super) ime_marked_range: Option<CursorSelection>,
     pub(super) last_layout: Option<LastLayout>,
@@ -744,6 +746,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             pressed_token: None,
             selections: Selections::default(),
             selected_word_range: None,
+            selected_unit: Default::default(),
             ime_marked_range: None,
             input_bounds: Bounds::default(),
             selecting: false,
@@ -1496,13 +1499,22 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        // FIXME: Avoid to_string
-        let left_part = self.text.slice(0..offset).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
-            .rfind(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        // Line by line, by the word rule double-click uses, so only the lines
+        // walked over are copied out of the rope.
+        let mut row = self.text.offset_to_point(offset).row;
+        let target = loop {
+            let start = self.text.line_start_offset(row);
+            let end = self.text.line_end_offset(row);
+            let line = self.text.slice(start..end).to_string();
+            if let Some(found) = text_boundary::previous_word_start(&line, offset.min(end) - start)
+            {
+                break start + found;
+            }
+            if row == 0 {
+                break 0;
+            }
+            row -= 1;
+        };
         self.token_boundary(target, Bias::Left)
     }
 
@@ -1514,12 +1526,20 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-        let right_part = self.text.slice(offset..self.text.len()).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(right_part.as_str())
-            .find(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, s)| offset + i + s.len())
-            .unwrap_or(self.text.len());
+        // See `previous_start_of_word_at`.
+        let mut row = self.text.offset_to_point(offset).row;
+        let target = loop {
+            let start = self.text.line_start_offset(row);
+            let end = self.text.line_end_offset(row);
+            let line = self.text.slice(start..end).to_string();
+            if let Some(found) = text_boundary::next_word_end(&line, offset.max(start) - start) {
+                break start + found;
+            }
+            row += 1;
+            if row >= self.text.lines_len() {
+                break self.text.len();
+            }
+        };
         self.token_boundary(target, Bias::Right)
     }
 
@@ -3250,6 +3270,10 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.cursor_line_end_affinity = line_end_affinity;
         let offset = self.cursor_boundary(offset, Bias::Left);
         let word_range = self.selected_word_range;
+        // After a double or triple click the moving end lands on whole words
+        // or lines, and the unit clicked first stays selected.
+        let offset =
+            word_range.map_or(offset, |anchor| self.snap_to_selected_unit(offset, &anchor));
         Self::extend_selection(self.active_selection_mut(), offset, word_range);
         let range = self.normalize_token_range(self.selected_range());
         self.set_selection(range.start, range.end);

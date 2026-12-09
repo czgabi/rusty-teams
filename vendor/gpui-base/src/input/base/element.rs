@@ -527,6 +527,9 @@ impl<M: InputModeKind> TextElement<M> {
                 state.update(cx, |state, _| {
                     state.auto_scroll.stop();
                     state.selecting = false;
+                    // A release outside the input ends a word drag too; a later
+                    // Shift+click must not snap to words.
+                    state.selected_word_range = None;
                     state.column_select_start = None;
                 });
             }

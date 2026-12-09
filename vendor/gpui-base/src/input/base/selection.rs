@@ -5,8 +5,9 @@ use gpui::{Context, Window};
 use ropey::Rope;
 use sum_tree::Bias;
 
+use super::cursor::CursorSelection;
 use super::{InputBaseState, RopeExt as _};
-use crate::text_boundary::word_range_from_chars;
+use crate::text_boundary::word_range_at;
 
 /// Unique identifier for a cursor/selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
@@ -39,6 +40,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selections.remove_all_but_active();
         self.set_selection(range.start, range.end);
         self.selected_word_range = Some(*self.active_selection());
+        self.selected_unit = SelectionUnit::Word;
         cx.notify()
     }
 
@@ -50,9 +52,46 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.break_transaction_coalescing();
         self.selections.remove_all_but_active();
         self.set_selection(range.start, range.end);
-        self.selected_word_range = None;
+        // A drag from here grows the selection a whole line at a time.
+        self.selected_word_range = Some(*self.active_selection());
+        self.selected_unit = SelectionUnit::Line;
         cx.notify()
     }
+
+    /// Moves a dragged selection end at `offset` out to the edge of the word or
+    /// line under it, away from the unit the multi-click selected first, the
+    /// way a Windows text field does after a double or triple click.
+    pub(super) fn snap_to_selected_unit(&self, offset: usize, anchor: &CursorSelection) -> usize {
+        if self.masked {
+            return offset;
+        }
+        let unit_range = |at: usize| match self.selected_unit {
+            SelectionUnit::Word => TextSelector::word_range(&self.text, at),
+            SelectionUnit::Line => Some(TextSelector::line_range(&self.text, at)),
+        };
+        if offset > anchor.end {
+            // The unit the pointer is in, read from the character before it.
+            let before = self.text.clip_offset(offset - 1, Bias::Left);
+            match self.selected_unit {
+                SelectionUnit::Word => unit_range(before).map_or(offset, |range| range.end),
+                SelectionUnit::Line => unit_range(offset).map_or(offset, |range| range.end),
+            }
+        } else if offset < anchor.start {
+            unit_range(offset).map_or(offset, |range| range.start)
+        } else {
+            offset
+        }
+    }
+}
+
+/// What a drag after a multi-click selects by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum SelectionUnit {
+    /// After a double click.
+    #[default]
+    Word,
+    /// After a triple click.
+    Line,
 }
 
 struct TextSelector;
@@ -78,14 +117,16 @@ impl TextSelector {
     /// Returns the start and end offsets of the selected word.
     pub(crate) fn word_range(text: &Rope, offset: usize) -> Option<Range<usize>> {
         let offset = text.clip_offset(offset, Bias::Left);
-        let Some(char) = text.char_at(offset) else {
-            return None;
-        };
+        if text.char_at(offset)? == '\n' {
+            return Some(offset..offset + 1);
+        }
 
-        let end = offset + char.len_utf8();
-        let prev_chars = text.chars_at(offset).reversed().take(128);
-        let next_chars = text.chars_at(end).take(128);
-        Some(word_range_from_chars(offset, char, prev_chars, next_chars))
+        // Segment only the line around the offset, by the rule Ctrl+arrows use.
+        let row = text.offset_to_point(offset).row;
+        let start = text.line_start_offset(row);
+        let line = text.slice(start..text.line_end_offset(row)).to_string();
+        let range = word_range_at(&line, offset - start)?;
+        Some(start + range.start..start + range.end)
     }
 }
 
@@ -120,10 +161,10 @@ mod tests {
             (1, 9, Some("文")),
             (1, 13, Some("🎉")),
             (1, 20, Some("test")),
-            (2, 5, Some("[")),
-            (2, 6, Some("(")),
-            (2, 7, Some(")")),
-            (2, 8, Some("]")),
+            (2, 5, Some("[()]")),
+            (2, 6, Some("[()]")),
+            (2, 7, Some("[()]")),
+            (2, 8, Some("[()]")),
             (3, 5, Some("test_connector")),
             (3, 14, Some(" ")),
             (3, 16, Some("____")),
@@ -161,5 +202,169 @@ mod tests {
             let actual = rope.slice(range).to_string();
             assert_eq!(actual, expected, "line {}, column {}", line, column);
         }
+    }
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use gpui::{
+        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, ParentElement as _, Render, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, point, px,
+    };
+
+    use crate::input::TextareaState;
+
+    struct Root(Entity<TextareaState>);
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).h(px(200.)).child(self.0.clone())
+        }
+    }
+
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        value: &str,
+    ) -> (Entity<TextareaState>, &'a mut VisualTestContext) {
+        cx.update(crate::init);
+        let value = value.to_string();
+        let (root, cx) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = TextareaState::new(window, cx);
+                state.set_value(value, window, cx);
+                state
+            });
+            Root(state)
+        });
+        let input = root.read_with(cx, |root, _| root.0.clone());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        (input, cx)
+    }
+
+    /// The window point in the middle of the character at `offset`.
+    fn at(
+        input: &Entity<TextareaState>,
+        cx: &VisualTestContext,
+        offset: usize,
+    ) -> gpui::Point<gpui::Pixels> {
+        input.read_with(cx, |state, _| {
+            let (_, _, position) = state.line_and_position_for_offset(offset);
+            let (_, _, next) = state.line_and_position_for_offset(offset + 1);
+            let position = position.unwrap();
+            let x = match next.filter(|next| next.y == position.y) {
+                Some(next) => (position.x + next.x) / 2.,
+                None => position.x + px(2.),
+            };
+            let position = state.last_bounds.unwrap().origin + point(x, position.y);
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            point(position.x, position.y + line_height / 2.)
+        })
+    }
+
+    fn press(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, click_count: usize) {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count,
+            first_mouse: false,
+        });
+    }
+
+    fn release(
+        cx: &mut VisualTestContext,
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+    ) {
+        cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count,
+        });
+    }
+
+    fn drag(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+        cx.simulate_event(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        });
+    }
+
+    fn selected(input: &Entity<TextareaState>, cx: &VisualTestContext) -> String {
+        input.read_with(cx, |state, _| state.selected_text().to_string())
+    }
+
+    #[gpui::test]
+    fn double_click_selects_the_word(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx, "quick select value");
+        let p = at(&input, cx, 8);
+        press(cx, p, 1);
+        release(cx, p, 1);
+        press(cx, p, 2);
+        release(cx, p, 2);
+        assert_eq!(selected(&input, cx), "select");
+    }
+
+    #[gpui::test]
+    fn drag_after_double_click_extends_by_whole_words(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx, "quick select value now");
+        let p = at(&input, cx, 8);
+        press(cx, p, 1);
+        release(cx, p, 1);
+        press(cx, p, 2);
+        drag(cx, at(&input, cx, 15));
+        assert_eq!(selected(&input, cx), "select value");
+        // Backwards past the anchor: the clicked word stays selected and the
+        // moving end snaps to the start of the word under the pointer.
+        drag(cx, at(&input, cx, 2));
+        assert_eq!(selected(&input, cx), "quick select");
+        input.read_with(cx, |state, _| assert!(state.active_selection().reversed));
+        // Back inside the clicked word: just the word.
+        drag(cx, at(&input, cx, 9));
+        assert_eq!(selected(&input, cx), "select");
+        release(cx, at(&input, cx, 9), 2);
+        assert_eq!(selected(&input, cx), "select");
+    }
+
+    #[gpui::test]
+    fn triple_click_selects_the_line_and_drag_extends_by_lines(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx, "first line\nsecond line\nthird line");
+        let p = at(&input, cx, 14);
+        press(cx, p, 1);
+        release(cx, p, 1);
+        press(cx, p, 2);
+        release(cx, p, 2);
+        press(cx, p, 3);
+        assert_eq!(selected(&input, cx), "second line");
+        drag(cx, at(&input, cx, 26));
+        assert_eq!(selected(&input, cx), "second line\nthird line");
+        drag(cx, at(&input, cx, 2));
+        assert_eq!(selected(&input, cx), "first line\nsecond line");
+        release(cx, at(&input, cx, 2), 3);
+    }
+
+    #[gpui::test]
+    fn a_plain_drag_after_a_word_drag_is_not_snapped(cx: &mut TestAppContext) {
+        let (input, cx) = open(cx, "quick select value");
+        let p = at(&input, cx, 8);
+        press(cx, p, 1);
+        release(cx, p, 1);
+        press(cx, p, 2);
+        release(cx, p, 2);
+        // A new press after the double click's time: char by char again.
+        let start = at(&input, cx, 1);
+        press(cx, start, 1);
+        drag(cx, at(&input, cx, 9));
+        let text = selected(&input, cx);
+        assert!(
+            text.starts_with("uick s") && text.len() < "uick select".len(),
+            "{text}"
+        );
     }
 }
