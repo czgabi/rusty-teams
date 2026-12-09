@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use app_base::format::{WeekdayWidth, Zone, weekday_name};
 use app_ui_kit::layout::{COMFY_RUNWAY_WIDTH, SIDEBAR_WIDTH};
-use app_ui_kit::render::hooks::open_link;
+use app_ui_kit::render::hooks::{open_link, opens_on_middle_click};
 use app_ui_kit::render::{Block, layout_blocks, render_blocks, strip_image_placeholders};
 use chatsvc::{
     CalendarEvent, CalendarSource, DialIn, EventAttendee, Reply, ResponseType, join_info_text,
@@ -394,15 +394,19 @@ impl EventPeek {
                                 .whitespace_normal()
                                 .child(title),
                         )
-                        .child(
+                        .child(opens_on_middle_click(
                             div()
                                 .id("calendar-peek-view-source")
                                 .text_size(px(12.))
                                 .text_color(theme::accent_text())
                                 .cursor_pointer()
                                 .child(tr("calendar.peek.view_source"))
-                                .on_click(move |_, _, cx| open_link(&open, cx)),
-                        ),
+                                .on_click({
+                                    let open = open.clone();
+                                    move |_, _, cx| open_link(&open, cx)
+                                }),
+                            open,
+                        )),
                 )
                 .into_any_element(),
         )

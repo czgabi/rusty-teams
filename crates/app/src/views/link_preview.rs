@@ -118,7 +118,7 @@ pub fn link_preview_card(
                 close(window, cx);
             })
     });
-    h_flex()
+    let card = h_flex()
         .id(ElementId::Name(id.clone().into()))
         .relative()
         .overflow_hidden()
@@ -165,8 +165,11 @@ pub fn link_preview_card(
         )
         .child(drag_area)
         .children(close_button)
-        .on_click(move |_, _, cx| app_ui_kit::render::hooks::open_link(&url, cx))
-        .into_any_element()
+        .on_click({
+            let url = url.clone();
+            move |_, _, cx| app_ui_kit::render::hooks::open_link(&url, cx)
+        });
+    app_ui_kit::render::hooks::opens_on_middle_click(card, url).into_any_element()
 }
 
 pub fn meeting_join_chip(id: String, url: String) -> AnyElement {

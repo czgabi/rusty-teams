@@ -8,9 +8,8 @@ use gpui_kit::base::{
 use gpui_kit::*;
 
 use super::blocks::{CODE_PADDING, EMOJI_PLACEHOLDER};
-use super::hooks::{open_link, open_profile_link};
-use super::link_drag;
 use super::link_tooltip::LinkTooltip;
+use super::{link_click, link_drag};
 
 /// No-break space: it stays on the last word's line (GPUI wraps it as glue), and Google Sans Flex has it,
 /// unlike the figure space (U+2007), whose fallback font left too little room for the time.
@@ -305,11 +304,20 @@ fn link_at(
     links: &[(Range<usize>, String)],
     position: Point<Pixels>,
 ) -> Option<String> {
+    indexed_link_at(layout, links, position).map(|(_, url)| url)
+}
+
+fn indexed_link_at(
+    layout: &TextLayout,
+    links: &[(Range<usize>, String)],
+    position: Point<Pixels>,
+) -> Option<(usize, String)> {
     let index = layout.index_for_position(position).ok()?;
     links
         .iter()
-        .find(|(range, _)| range.contains(&index))
-        .map(|(_, url)| url.clone())
+        .enumerate()
+        .find(|(_, (range, _))| range.contains(&index))
+        .map(|(link, (_, url))| (link, url.clone()))
 }
 
 fn selection_quads(
@@ -518,20 +526,11 @@ impl Element for SelectableRichText {
             move |position| link_at(&drag_layout, &drag_links, position),
             window,
         );
-        let hitbox = hitbox.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-            if !phase.bubble() || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
-                return;
-            }
-            if link_drag::suppress_click() || !TextSelection::selected_text(window, cx).is_empty() {
-                return;
-            }
-            if let Some(url) = link_at(&layout, &links, event.position)
-                && !open_profile_link(&url, event.position, cx)
-            {
-                open_link(&url, cx);
-            }
-        });
+        link_click::listen(
+            hitbox,
+            Rc::new(move |position| indexed_link_at(&layout, &links, position)),
+            window,
+        );
     }
 }
 
@@ -621,6 +620,90 @@ mod tests {
         });
         assert!(link_x.is_some());
         assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/"));
+    }
+
+    struct TwoLinks;
+
+    impl Render for TwoLinks {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(400.)).child(
+                SelectableRichText::new("two-links", "alpha beta", Vec::new()).links(vec![
+                    (0..5, "https://a.example.com/".to_owned()),
+                    (6..10, "https://b.example.com/".to_owned()),
+                ]),
+            )
+        }
+    }
+
+    fn press_release(
+        handle: AnyWindowHandle,
+        from: f32,
+        to: f32,
+        button: gpui_kit::MouseButton,
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{InputEvent as _, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+        let (from, to) = (point(px(from), px(8.)), point(px(to), px(8.)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let down = MouseDownEvent {
+                button,
+                position: from,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            let moved = MouseMoveEvent {
+                position: to,
+                pressed_button: Some(button),
+                modifiers: Modifiers::default(),
+            };
+            window.dispatch_event(moved.to_platform_input(), cx);
+            let up = MouseUpEvent {
+                button,
+                position: to,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn middle_click_opens_a_link_and_a_click_opens_only_the_link_it_pressed(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::MouseButton;
+        cx.update(gpui_kit::init);
+        let handle = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(400.), px(100.)),
+                })),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| TwoLinks))
+                .expect("open test window")
+                .0
+        });
+        let mut find = |url: &str, cx: &mut TestAppContext| {
+            (1..400).map(|x| x as f32).find(|x| {
+                press_release(handle, *x, *x, MouseButton::Middle, cx);
+                cx.opened_url().as_deref() == Some(url)
+            })
+        };
+        let b = find("https://b.example.com/", cx).expect("a middle click opens link b");
+        let a = find("https://a.example.com/", cx).expect("a middle click opens link a");
+        // Pressed on a, released on b: no click on either.
+        press_release(handle, a, b, MouseButton::Left, cx);
+        press_release(handle, a, b, MouseButton::Middle, cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://a.example.com/"));
+        // Pressed on b with one button, released with the other: no click.
+        press_release(handle, b, b, MouseButton::Right, cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://a.example.com/"));
     }
 
     #[test]
