@@ -129,7 +129,7 @@ pub(crate) fn line_range_at(text: &str, offset: usize) -> Range<usize> {
     start..end
 }
 
-fn clip_offset_left(text: &str, offset: usize) -> usize {
+pub(crate) fn clip_offset_left(text: &str, offset: usize) -> usize {
     let mut offset = offset.min(text.len());
     while !text.is_char_boundary(offset) {
         offset -= 1;

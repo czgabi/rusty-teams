@@ -13,7 +13,7 @@ use gpui::{
     Style, Subscription, TextLayout, TouchDragEvent, TouchPhase, WeakEntity, Window, point, px,
 };
 
-use crate::text_boundary::{line_range_at, word_range_at};
+use crate::text_boundary::{clip_offset_left, line_range_at, word_range_at};
 use crate::touch_selection::{
     EdgeDrag, SelectionEdge, TouchHandle, TouchSelectionSnapshot, caret_in_view,
 };
@@ -364,6 +364,9 @@ pub struct TextSelectionRun {
     layout: TextLayout,
     /// The run's window-coordinate paint bounds.
     bounds: Bounds<Pixels>,
+    /// Where `text` starts in the participant's whole text, and the paragraph
+    /// (text between two line breaks) it belongs to. See [`Self::with_source`].
+    source: Option<(usize, u64)>,
 }
 
 impl TextSelectionRun {
@@ -374,7 +377,21 @@ impl TextSelectionRun {
             text: text.into(),
             layout,
             bounds,
+            source: None,
         }
+    }
+
+    /// Sets where the run's text starts in the participant's whole text and
+    /// which paragraph of it the run is in.
+    ///
+    /// A participant that lays out one paragraph as several runs (visual
+    /// rows, style segments, links) sets this so that a triple click takes
+    /// the whole paragraph and a double click a whole word that a link or a
+    /// style change splits across two runs. Without it every run is on its
+    /// own.
+    pub const fn with_source(mut self, offset: usize, paragraph: u64) -> Self {
+        self.source = Some((offset, paragraph));
+        self
     }
 
     /// Sets the run's logical order within the participant.
@@ -532,15 +549,6 @@ pub(crate) fn text_rows_extent(text_layout: &TextLayout, line_height: Pixels) ->
     (top, last_row_top + line_height)
 }
 
-#[cfg(test)]
-fn points_for_multi_click(
-    runs: &[TextSelectionRun],
-    position: Point<Pixels>,
-    click_count: usize,
-) -> Option<(Point<Pixels>, Point<Pixels>)> {
-    unit_for_multi_click(runs, position, click_count).map(|unit| (unit.start, unit.end))
-}
-
 /// What a double click (a word) or a triple click (a line) selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SelectionUnit {
@@ -557,32 +565,117 @@ impl SelectionUnit {
         }
     }
 
+    /// The unit at `offset` of one run. A line stops before its line break:
+    /// like a browser's triple click, the copied text has no trailing newline.
     fn range_at(self, text: &str, offset: usize) -> Option<Range<usize>> {
         match self {
             Self::Word => word_range_at(text, offset),
             Self::Line => Some(line_range_at(text, offset)),
         }
     }
+
+    /// Whether a unit that reaches the end of `before` goes on at the start of
+    /// `after`, the run that follows it in the same participant.
+    fn continues(self, before: &TextSelectionRun, after: &TextSelectionRun) -> bool {
+        let (Some((before_offset, before_paragraph)), Some((after_offset, after_paragraph))) =
+            (before.source, after.source)
+        else {
+            return false;
+        };
+        let wordlike = |character: Option<char>| {
+            character.is_some_and(|character| character.is_alphanumeric() || character == '_')
+        };
+        match self {
+            Self::Line => before_paragraph == after_paragraph,
+            // A word split by a link or a style change: the two runs touch,
+            // and the letters on both sides of the split belong together.
+            Self::Word => {
+                before_offset + before.text.len() == after_offset
+                    && wordlike(before.text.chars().next_back())
+                    && wordlike(after.text.chars().next())
+            }
+        }
+    }
 }
 
-/// One word or line of a run, with where it starts and ends in window
-/// coordinates.
-#[derive(Clone, Debug)]
-struct UnitHit {
+/// One end of a unit: the run (by document order) and byte offset in it, and
+/// where that is in window coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct UnitEdge {
     run_order: u64,
-    range: Range<usize>,
-    start: Point<Pixels>,
-    end: Point<Pixels>,
+    offset: usize,
+    point: Point<Pixels>,
+}
+
+impl UnitEdge {
+    fn key(&self) -> (u64, usize) {
+        (self.run_order, self.offset)
+    }
+}
+
+/// A word or line of a participant, possibly spanning several of its runs.
+#[derive(Clone, Copy, Debug)]
+struct UnitHit {
+    start: UnitEdge,
+    end: UnitEdge,
 }
 
 impl UnitHit {
-    fn in_run(run: &TextSelectionRun, range: Range<usize>) -> Option<Self> {
+    /// The unit `unit` at `offset` of `run`, grown over the neighbouring runs
+    /// of `runs` it continues into (see [`SelectionUnit::continues`]).
+    fn around(
+        runs: &[TextSelectionRun],
+        run: &TextSelectionRun,
+        offset: usize,
+        unit: SelectionUnit,
+    ) -> Option<Self> {
+        let range = unit.range_at(&run.text, offset)?;
+        let mut ordered = runs.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|run| run.document_order);
+        let index = ordered
+            .iter()
+            .position(|candidate| std::ptr::eq(*candidate, run))?;
+
+        let (mut first, mut start) = (index, range.start);
+        while start == 0
+            && first > 0
+            && unit.continues(ordered[first - 1], ordered[first])
+            && ordered[first - 1].text.len() == ordered[first - 1].layout.len()
+        {
+            first -= 1;
+            let text = ordered[first].text.as_ref();
+            let last = text
+                .char_indices()
+                .next_back()
+                .map_or(0, |(index, _)| index);
+            start = unit.range_at(text, last).map_or(0, |range| range.start);
+        }
+        let (mut last, mut end) = (index, range.end);
+        while end == ordered[last].text.len()
+            && last + 1 < ordered.len()
+            && unit.continues(ordered[last], ordered[last + 1])
+            && ordered[last + 1].text.len() == ordered[last + 1].layout.len()
+        {
+            last += 1;
+            let text = ordered[last].text.as_ref();
+            end = unit.range_at(text, 0).map_or(0, |range| range.end);
+        }
+
+        let edge = |run: &TextSelectionRun, offset: usize| {
+            Some(UnitEdge {
+                run_order: run.document_order,
+                offset,
+                point: run.layout.position_for_index(offset)?,
+            })
+        };
         Some(Self {
-            run_order: run.document_order,
-            start: run.layout.position_for_index(range.start)?,
-            end: run.layout.position_for_index(range.end)?,
-            range,
+            start: edge(ordered[first], start)?,
+            end: edge(ordered[last], end)?,
         })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.start.key() == self.end.key()
     }
 }
 
@@ -596,11 +689,8 @@ fn unit_for_multi_click(
         return None;
     }
     let offset = run.layout.index_for_position(position).ok()?;
-    let range = SelectionUnit::for_click_count(click_count)?.range_at(&run.text, offset)?;
-    if range.is_empty() {
-        return None;
-    }
-    UnitHit::in_run(run, range)
+    let unit = SelectionUnit::for_click_count(click_count)?;
+    UnitHit::around(runs, run, offset, unit).filter(|hit| !hit.is_empty())
 }
 
 /// The word or line under a pointer that drags on after a double or triple
@@ -641,10 +731,7 @@ fn unit_under_drag(
     let offset = match run.layout.index_for_position(position) {
         Ok(offset) => offset,
         Err(offset) => {
-            let mut offset = offset.min(text.len());
-            while !text.is_char_boundary(offset) {
-                offset -= 1;
-            }
+            let mut offset = clip_offset_left(text, offset);
             // Past the end of a row the closest boundary is the line break, the
             // end of the text or the first character of the next visual row;
             // the pointer is still on this row's last character.
@@ -662,10 +749,19 @@ fn unit_under_drag(
             offset
         }
     };
-    let range = unit
-        .range_at(text, offset)
-        .unwrap_or_else(|| offset.min(text.len())..offset.min(text.len()));
-    UnitHit::in_run(run, range)
+    UnitHit::around(runs, run, offset, unit).or_else(|| {
+        // An empty line has no unit: the pointer's spot stands for it.
+        let point = run.layout.position_for_index(offset)?;
+        let edge = UnitEdge {
+            run_order: run.document_order,
+            offset,
+            point,
+        };
+        Some(UnitHit {
+            start: edge,
+            end: edge,
+        })
+    })
 }
 
 fn point_in_selection_band(
@@ -1215,8 +1311,7 @@ impl TouchSelection {
 struct UnitDrag {
     unit: SelectionUnit,
     participant: WeakEntity<SelectableTextState>,
-    run_order: u64,
-    range: Range<usize>,
+    hit: UnitHit,
     start: SelectionEndpoint,
     end: SelectionEndpoint,
 }
@@ -1252,28 +1347,38 @@ struct WindowSelectionState {
 
 impl WindowSelectionState {
     fn resolve_content_keys(state: &Entity<Self>, cx: &mut App) {
+        // The ends of a held double/triple click are resolved too, once: each
+        // move of the drag copies them into the anchor, which then carries a
+        // key instead of asking for it again.
         let pending = state.update(cx, |state, _| {
+            let drag = state.unit_drag.as_ref();
             [
-                state
-                    .anchor
-                    .as_ref()
-                    .and_then(|endpoint| endpoint.content_key_resolver.clone()),
-                state
-                    .cursor
-                    .as_ref()
-                    .and_then(|endpoint| endpoint.content_key_resolver.clone()),
+                state.anchor.as_ref(),
+                state.cursor.as_ref(),
+                drag.map(|drag| &drag.start),
+                drag.map(|drag| &drag.end),
             ]
+            .map(|endpoint| endpoint.and_then(|endpoint| endpoint.content_key_resolver.clone()))
         });
         let resolved =
             pending.map(|pending| pending.and_then(|(callback, point)| callback(point, cx)));
         state.update(cx, |state, cx| {
-            if let (Some(endpoint), Some(key)) = (state.anchor.as_mut(), resolved[0]) {
-                endpoint.content_key = Some(key);
-                endpoint.content_key_resolver = None;
-            }
-            if let (Some(endpoint), Some(key)) = (state.cursor.as_mut(), resolved[1]) {
-                endpoint.content_key = Some(key);
-                endpoint.content_key_resolver = None;
+            let drag = state.unit_drag.as_mut();
+            let (drag_start, drag_end) = match drag {
+                Some(drag) => (Some(&mut drag.start), Some(&mut drag.end)),
+                None => (None, None),
+            };
+            let endpoints = [
+                state.anchor.as_mut(),
+                state.cursor.as_mut(),
+                drag_start,
+                drag_end,
+            ];
+            for (endpoint, key) in endpoints.into_iter().zip(resolved) {
+                if let (Some(endpoint), Some(key)) = (endpoint, key) {
+                    endpoint.content_key = Some(key);
+                    endpoint.content_key_resolver = None;
+                }
             }
             state.publish_snapshots(cx);
         });
@@ -1956,8 +2061,8 @@ impl WindowSelectionState {
             return;
         };
         let (Some(anchor), Some(cursor)) = (
-            self.text_endpoint(&participant, hit.start, true, cx),
-            self.text_endpoint(&participant, hit.end, true, cx),
+            self.text_endpoint(&participant, hit.start.point, true, cx),
+            self.text_endpoint(&participant, hit.end.point, true, cx),
         ) else {
             return;
         };
@@ -1967,8 +2072,7 @@ impl WindowSelectionState {
             .map(|unit| UnitDrag {
                 unit,
                 participant: participant.downgrade(),
-                run_order: hit.run_order,
-                range: hit.range,
+                hit,
                 start: anchor.clone(),
                 end: cursor.clone(),
             });
@@ -2043,15 +2147,15 @@ impl WindowSelectionState {
                 (drag.start.clone(), endpoint.clone())
             });
         };
-        let key = |offset: usize| (cursor_order, hit.run_order, offset);
-        let anchor_key = |offset: usize| (anchor_order, drag.run_order, offset);
-        if key(hit.range.start) < anchor_key(drag.range.start) {
-            let cursor = self.text_endpoint(&participant, hit.start, endpoint.inside, cx)?;
+        let key = |edge: &UnitEdge| (cursor_order, edge.run_order, edge.offset);
+        let anchor_key = |edge: &UnitEdge| (anchor_order, edge.run_order, edge.offset);
+        if key(&hit.start) < anchor_key(&drag.hit.start) {
+            let cursor = self.text_endpoint(&participant, hit.start.point, endpoint.inside, cx)?;
             Some((drag.end.clone(), cursor))
-        } else if key(hit.range.end) <= anchor_key(drag.range.end) {
+        } else if key(&hit.end) <= anchor_key(&drag.hit.end) {
             Some((drag.start.clone(), drag.end.clone()))
         } else {
-            let cursor = self.text_endpoint(&participant, hit.end, endpoint.inside, cx)?;
+            let cursor = self.text_endpoint(&participant, hit.end.point, endpoint.inside, cx)?;
             Some((drag.start.clone(), cursor))
         }
     }
@@ -3580,8 +3684,8 @@ mod tests {
         let run = text_run(0, text, layout.clone());
         let click = layout.position_for_index(6).unwrap();
 
-        let (anchor, cursor) =
-            points_for_multi_click(std::slice::from_ref(&run), click, 2).unwrap();
+        let hit = unit_for_multi_click(std::slice::from_ref(&run), click, 2).unwrap();
+        let (anchor, cursor) = (hit.start.point, hit.end.point);
         let states = project_ranges(Some(plain_snapshot(anchor, cursor)), &[run]);
 
         assert_eq!(states.ranges(), &[Some(4..9)]);
@@ -3597,8 +3701,8 @@ mod tests {
         let run = text_run(0, text, layout.clone());
         let click = layout.position_for_index(7).unwrap();
 
-        let (anchor, cursor) =
-            points_for_multi_click(std::slice::from_ref(&run), click, 2).unwrap();
+        let hit = unit_for_multi_click(std::slice::from_ref(&run), click, 2).unwrap();
+        let (anchor, cursor) = (hit.start.point, hit.end.point);
         let projection = project_ranges(Some(plain_snapshot(anchor, cursor)), &[run]);
 
         assert_eq!(projection.ranges(), &[Some(6..10)]);
@@ -3610,8 +3714,8 @@ mod tests {
         let run = text_run(0, text, layout.clone());
         let click = layout.position_for_index(4).unwrap();
 
-        let (anchor, cursor) =
-            points_for_multi_click(std::slice::from_ref(&run), click, 4).unwrap();
+        let hit = unit_for_multi_click(std::slice::from_ref(&run), click, 4).unwrap();
+        let (anchor, cursor) = (hit.start.point, hit.end.point);
         let states = project_ranges(Some(plain_snapshot(anchor, cursor)), &[run]);
 
         assert_eq!(states.ranges(), &[Some(0..11)]);
@@ -4925,16 +5029,15 @@ mod tests {
         let position = run.layout().position_for_index(index).unwrap() + point(px(1.), px(1.));
         let hit = unit_for_multi_click(std::slice::from_ref(run), position, 2).unwrap();
         let start = selection_state
-            .text_endpoint(&selection.0, hit.start, true, cx)
+            .text_endpoint(&selection.0, hit.start.point, true, cx)
             .unwrap();
         let end = selection_state
-            .text_endpoint(&selection.0, hit.end, true, cx)
+            .text_endpoint(&selection.0, hit.end.point, true, cx)
             .unwrap();
         selection_state.unit_drag = Some(UnitDrag {
             unit: SelectionUnit::Word,
             participant: selection.downgrade(),
-            run_order: hit.run_order,
-            range: hit.range,
+            hit,
             start: start.clone(),
             end: end.clone(),
         });
@@ -4987,7 +5090,7 @@ mod tests {
         for position in [past_end, below] {
             let hit =
                 unit_under_drag(std::slice::from_ref(&run), position, SelectionUnit::Word).unwrap();
-            assert_eq!(hit.range, 6..10);
+            assert_eq!((hit.start.key(), hit.end.key()), ((0, 6), (0, 10)));
         }
         let hit = unit_under_drag(
             std::slice::from_ref(&run),
@@ -4995,6 +5098,72 @@ mod tests {
             SelectionUnit::Word,
         )
         .unwrap();
-        assert_eq!(hit.range, 0..5);
+        assert_eq!((hit.start.key(), hit.end.key()), ((0, 0), (0, 5)));
+    }
+
+    #[gpui::test]
+    fn triple_click_takes_the_whole_paragraph_across_runs(cx: &mut TestAppContext) {
+        // "first row" + line break + "next", laid out as three runs: two rows of the first
+        // paragraph, then the second paragraph.
+        let laid_out = laid_out_runs(&["first ", "row", "next"], cx);
+        let sources = [(0, 0), (6, 0), (10, 1)];
+        let runs = laid_out
+            .into_iter()
+            .zip(sources)
+            .enumerate()
+            .map(|(order, ((text, layout), (offset, paragraph)))| {
+                text_run(order as u64, text, layout).with_source(offset, paragraph)
+            })
+            .collect::<Vec<_>>();
+        let click = runs[1].layout().position_for_index(1).unwrap() + point(px(1.), px(1.));
+
+        let hit = unit_for_multi_click(&runs, click, 3).unwrap();
+        assert_eq!((hit.start.key(), hit.end.key()), ((0, 0), (1, 3)));
+        let projection =
+            project_ranges(Some(plain_snapshot(hit.start.point, hit.end.point)), &runs);
+        assert_eq!(projection.ranges(), &[Some(0..6), Some(0..3), None]);
+
+        // Dragging on into the next paragraph takes all of it.
+        let below = runs[2].layout().position_for_index(2).unwrap() + point(px(1.), px(1.));
+        let hit = unit_under_drag(&runs, below, SelectionUnit::Line).unwrap();
+        assert_eq!((hit.start.key(), hit.end.key()), ((2, 0), (2, 4)));
+
+        // Runs without a source stay on their own.
+        let plain = runs
+            .iter()
+            .map(|run| {
+                text_run(
+                    run.document_order(),
+                    run.text().clone(),
+                    run.layout().clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let hit = unit_for_multi_click(&plain, click, 3).unwrap();
+        assert_eq!((hit.start.key(), hit.end.key()), ((1, 0), (1, 3)));
+    }
+
+    #[gpui::test]
+    fn double_click_takes_a_word_split_across_touching_runs(cx: &mut TestAppContext) {
+        // "foobar baz" with "bar baz" in a run of its own (a link, say).
+        let mut laid_out = laid_out_runs(&["foo", "bar baz"], cx);
+        let (second_text, second_layout) = laid_out.pop().unwrap();
+        let (first_text, first_layout) = laid_out.pop().unwrap();
+        let click = first_layout.position_for_index(1).unwrap() + point(px(1.), px(1.));
+
+        let touching = [
+            text_run(0, first_text.clone(), first_layout.clone()).with_source(0, 0),
+            text_run(1, second_text.clone(), second_layout.clone()).with_source(3, 0),
+        ];
+        let hit = unit_for_multi_click(&touching, click, 2).unwrap();
+        assert_eq!((hit.start.key(), hit.end.key()), ((0, 0), (1, 3)));
+
+        // A gap between the runs (a space the layout dropped) ends the word.
+        let apart = [
+            text_run(0, first_text, first_layout).with_source(0, 0),
+            text_run(1, second_text, second_layout).with_source(4, 0),
+        ];
+        let hit = unit_for_multi_click(&apart, click, 2).unwrap();
+        assert_eq!((hit.start.key(), hit.end.key()), ((0, 0), (0, 3)));
     }
 }

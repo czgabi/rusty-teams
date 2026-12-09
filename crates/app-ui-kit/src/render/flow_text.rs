@@ -793,17 +793,30 @@ impl Element for FlowText {
     ) {
         let participant = &request.participant;
         let selected_before = TextSelection::selected_text(window, cx);
+        // Each run says where it is in the text and which paragraph it is in,
+        // so a triple click takes the paragraph and a double click a word that
+        // a link or a style change splits, not just one fragment.
+        let mut paragraph = (0, 0);
         let runs: Vec<TextSelectionRun> = prepaint
             .fragments
             .iter()
             .enumerate()
             .map(|(order, painted)| {
+                let start = painted.fragment.range.start;
+                let (counted_to, breaks) = paragraph;
+                let breaks = if start >= counted_to {
+                    breaks + self.text[counted_to..start].matches('\n').count()
+                } else {
+                    self.text[..start].matches('\n').count()
+                };
+                paragraph = (start, breaks);
                 TextSelectionRun::new(
                     self.fragment_text(&painted.fragment),
                     painted.layout.clone(),
                     painted.band,
                 )
                 .with_document_order(order as u64)
+                .with_source(start, breaks as u64)
             })
             .collect();
         let projection = participant.handle.update_runs(&runs, cx);
