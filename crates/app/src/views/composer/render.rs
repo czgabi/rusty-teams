@@ -13,7 +13,7 @@ use super::COMPOSER_STACKED_ACTIONS_TAG;
 use super::LINK_PREVIEW_DEBOUNCE;
 use super::SEND_DIVIDER_HEIGHT;
 use super::STACKED_ACTIONS_WIDTH;
-use super::{REPLY_FLASH, REPLY_FLASH_TINT};
+use super::{REPLY_POP, REPLY_POP_INSET};
 
 use super::super::actions::{
     COMPOSER_KEY_CONTEXT, DeleteTable, DeleteTableColumn, DeleteTableRow, EditLastMessage,
@@ -236,71 +236,86 @@ impl Composer {
     }
     pub(super) fn render_reply_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let reply = self.reply.as_ref()?;
-        let (flash_serial, flashed_at) = self.reply_flash;
-        let flashing = flashed_at.is_some_and(|at| at.elapsed() < REPLY_FLASH);
-        let flash = (flashing && !cx.reduce_motion()).then(|| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .rounded(theme::radius(10.))
+        let (pop_serial, popped_at) = self.reply_pop;
+        let popping = popped_at.is_some_and(|at| at.elapsed() < REPLY_POP) && !cx.reduce_motion();
+        let strip = h_flex()
+            .absolute()
+            .inset_0()
+            .gap(px(12.))
+            .items_center()
+            .px(px(12.))
+            .rounded(theme::radius(10.))
+            .bg(theme::row_hover())
+            .child(icon(IconName::Undo2, 14., theme::accent_text()))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::accent_text())
+                            .child(format!("Replying to {}", reply.author)),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme::text_muted())
+                            .child(reply.excerpt.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("reply-close")
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme::radius(7.))
+                    .cursor_pointer()
+                    .hover(|button| button.bg(theme::row_hover()))
+                    .child(icon(IconName::Close, 14., theme::text_muted()))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_reply(None, cx))),
+            );
+        // The strip sits absolutely in a fixed slot, so the pop grows it outward without moving the layout around it.
+        let strip = if popping {
+            strip
                 .with_animation(
-                    ElementId::Name(format!("reply-flash-{flash_serial}").into()),
-                    Animation::new(REPLY_FLASH).with_easing(ease_out_quint()),
-                    |layer, delta| {
-                        layer.bg(theme::accent().opacity(REPLY_FLASH_TINT * (1. - delta)))
+                    ElementId::Name(format!("reply-pop-{pop_serial}").into()),
+                    Animation::new(REPLY_POP),
+                    |strip, delta| {
+                        let inset = px(-REPLY_POP_INSET * reply_pop_curve(delta));
+                        strip.top(inset).bottom(inset).left(inset).right(inset)
                     },
                 )
-        });
+                .into_any_element()
+        } else {
+            strip.into_any_element()
+        };
         Some(
-            h_flex()
+            div()
                 .relative()
-                .children(flash)
+                .flex_none()
                 .w_full()
                 .h(px(52.))
                 .mb(px(8.))
-                .gap(px(12.))
-                .items_center()
-                .px(px(12.))
-                .rounded(theme::radius(10.))
-                .bg(theme::row_hover())
-                .child(icon(IconName::Undo2, 14., theme::accent_text()))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::accent_text())
-                                .child(format!("Replying to {}", reply.author)),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(theme::text_muted())
-                                .child(reply.excerpt.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("reply-close")
-                        .size(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme::radius(7.))
-                        .cursor_pointer()
-                        .hover(|button| button.bg(theme::row_hover()))
-                        .child(icon(IconName::Close, 14., theme::text_muted()))
-                        .on_click(cx.listener(|this, _, _, cx| this.set_reply(None, cx))),
-                ),
+                .child(strip),
         )
+    }
+}
+
+/// Snappy out, softer back: the strip reaches full size in the first third (ease-out), then settles to rest.
+fn reply_pop_curve(delta: f32) -> f32 {
+    const PEAK: f32 = 0.3;
+    if delta < PEAK {
+        1. - (1. - delta / PEAK).powi(3)
+    } else {
+        let back = (delta - PEAK) / (1. - PEAK);
+        1. - back * back * (3. - 2. * back)
     }
 }
 

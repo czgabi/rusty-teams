@@ -1,6 +1,6 @@
 use super::{
     ComposerEvent, EnterKeyBehavior, UpArrowBehavior, active_mention, enter_behavior,
-    enter_starts_line, next_reply_flash, submitted_text, up_arrow_event,
+    enter_starts_line, next_reply_pop, submitted_text, up_arrow_event,
 };
 
 #[test]
@@ -2113,17 +2113,22 @@ two https://c.d"
 }
 
 #[test]
-fn reply_flash_counts_only_changes_of_the_quoted_message() {
+fn reply_pop_counts_only_moves_from_one_quoted_message_to_another() {
     let (start, later) = (std::time::Instant::now(), std::time::Instant::now());
-    let first = next_reply_flash((0, None), None, Some("a"), start);
-    assert_eq!(first, (1, Some(start)));
-    // Quoting the same message again, or dropping the quote, does not flash.
-    assert_eq!(next_reply_flash(first, Some("a"), Some("a"), later), first);
-    assert_eq!(next_reply_flash(first, Some("a"), None, later), first);
-    assert_eq!(next_reply_flash((0, None), None, None, later), (0, None));
-    // Another message flashes with a new serial, so the animation starts over.
+    // A reply that starts from nothing does not pop.
+    assert_eq!(next_reply_pop((0, None), None, Some("a"), start), (0, None));
+    // Quoting the same message again, or dropping the quote, does not pop.
     assert_eq!(
-        next_reply_flash(first, Some("a"), Some("b"), later),
+        next_reply_pop((0, None), Some("a"), Some("a"), later),
+        (0, None)
+    );
+    assert_eq!(next_reply_pop((0, None), Some("a"), None, later), (0, None));
+    assert_eq!(next_reply_pop((0, None), None, None, later), (0, None));
+    // Another message pops with a new serial, so the animation starts over.
+    let first = next_reply_pop((0, None), Some("a"), Some("b"), start);
+    assert_eq!(first, (1, Some(start)));
+    assert_eq!(
+        next_reply_pop(first, Some("b"), Some("c"), later),
         (2, Some(later))
     );
 }

@@ -101,8 +101,10 @@ const DEMO_UPLOAD_STEP: Duration = Duration::from_millis(120);
 const DEMO_FAILURE_STEP: u8 = 6;
 const HISTORY_LIMIT: usize = 200;
 const PASTE_HINT_DURATION: Duration = Duration::from_secs(4);
-const REPLY_FLASH: Duration = Duration::from_millis(220);
-const REPLY_FLASH_TINT: f32 = 0.22;
+/// The reply strip's pop when the quote moves to another message: it grows by `REPLY_POP_INSET` on every side and
+/// settles back, a small scale pop GPUI cannot draw as a real transform.
+const REPLY_POP: Duration = Duration::from_millis(180);
+const REPLY_POP_INSET: f32 = 2.5;
 const IMAGE_TOKEN_PREFIX: &str = "image-";
 
 pub fn bind_keys(cx: &mut App) {
@@ -202,9 +204,9 @@ pub struct Composer {
     conversation_id: Option<String>,
     inline: bool,
     reply: Option<ReplyPreview>,
-    /// Counts reply target changes and when the last one was; the reply strip flashes once per change, not when a
-    /// restored draft brings the strip back.
-    reply_flash: (u64, Option<Instant>),
+    /// Counts reply target changes and when the last one was; the reply strip pops once per change from one message
+    /// to another, not when a reply starts from nothing or a restored draft brings the strip back.
+    reply_pop: (u64, Option<Instant>),
     editing: Option<EditPreview>,
     mention_inputs: HashMap<String, MentionInput>,
     mention_counter: usize,
@@ -340,7 +342,7 @@ impl Composer {
             conversation_id: None,
             inline: false,
             reply: None,
-            reply_flash: (0, None),
+            reply_pop: (0, None),
             editing: None,
             mention_inputs: HashMap::new(),
             mention_counter: 0,
@@ -1008,8 +1010,8 @@ impl Composer {
     /// The draft's images follow the user into this chat; any other switch clears the tray.
 
     pub fn set_reply(&mut self, reply: Option<ReplyPreview>, cx: &mut Context<Self>) {
-        self.reply_flash = next_reply_flash(
-            self.reply_flash,
+        self.reply_pop = next_reply_pop(
+            self.reply_pop,
             self.reply_target_id(),
             reply.as_ref().map(|reply| reply.message_id.as_str()),
             Instant::now(),
@@ -1376,17 +1378,17 @@ impl Composer {
     }
 }
 
-/// The reply strip flashes once each time the quote moves to another message: the serial counts the changes and
-/// keys the animation, the instant is when the last one began. Dropping the quote or quoting the same message again
-/// leaves both alone.
-fn next_reply_flash(
-    flash: (u64, Option<Instant>),
+/// The reply strip pops once each time the quote moves from one message to another: the serial counts the changes
+/// and keys the animation, the instant is when the last one began. Starting a reply with no quote before, dropping
+/// the quote or quoting the same message again leaves both alone.
+fn next_reply_pop(
+    pop: (u64, Option<Instant>),
     quoted: Option<&str>,
     next: Option<&str>,
     now: Instant,
 ) -> (u64, Option<Instant>) {
-    match next {
-        Some(next) if quoted != Some(next) => (flash.0 + 1, Some(now)),
-        _ => flash,
+    match (quoted, next) {
+        (Some(quoted), Some(next)) if quoted != next => (pop.0 + 1, Some(now)),
+        _ => pop,
     }
 }
