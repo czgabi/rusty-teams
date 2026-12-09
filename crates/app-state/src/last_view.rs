@@ -38,6 +38,14 @@ pub enum SidebarTab {
     Agents,
 }
 
+impl SidebarTab {
+    /// Whether the tab shows the open conversation. The calendar and calls pages show their own
+    /// page, so the conversation still selected behind them is not part of the view.
+    pub fn shows_conversation(self) -> bool {
+        !matches!(self, SidebarTab::Calendar | SidebarTab::Calls)
+    }
+}
+
 /// What the main window shows, kept current while it runs and saved by
 /// [`AppState::save_last_view`]. Also the conversation each list showed last, which a tab switch
 /// opens again in the same run.
@@ -56,6 +64,18 @@ impl ShownView {
         match selection {
             Selection::Chat(id) => self.chat = Some(id.clone()),
             Selection::Channel(id) => self.channel = Some(id.clone()),
+        }
+    }
+
+    /// Root message of the thread open in `selection`: only a channel's own thread counts.
+    pub fn thread_in(&self, selection: Option<&Selection>) -> Option<String> {
+        match (selection, &self.thread) {
+            (Some(Selection::Channel(channel)), Some((thread_channel, root)))
+                if channel == thread_channel =>
+            {
+                Some(root.clone())
+            }
+            _ => None,
         }
     }
 
@@ -125,14 +145,7 @@ fn saved_view(
     if let Some(selection) = selection {
         remembered.remember(selection);
     }
-    let thread = match (selection, &shown.thread) {
-        (Some(Selection::Channel(channel)), Some((thread_channel, root)))
-            if channel == thread_channel =>
-        {
-            Some(root.clone())
-        }
-        _ => None,
-    };
+    let thread = shown.thread_in(selection);
     SavedView {
         user_id,
         tenant,
@@ -145,8 +158,9 @@ fn saved_view(
 }
 
 /// `find` names the chat or channel of an id in the cached lists, `thread_cached` whether a
-/// thread's root message is cached. The calendar shows no conversation, so it opens none: the
-/// chat and teams lists still get theirs back when the user goes there.
+/// thread's root message is cached. The calendar and calls pages show no conversation
+/// ([`SidebarTab::shows_conversation`]), so they open none: the chat and teams lists still get
+/// theirs back when the user goes there.
 fn restore(
     saved: SavedView,
     user_id: &str,
@@ -157,10 +171,11 @@ fn restore(
     if saved.user_id.is_empty() || saved.user_id != user_id || saved.tenant.as_deref() != tenant {
         return None;
     }
-    let selection = match saved.tab {
-        SidebarTab::Calendar => None,
-        _ => saved.open.as_deref().and_then(&find),
-    };
+    let selection = saved
+        .tab
+        .shows_conversation()
+        .then(|| saved.open.as_deref().and_then(&find))
+        .flatten();
     let chat = saved
         .chat
         .filter(|id| matches!(find(id), Some(Selection::Chat(_))));
@@ -406,18 +421,15 @@ mod tests {
     }
 
     #[test]
-    fn the_calendar_opens_no_conversation_but_keeps_the_lists() {
+    fn the_calendar_and_calls_open_no_conversation_but_keep_the_lists() {
         let selection = Selection::Chat("19:chat".to_owned());
-        let saved = saved_view(
-            &shown(SidebarTab::Calendar),
-            Some(&selection),
-            ME.to_owned(),
-            None,
-        );
-        let restored = restore(saved, ME, None, find, cached).unwrap();
-        assert_eq!(restored.tab, SidebarTab::Calendar);
-        assert_eq!(restored.selection, None);
-        assert_eq!(restored.chat.as_deref(), Some("19:chat"));
+        for tab in [SidebarTab::Calendar, SidebarTab::Calls] {
+            let saved = saved_view(&shown(tab), Some(&selection), ME.to_owned(), None);
+            let restored = restore(saved, ME, None, find, cached).unwrap();
+            assert_eq!(restored.tab, tab);
+            assert_eq!(restored.selection, None);
+            assert_eq!(restored.chat.as_deref(), Some("19:chat"));
+        }
     }
 
     #[test]

@@ -3,13 +3,15 @@ use std::sync::{Arc, OnceLock};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _, TitleBar, h_flex};
+use gpui_kit::component::{Disableable as _, TitleBar, h_flex, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::shortcuts::{BACK_LABEL, FORWARD_LABEL, keys_for_label};
 use super::widgets::icon;
 use crate::app_state::Mode;
 use crate::appearance::AppIcon;
+use crate::i18n::tr;
 use crate::theme;
 use crate::updater::UpdateStatus;
 
@@ -127,34 +129,63 @@ pub fn update_button(
     )
 }
 
-/// Back and forward through the places the main window showed (Teams has them left of its
-/// search box). `back` / `forward`: the step is possible, else the arrow is shown disabled.
+/// The back and forward arrows after the app name (Teams has them in its title bar). An arrow
+/// with no place to go to is disabled; the tooltips name the shortcut.
 pub fn history_buttons(
-    back: Option<SharedString>,
-    forward: Option<SharedString>,
     can_back: bool,
     can_forward: bool,
     on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_forward: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let arrow = |id: &'static str, icon: IconName, tooltip: Option<SharedString>, enabled: bool| {
-        Button::new(id)
-            .ghost()
-            .small()
-            .icon(icon)
-            .disabled(!enabled)
-            .when_some(tooltip, |button, tooltip| button.tooltip(tooltip))
-    };
     h_flex()
         .debug_selector(|| "shell/title-bar/history".into())
         .flex_none()
         .gap(px(2.))
         .occlude()
-        .child(arrow("title-back", IconName::ArrowLeft, back, can_back).on_click(on_back))
-        .child(
-            arrow("title-forward", IconName::ArrowRight, forward, can_forward).on_click(on_forward),
-        )
+        .child(history_arrow(
+            "title-back",
+            IconName::ArrowLeft,
+            "shell.back",
+            BACK_LABEL,
+            can_back,
+            on_back,
+        ))
+        .child(history_arrow(
+            "title-forward",
+            IconName::ArrowRight,
+            "shell.forward",
+            FORWARD_LABEL,
+            can_forward,
+            on_forward,
+        ))
         .into_any_element()
+}
+
+fn history_arrow(
+    id: &'static str,
+    arrow: IconName,
+    text_key: &'static str,
+    shortcut_label: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    // Built on hover only: the title bar renders with every state change.
+    div()
+        .id((id, 0usize))
+        .tooltip(move |window, cx| {
+            let text = match keys_for_label(shortcut_label) {
+                Some(keys) => format!("{} ({keys})", tr(text_key)),
+                None => tr(text_key),
+            };
+            Tooltip::new(text).build(window, cx)
+        })
+        .child(
+            Button::new(id)
+                .ghost()
+                .icon(arrow)
+                .disabled(!enabled)
+                .on_click(on_click),
+        )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -364,8 +395,8 @@ mod tests {
     };
 
     use super::{
-        AppIcon, SEARCH_MIN_WIDTH, SEARCH_WIDTH, UpdateStatus, render_title_bar, search_span,
-        update_button,
+        AppIcon, SEARCH_MIN_WIDTH, SEARCH_WIDTH, UpdateStatus, history_buttons, render_title_bar,
+        search_span, update_button,
     };
 
     struct CaptionHarness {
@@ -396,7 +427,7 @@ mod tests {
                     AppIcon::ALL[0],
                     Some("work"),
                     Some("Demo"),
-                    None,
+                    Some(history_buttons(true, false, |_, _, _| {}, |_, _, _| {})),
                     [
                         update_button(&UpdateStatus::Ready, move |_, _, _| {
                             restarts.set(restarts.get() + 1)
@@ -431,6 +462,7 @@ mod tests {
             ("shell/title-bar/update", false),
             ("shell/title-bar/own-status", false),
             ("shell/title-bar/search", false),
+            ("shell/title-bar/history", false),
             ("shell/title-bar/leading", true),
             ("shell/title-bar/account-pill", true),
         ] {

@@ -84,7 +84,9 @@ actions!(
 
 pub const BACK_LABEL: &str = "Go back";
 pub const FORWARD_LABEL: &str = "Go forward";
-/// Like a browser. Alt+Left/Right moves by word in a macOS text field, so macOS takes Cmd+[ / ].
+/// Like a browser. Alt+Left/Right moves by word in a macOS text field, so macOS takes Cmd+[ / ],
+/// which outdent and indent in a text field there: on macOS they step only outside text fields.
+/// Windows and Linux text fields leave Alt+Left/Right alone, so they work while typing too.
 const BACK_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-["
 } else {
@@ -94,6 +96,11 @@ const FORWARD_KEYS: &str = if cfg!(target_os = "macos") {
     "cmd-]"
 } else {
     "alt-right"
+};
+const HISTORY_SCOPE: Scope = if cfg!(target_os = "macos") {
+    Scope::OutsideTextFields
+} else {
+    Scope::GlobalOverTextFields
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,8 +184,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(Navigation, GlobalOverTextFields, "Open Agents", "ctrl-6", Some("cmd-6"), OpenAgents),
     shortcut!(Navigation, GlobalOverTextFields, "Previous chat or channel", "alt-up", None, PreviousConversation),
     shortcut!(Navigation, GlobalOverTextFields, "Next chat or channel", "alt-down", None, NextConversation),
-    shortcut!(Navigation, GlobalOverTextFields, BACK_LABEL, BACK_KEYS, None, NavigateBack),
-    shortcut!(Navigation, GlobalOverTextFields, FORWARD_LABEL, FORWARD_KEYS, None, NavigateForward),
+    Shortcut { group: Group::Navigation, label: BACK_LABEL, keys: BACK_KEYS, mac_keys: None, scope: HISTORY_SCOPE, bind: |keys, context| KeyBinding::new(keys, NavigateBack, context) },
+    Shortcut { group: Group::Navigation, label: FORWARD_LABEL, keys: FORWARD_KEYS, mac_keys: None, scope: HISTORY_SCOPE, bind: |keys, context| KeyBinding::new(keys, NavigateForward, context) },
     shortcut!(Navigation, GlobalOverTextFields, "Go to previous unread conversation", "ctrl-alt-up", None, PreviousUnreadConversation),
     shortcut!(Navigation, GlobalOverTextFields, "Go to next unread conversation", "ctrl-alt-down", None, NextUnreadConversation),
     shortcut!(Navigation, GlobalOverTextFields, "Go to a specific chat or channel", "ctrl-g", Some("cmd-g"), OpenSwitcher),
@@ -325,7 +332,9 @@ mod tests {
 
     use gpui_kit::{KeyContext, Keystroke, TestAppContext};
 
-    use super::{Group, SHORTCUTS, Scope, Shortcut, display_keys, shortcuts_in};
+    use super::{
+        BACK_LABEL, FORWARD_LABEL, Group, SHORTCUTS, Scope, Shortcut, display_keys, shortcuts_in,
+    };
     use crate::views::shell::bind_keys;
 
     fn bound_action(cx: &mut TestAppContext, keys: &str, contexts: &[&str]) -> Option<String> {
@@ -420,6 +429,25 @@ mod tests {
                     .unwrap()
             ))
         );
+    }
+
+    #[gpui_kit::test]
+    fn back_and_forward_work_while_typing_except_where_they_indent(cx: &mut TestAppContext) {
+        registered(cx);
+        for label in [BACK_LABEL, FORWARD_LABEL] {
+            let shortcut = SHORTCUTS
+                .iter()
+                .find(|shortcut| shortcut.label == label)
+                .unwrap();
+            let action = Some(action_name(shortcut));
+            assert_eq!(bound_action(cx, shortcut.keys, &["AppShell"]), action);
+            let typing = bound_action(cx, shortcut.keys, &["AppShell", "Composer", "Input"]);
+            if cfg!(target_os = "macos") {
+                assert_eq!(typing, None, "{label}");
+            } else {
+                assert_eq!(typing, action, "{label}");
+            }
+        }
     }
 
     #[test]

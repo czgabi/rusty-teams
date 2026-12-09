@@ -6,7 +6,7 @@
 //! other org starts with an empty one. Dialogs, search, quick views and new-chat drafts are not
 //! places.
 use crate::app_state::Selection;
-use crate::last_view::SidebarTab;
+use crate::last_view::{ShownView, SidebarTab};
 
 /// Places kept; the oldest one goes first.
 pub const MAX_ENTRIES: usize = 50;
@@ -26,26 +26,14 @@ pub struct Place {
 }
 
 impl Place {
-    /// What the main window shows. The calendar and calls pages show no conversation, so the
-    /// conversation still selected behind them is not part of the place.
-    pub fn shown(
-        tab: SidebarTab,
-        selection: Option<&Selection>,
-        thread: Option<&(String, String)>,
-    ) -> Place {
-        let open = match tab {
-            SidebarTab::Calendar | SidebarTab::Calls => None,
-            _ => selection.cloned(),
-        };
-        let thread = match (&open, thread) {
-            (Some(Selection::Channel(channel)), Some((thread_channel, root)))
-                if channel == thread_channel =>
-            {
-                Some(root.clone())
-            }
-            _ => None,
-        };
-        Place { tab, open, thread }
+    /// What the main window shows: `shown` (tab and thread) with the open conversation.
+    pub fn shown(shown: &ShownView, selection: Option<&Selection>) -> Place {
+        let open = selection.filter(|_| shown.tab.shows_conversation());
+        Place {
+            tab: shown.tab,
+            thread: shown.thread_in(open),
+            open: open.cloned(),
+        }
     }
 }
 
@@ -80,6 +68,12 @@ impl NavHistory {
             self.entries.remove(0);
         }
         self.index = self.entries.len() - 1;
+    }
+
+    /// The window shows no place (a list tab before anything opened): a step that led there has
+    /// arrived all the same.
+    pub fn record_nothing(&mut self) {
+        self.arriving = None;
     }
 
     pub fn can_go(&self, direction: Direction) -> bool {
@@ -142,32 +136,37 @@ impl NavHistory {
 mod tests {
     use super::*;
 
+    fn view(tab: SidebarTab, thread: Option<(&str, &str)>) -> ShownView {
+        ShownView {
+            tab,
+            thread: thread.map(|(channel, root)| (channel.to_owned(), root.to_owned())),
+            ..ShownView::default()
+        }
+    }
+
     fn chat(id: &str) -> Place {
         Place::shown(
-            SidebarTab::Chats,
+            &view(SidebarTab::Chats, None),
             Some(&Selection::Chat(id.to_owned())),
-            None,
         )
     }
 
     fn channel(id: &str) -> Place {
         Place::shown(
-            SidebarTab::Channels,
+            &view(SidebarTab::Channels, None),
             Some(&Selection::Channel(id.to_owned())),
-            None,
         )
     }
 
     fn thread(id: &str, root: &str) -> Place {
         Place::shown(
-            SidebarTab::Channels,
+            &view(SidebarTab::Channels, Some((id, root))),
             Some(&Selection::Channel(id.to_owned())),
-            Some(&(id.to_owned(), root.to_owned())),
         )
     }
 
     fn calendar() -> Place {
-        Place::shown(SidebarTab::Calendar, None, None)
+        Place::shown(&view(SidebarTab::Calendar, None), None)
     }
 
     fn all(_: &Place) -> bool {
@@ -290,22 +289,27 @@ mod tests {
     fn the_calendar_and_calls_pages_ignore_the_selection_behind_them() {
         let selection = Selection::Chat("a".to_owned());
         assert_eq!(
-            Place::shown(SidebarTab::Calendar, Some(&selection), None),
+            Place::shown(&view(SidebarTab::Calendar, None), Some(&selection)),
             calendar()
         );
         assert_eq!(
-            Place::shown(SidebarTab::Calls, Some(&selection), None).open,
+            Place::shown(&view(SidebarTab::Calls, None), Some(&selection)).open,
             None
         );
-        let thread_elsewhere = ("other".to_owned(), "1".to_owned());
+        let thread_elsewhere = view(SidebarTab::Channels, Some(("other", "1")));
         assert_eq!(
-            Place::shown(
-                SidebarTab::Channels,
-                Some(&Selection::Channel("c".to_owned())),
-                Some(&thread_elsewhere)
-            )
-            .thread,
+            Place::shown(&thread_elsewhere, Some(&Selection::Channel("c".to_owned()))).thread,
             None
         );
+    }
+
+    #[test]
+    fn a_step_to_nothing_shown_still_arrives() {
+        let mut history = history(&[chat("a"), chat("b")]);
+        assert_eq!(history.step(Direction::Back, all), Some(chat("a")));
+        history.record_nothing();
+        history.record(chat("c"));
+        assert_eq!(history.len(), 2);
+        assert!(!history.can_go(Direction::Forward));
     }
 }

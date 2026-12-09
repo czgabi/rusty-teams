@@ -23,15 +23,14 @@ use super::notice_toast::NoticeToasts;
 use super::profile_card::{ProfileCard, ProfileCardEvent};
 use super::quick_view_pane::{QuickViewEvent, QuickViewPane};
 use super::rail::RailView;
-use super::shortcuts::keys_for_label;
 use super::shortcuts::{
-    BACK_LABEL, ClearChatFilters, DeclineCall, FORWARD_LABEL, FilterMeetingChats, FilterMutedChats,
-    FilterNonMeetingChats, FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast,
-    JumpToLastReadOrNewest, NavigateBack, NavigateForward, NextConversation, OpenActivity,
-    OpenAgents, OpenCalendar, OpenCallsTab, OpenChannelsTab, OpenChatFilter, OpenChatsTab,
-    OpenLobbyList, OpenSaved, OpenSettings, PopOutSelectedChat, PreviousConversation, PushToTalk,
-    Scope, ShowShortcuts, StartAudioCall, StartVideoCall, ToggleCallCamera, ToggleCallHand,
-    ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn, ZoomShareOut, ZoomShareReset,
+    ClearChatFilters, DeclineCall, FilterMeetingChats, FilterMutedChats, FilterNonMeetingChats,
+    FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast, JumpToLastReadOrNewest,
+    NavigateBack, NavigateForward, NextConversation, OpenActivity, OpenAgents, OpenCalendar,
+    OpenCallsTab, OpenChannelsTab, OpenChatFilter, OpenChatsTab, OpenLobbyList, OpenSaved,
+    OpenSettings, PopOutSelectedChat, PreviousConversation, PushToTalk, Scope, ShowShortcuts,
+    StartAudioCall, StartVideoCall, ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn,
+    ZoomOut, ZoomReset, ZoomShareIn, ZoomShareOut, ZoomShareReset,
 };
 use super::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use super::sidebar::{SidebarEvent, SidebarTab, SidebarView};
@@ -246,6 +245,8 @@ pub struct AppShell {
     /// Back/forward through the places this window showed (this process only).
     history: NavHistory,
     history_record_queued: bool,
+    /// The side button's press closed a menu, so its release does not step.
+    history_press_closes_menu: bool,
     _history_observations: [Subscription; 2],
     /// A start returned to a tab whose effects wait for the window to be active (`resume_saved_view`).
     tab_entry_pending: bool,
@@ -564,6 +565,7 @@ impl AppShell {
             sidebar_grab: None,
             history: NavHistory::default(),
             history_record_queued: false,
+            history_press_closes_menu: false,
             _history_observations: history_observations,
             tab_entry_pending: false,
             open_target,
@@ -1085,14 +1087,10 @@ impl AppShell {
     fn record_place(&mut self, cx: &mut Context<Self>) {
         self.history_record_queued = false;
         let state = self.state.read(cx);
-        let place = Place::shown(
-            state.shown_view.tab,
-            state.selection.as_ref(),
-            state.shown_view.thread.as_ref(),
-        );
+        let place = Place::shown(&state.shown_view, state.selection.as_ref());
         // A list tab with nothing open yet (before the start opens a chat) is no place to return to.
-        let conversation_tab = !matches!(place.tab, SidebarTab::Calendar | SidebarTab::Calls);
-        if conversation_tab && place.open.is_none() {
+        if place.tab.shows_conversation() && place.open.is_none() {
+            self.history.record_nothing();
             return;
         }
         let before = self.history_state();
@@ -1110,8 +1108,9 @@ impl AppShell {
     }
 
     /// Back/forward (mouse side buttons, Alt+Left/Right, the title bar arrows). Instant: the place
-    /// is selected from the cached lists like a click in them. Back closes the image viewer
-    /// instead; behind any other dialog nothing moves.
+    /// is selected from the cache like a click in the lists. Back first closes what covers the
+    /// conversation (image viewer, Saved and the other quick views, manage team, a new-chat draft);
+    /// behind a dialog or an open menu nothing moves.
     fn navigate(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
         if self.image_viewer.is_some() {
             if direction == Direction::Back {
@@ -1119,14 +1118,27 @@ impl AppShell {
             }
             return;
         }
-        if self.navigation_blocked(cx) {
+        if self.navigation_blocked(cx) || menu_open(window) {
+            return;
+        }
+        if direction == Direction::Back && self.close_covering_view(cx) {
             return;
         }
         let state = self.state.read(cx);
-        let exists = |place: &Place| {
-            place.open.as_ref().is_none_or(|open| {
-                selection_for(&state.sidebar, open.conversation_id()).as_ref() == Some(open)
-            })
+        // Also a chat past the loaded page of the list (opened from Activity or search).
+        let exists = |place: &Place| match &place.open {
+            None => true,
+            Some(Selection::Chat(id)) => {
+                state.sidebar.chats.iter().any(|chat| &chat.id == id)
+                    || state.store.chat(id).is_ok_and(|chat| chat.is_some())
+            }
+            Some(open @ Selection::Channel(id)) => {
+                selection_for(&state.sidebar, id).as_ref() == Some(open)
+                    || state
+                        .store
+                        .channel(id)
+                        .is_ok_and(|channel| channel.is_some())
+            }
         };
         let place = self.history.step(direction, exists);
         if let Some(place) = place {
@@ -1150,14 +1162,41 @@ impl AppShell {
             || self.state.read(cx).task_dialog.is_some()
     }
 
+    /// Closes the quick view, manage team page or new-chat draft shown over the conversation.
+    fn close_covering_view(&mut self, cx: &mut Context<Self>) -> bool {
+        let tab = self.sidebar.read(cx).tab();
+        let state = self.state.read(cx);
+        let quick_view = tab == SidebarTab::Chats && state.quick_view.is_some();
+        let manage_team = tab.shows_conversation() && state.manage_team.is_some();
+        let draft = state.new_chat;
+        if !(quick_view || manage_team || draft) {
+            return false;
+        }
+        self.state.update(cx, |state, cx| {
+            if quick_view {
+                state.close_quick_view(cx);
+            }
+            if manage_team {
+                state.close_manage_team(cx);
+            }
+            if draft {
+                state.close_new_chat(cx);
+            }
+        });
+        true
+    }
+
     fn go_to_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let Place { tab, open, thread } = place;
         let shown = self.sidebar.update(cx, |sidebar, cx| {
-            let shown = sidebar.resume_tab(tab, cx);
-            if shown {
+            let changed = sidebar.tab() != tab;
+            let effects_wait = sidebar.resume_tab(tab, cx);
+            // Marking activity seen or refreshing call history comes with entering the tab, not
+            // with every step between places of the same tab.
+            if changed && effects_wait {
                 sidebar.enter_tab(cx);
             }
-            shown
+            sidebar.tab() == tab
         });
         if !shown {
             return;
@@ -1625,8 +1664,6 @@ impl Render for AppShell {
             store::account::current(),
             mode_label(state.mode),
             Some(history_buttons(
-                nav_tooltip("shell.back", BACK_LABEL),
-                nav_tooltip("shell.forward", FORWARD_LABEL),
                 self.history.can_go(Direction::Back),
                 self.history.can_go(Direction::Forward),
                 cx.listener(|this, _, window, cx| this.navigate(Direction::Back, window, cx)),
@@ -1902,27 +1939,47 @@ impl Render for AppShell {
     }
 }
 
-fn nav_tooltip(key: &str, shortcut_label: &str) -> Option<SharedString> {
-    let label = crate::i18n::tr(key);
-    Some(match keys_for_label(shortcut_label) {
-        Some(keys) => format!("{label} ({keys})").into(),
-        None => label.into(),
-    })
+/// A popup or context menu has the focus.
+fn menu_open(window: &Window) -> bool {
+    window
+        .context_stack()
+        .iter()
+        .any(|context| context.contains("PopupMenu"))
 }
 
 /// The mouse side buttons step back and forward on release, like a browser, wherever the pointer
 /// is. Painted first, so its bubble listener runs last: the image viewer handles the button
-/// itself, and a release that ended a middle-click autoscroll never arrives.
+/// itself, and a release that ended a middle-click autoscroll never arrives. A press that closes
+/// an open menu (it closes on any press outside) only closes it.
 fn mouse_navigation(shell: WeakEntity<AppShell>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
+            let pressed = shell.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && matches!(event.button, MouseButton::Navigate(_))
+                {
+                    let closes_menu = menu_open(window);
+                    pressed
+                        .update(cx, |shell, _| shell.history_press_closes_menu = closes_menu)
+                        .ok();
+                }
+            });
             let shell = shell.clone();
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 let MouseButton::Navigate(direction) = event.button else {
                     return;
                 };
                 if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let closed_menu = shell
+                    .update(cx, |shell, _| {
+                        std::mem::take(&mut shell.history_press_closes_menu)
+                    })
+                    .unwrap_or(true);
+                if closed_menu {
                     return;
                 }
                 let direction = match direction {
