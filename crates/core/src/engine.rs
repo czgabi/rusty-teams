@@ -28,6 +28,25 @@ pub(crate) const META_USER_ID: &str = "me_user_id";
 const META_TENANT_ID: &str = "me_tenant_id";
 const META_DISPLAY_NAME: &str = "me_display_name";
 const META_EMAIL: &str = "me_email";
+/// Milliseconds from which a span counts as slow (engine ingest here, the app's
+/// `diagnostics::record_if_slow`); 30 when unset, at least 1.
+pub const ENV_SLOW_MS: &str = "RUSTY_TEAMS_SLOW_MS";
+const SLOW_DEFAULT: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// The threshold from `RUSTY_TEAMS_SLOW_MS`, read once.
+pub fn slow_threshold() -> std::time::Duration {
+    static THRESHOLD: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *THRESHOLD.get_or_init(|| parse_slow_ms(std::env::var(ENV_SLOW_MS).ok().as_deref()))
+}
+
+/// 0 would log every span, so it falls back to the default like an unparsable value.
+fn parse_slow_ms(value: Option<&str>) -> std::time::Duration {
+    value
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|ms| *ms >= 1)
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(SLOW_DEFAULT)
+}
 
 #[derive(Debug, Clone)]
 pub struct SyncConfig {
@@ -554,6 +573,7 @@ impl<R: Remote> SyncEngine<R> {
         conversation_id: &str,
         mut records: Vec<MessageRecord>,
     ) -> Result<Delta> {
+        let started = std::time::Instant::now();
         let ids: Vec<String> = records
             .iter()
             .map(|record| record.message_id.clone())
@@ -566,8 +586,11 @@ impl<R: Remote> SyncEngine<R> {
                 record.links_json.clone_from(&cached.links_json);
             }
         }
+        let upsert_started = std::time::Instant::now();
         self.store.upsert_messages(&records)?;
+        let upsert = upsert_started.elapsed();
         self.update_chat_preview(&records)?;
+        let received = records.len();
         let mut delta = Delta::default();
         for record in sorted(records) {
             match existing.get(&record.message_id) {
@@ -575,6 +598,15 @@ impl<R: Remote> SyncEngine<R> {
                 Some(cached) if *cached != record => delta.updated.push(record),
                 Some(_) => {}
             }
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= slow_threshold() {
+            log::info!(
+                "slow engine ingest: rows={received} changed={} upsert {} ms took {} ms",
+                delta.added.len() + delta.updated.len(),
+                upsert.as_millis(),
+                elapsed.as_millis()
+            );
         }
         Ok(delta)
     }
@@ -657,4 +689,20 @@ pub(crate) fn sorted(mut records: Vec<MessageRecord>) -> Vec<MessageRecord> {
             .then_with(|| left.message_id.cmp(&right.message_id))
     });
     records
+}
+
+#[cfg(test)]
+mod slow_threshold_tests {
+    use std::time::Duration;
+
+    use super::{SLOW_DEFAULT, parse_slow_ms};
+
+    #[test]
+    fn slow_ms_is_at_least_one_millisecond() {
+        assert_eq!(parse_slow_ms(Some(" 4 ")), Duration::from_millis(4));
+        assert_eq!(parse_slow_ms(Some("1")), Duration::from_millis(1));
+        assert_eq!(parse_slow_ms(Some("0")), SLOW_DEFAULT);
+        assert_eq!(parse_slow_ms(Some("fast")), SLOW_DEFAULT);
+        assert_eq!(parse_slow_ms(None), SLOW_DEFAULT);
+    }
 }

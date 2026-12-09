@@ -60,12 +60,13 @@ pub fn probe(position: &'static str) -> impl IntoElement {
             }
         },
         move |_, _, window, _| {
-            let Some(statistics) = statistics() else {
-                return;
-            };
             if position != "last" {
                 return;
             }
+            crate::diagnostics::frame_painted();
+            let Some(statistics) = statistics() else {
+                return;
+            };
             let mut statistics = statistics.lock().unwrap();
             let now = Instant::now();
             if !statistics.gpu_reported {

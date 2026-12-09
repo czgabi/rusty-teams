@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -191,12 +192,22 @@ fn create_windows(title: &str, apps: &[App]) -> windows::core::Result<HashMap<Ap
     Ok(windows)
 }
 
+/// `perf: ` lines to `HostConfig::log` are timing milestones; the app adds the time.
+static FIRST_PAGE_LOADED: AtomicBool = AtomicBool::new(false);
+/// `load` runs again after a host restart; only the first ready is a startup milestone.
+static FIRST_READY: AtomicBool = AtomicBool::new(false);
+
 fn load(shared: &Rc<Shared>) {
     match create_views(shared, |app| app.start_url(false)) {
-        Ok(()) => shared.state.send_modify(|state| {
-            state.ready = true;
-            state.failure = None;
-        }),
+        Ok(()) => {
+            if !FIRST_READY.swap(true, Ordering::Relaxed) {
+                (shared.config.log)("perf: webview2 ready");
+            }
+            shared.state.send_modify(|state| {
+                state.ready = true;
+                state.failure = None;
+            })
+        }
         Err(reason) => shared.state.send_modify(|state| {
             state.ready = false;
             state.failure = Some(reason);
@@ -315,6 +326,9 @@ fn watch_loads(webview: &ICoreWebView2, app: App) -> windows::core::Result<()> {
         let (Some(sender), Some(shared)) = (sender, shared()) else {
             return Ok(());
         };
+        if !FIRST_PAGE_LOADED.swap(true, Ordering::Relaxed) {
+            (shared.config.log)("perf: webview2 first page loaded");
+        }
         let url = current_url(&shared, app);
         let waiting = shared.sleep.borrow_mut().loaded(app);
         for command in waiting {
