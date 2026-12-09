@@ -77,6 +77,7 @@ impl ConversationView {
             loading_older: false,
             older_failures: 0,
             older_retry_at: None,
+            older_empty_rounds: 0,
             fetched: false,
             quiet_retries: 0,
             first_unread,
@@ -1542,9 +1543,10 @@ impl ConversationView {
             self.anchor_older(cx);
             return self.rebuild(false, cx);
         }
-        if current
-            .older_retry_at
-            .is_some_and(|retry_at| Instant::now() < retry_at)
+        if current.older_empty_rounds >= MAX_EMPTY_OLDER_ROUNDS
+            || current
+                .older_retry_at
+                .is_some_and(|retry_at| Instant::now() < retry_at)
         {
             return;
         }
@@ -1587,15 +1589,21 @@ impl ConversationView {
                 if self
                     .notice
                     .as_deref()
-                    .is_some_and(|notice| notice.starts_with(OLDER_FAILED_NOTICE))
+                    .is_some_and(|notice| notice.starts_with(&tr("conversation.older_failed")))
                 {
                     self.notice = None;
                 }
                 if records.is_empty() {
+                    current.older_empty_rounds += 1;
+                    let rounds = current.older_empty_rounds;
                     app_base::diagnostics::record("chat: no older messages");
-                    // Only hidden events so far: go on, but not in one burst.
-                    self.schedule_older(OLDER_EMPTY_PAGE_GAP, cx);
+                    // Only hidden events so far: go on while the loader row is in view, not in one
+                    // burst and not for ever; a scroll resumes (`resume_older`).
+                    if rounds < MAX_EMPTY_OLDER_ROUNDS && self.loader_in_view(cx) {
+                        self.schedule_older(OLDER_EMPTY_PAGE_GAP, cx);
+                    }
                 } else {
+                    current.older_empty_rounds = 0;
                     app_base::diagnostics::record(&format!(
                         "chat: older page, {} messages",
                         records.len()
@@ -1609,6 +1617,7 @@ impl ConversationView {
         }
         self.rebuild(false, cx);
     }
+
     /// Asks for the next older page after `delay` if the same chat is still open.
     fn schedule_older(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let Some(current) = self.current.as_mut() else {
@@ -1630,13 +1639,17 @@ impl ConversationView {
                     && current.older_retry_at == Some(retry_at)
                 {
                     current.older_retry_at = None;
-                    this.request_older(cx);
+                    // After an empty page only while the loader row shows: rendering it asks again.
+                    if current.older_empty_rounds == 0 || this.loader_in_view(cx) {
+                        this.request_older(cx);
+                    }
                 }
             })
             .ok();
         })
         .detach();
     }
+
     /// Keeps the loader row and tries again later.
     fn fail_older(&mut self, error: String, cx: &mut Context<Self>) {
         let Some(current) = self.current.as_mut() else {
@@ -1646,10 +1659,26 @@ impl ConversationView {
         current.older_failures += 1;
         app_base::diagnostics::record(&format!("chat: older page failed: {error}"));
         if current.older_failures == 1 {
-            self.notice = Some(format!("{OLDER_FAILED_NOTICE}: {error}"));
+            self.notice = Some(format!("{}: {error}", tr("conversation.older_failed")));
         }
         self.schedule_older(delay, cx);
     }
+
+    /// Resumes paging over empty pages that stopped after `MAX_EMPTY_OLDER_ROUNDS`.
+    pub(super) fn resume_older(&mut self, cx: &mut Context<Self>) {
+        if let Some(current) = self.current.as_mut()
+            && current.older_empty_rounds >= MAX_EMPTY_OLDER_ROUNDS
+        {
+            current.older_empty_rounds = 0;
+            cx.notify();
+        }
+    }
+
+    fn loader_in_view(&self, cx: &App) -> bool {
+        self.scroller.read(cx).top_item() == 0
+            && matches!(self.rows.borrow().first(), Some(Row::LoadOlder))
+    }
+
     /// Keeps the first message in place when older rows arrive while the loader row is on top.
     fn anchor_older(&mut self, cx: &App) {
         if self.scroller.read(cx).top_item() > 0 {

@@ -128,7 +128,8 @@ const CHANNEL_OPEN_LIMIT: usize = 300;
 const GROWTH_HEADROOM: usize = 20;
 const OLDER_CACHED_ROWS: usize = 50;
 const OLDER_EMPTY_PAGE_GAP: Duration = Duration::from_secs(1);
-const OLDER_FAILED_NOTICE: &str = "Could not load older messages";
+/// Empty older pages in a row (each up to 5 pages) before paging waits for a scroll.
+const MAX_EMPTY_OLDER_ROUNDS: usize = 3;
 const META_USER_ID: &str = "me_user_id";
 const PENDING_KEY_PREFIX: &str = "pending-";
 const DEMO_DOWNLOAD_STEPS: u8 = 10;
@@ -220,6 +221,7 @@ struct Current {
     loading_older: bool,
     older_failures: usize,
     older_retry_at: Option<Instant>,
+    older_empty_rounds: usize,
     quiet_retries: usize,
     fetched: bool,
     first_unread: Option<String>,
@@ -2154,7 +2156,10 @@ impl Render for ConversationView {
                     .flex_1()
                     .min_h_0()
                     .child(record_bounds(&self.timeline_bounds, timeline_top_inset))
-                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.close_reaction_details(cx)))
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                        this.close_reaction_details(cx);
+                        this.resume_older(cx);
+                    }))
                     .child(body)
                     .children(typing_line.map(|line| {
                         div()
@@ -2634,7 +2639,11 @@ mod tests {
         };
         let notice = |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).notice.clone());
         finish(cx, Err(teams_core::Error::Unsupported("offline")));
-        assert!(notice(cx).unwrap().starts_with(super::OLDER_FAILED_NOTICE));
+        assert!(
+            notice(cx)
+                .unwrap()
+                .starts_with(&crate::i18n::tr("conversation.older_failed"))
+        );
         let retry_due = |cx: &mut TestAppContext| {
             cx.update(|cx| {
                 view.read(cx)

@@ -960,3 +960,5 @@ text_viewer:
   open_in_browser: Open in browser
   cant_preview: This file can't be previewed.
   failed: "Could not load the file: %{detail}"
+conversation:
+  older_failed: Could not load older messages

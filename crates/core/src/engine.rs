@@ -311,6 +311,7 @@ impl<R: Remote> SyncEngine<R> {
                 return Ok(records);
             }
         }
+        self.announce(conversation_id, false);
         Ok(Vec::new())
     }
 
