@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -29,7 +31,23 @@ pub struct ProfileRequest {
     pub user_id: String,
     pub anchor: Point<Pixels>,
     /// The menu the card opens next to: it stays open, and Escape on the card hands focus back to it.
-    pub over_menu: Option<WeakFocusHandle>,
+    pub over_menu: Option<OverMenu>,
+}
+
+/// A menu a profile card is shown next to.
+#[derive(Clone)]
+pub struct OverMenu {
+    /// Where Escape on the card returns focus.
+    pub focus: WeakFocusHandle,
+    /// Cleared when the menu is dismissed, so the card no longer acts as if it were open.
+    pub open: Rc<Cell<bool>>,
+}
+
+impl OverMenu {
+    /// Not dismissed, and not dropped with a parent menu that closed without dismissing it.
+    pub fn is_open(&self) -> bool {
+        self.open.get() && self.focus.upgrade().is_some()
+    }
 }
 
 pub type ProfileCache = HashMap<String, ProfileEntry>;
@@ -49,7 +67,7 @@ impl AppState {
         &mut self,
         user_id: &str,
         anchor: Point<Pixels>,
-        menu: Option<WeakFocusHandle>,
+        menu: Option<OverMenu>,
         cx: &mut Context<Self>,
     ) {
         self.profile_request = Some(ProfileRequest {

@@ -23,6 +23,7 @@ use crate::app_state::{AppEvent, AppHandle};
 use crate::emoticons::emoji_presentation;
 use crate::forward_selection::{FORWARD_LABEL, MULTIPLE_MESSAGES_LABEL, THIS_MESSAGE_LABEL};
 use crate::post_follow::follow_label;
+use crate::profile_state::OverMenu;
 use crate::reaction_model::reaction_time_label;
 use crate::read_by::{ReadBy, ReadByPerson};
 use crate::rows::reaction_glyph;
@@ -383,8 +384,15 @@ impl MenuActions {
                         window,
                         cx,
                         move |submenu, window, cx| {
-                            follow_read_by(read_by.clone(), lists.clone(), window, cx);
-                            read_by_entries(submenu, &lists, cx)
+                            let menu = ReadByMenu::new(&submenu, cx);
+                            follow_read_by(
+                                read_by.clone(),
+                                lists.clone(),
+                                menu.clone(),
+                                window,
+                                cx,
+                            );
+                            read_by_entries(submenu, &lists, &menu)
                         },
                     );
                 }
@@ -436,6 +444,7 @@ impl MenuActions {
 fn follow_read_by(
     read_by: ReadByLists,
     mut shown: ReadBy,
+    menu: ReadByMenu,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) {
@@ -445,7 +454,7 @@ fn follow_read_by(
     cx.subscribe_in(
         &app,
         window,
-        move |menu, _, event: &AppEvent, window, cx| {
+        move |this, _, event: &AppEvent, window, cx| {
             if !matches!(event, AppEvent::Messages(_)) {
                 return;
             }
@@ -457,7 +466,9 @@ fn follow_read_by(
                 return;
             }
             shown = lists.clone();
-            menu.rebuild(window, cx, |menu, _, cx| read_by_entries(menu, &lists, cx));
+            this.rebuild(window, cx, |this, _, _| {
+                read_by_entries(this, &lists, &menu)
+            });
         },
     )
     .detach();
@@ -479,9 +490,52 @@ fn read_by_sections(lists: &ReadBy) -> Vec<(String, &[ReadByPerson])> {
     .collect()
 }
 
+/// The Read by submenu a profile card opens next to.
+#[derive(Clone)]
+struct ReadByMenu {
+    entity: WeakEntity<PopupMenu>,
+    over: OverMenu,
+}
+
+impl ReadByMenu {
+    /// Called while the submenu is built: the entity is not readable yet, only its handle.
+    fn new(submenu: &PopupMenu, cx: &mut Context<PopupMenu>) -> Self {
+        let open = Rc::new(Cell::new(true));
+        let closed = open.clone();
+        cx.subscribe_self(move |_, _: &DismissEvent, _| closed.set(false))
+            .detach();
+        ReadByMenu {
+            entity: cx.weak_entity(),
+            over: OverMenu {
+                focus: submenu.focus_handle(cx).downgrade(),
+                open,
+            },
+        }
+    }
+
+    /// Opens `user_id`'s card beside the submenu, level with the row drawn at `row_top`.
+    fn open_profile(&self, user_id: &str, row_top: Pixels, window: &mut Window, cx: &mut App) {
+        let Some(entity) = self.entity.upgrade() else {
+            return;
+        };
+        let (bounds, parent) = {
+            let menu = entity.read(cx);
+            (menu.bounds(), menu.parent_bounds(cx))
+        };
+        open_profile_beside_menu(
+            user_id,
+            row_top,
+            bounds,
+            parent,
+            self.over.clone(),
+            window,
+            cx,
+        );
+    }
+}
+
 /// Who read the message, then who has not; a person opens their profile card next to the menu, which stays open.
-fn read_by_entries(submenu: PopupMenu, lists: &ReadBy, cx: &App) -> PopupMenu {
-    let menu_focus = submenu.focus_handle(cx).downgrade();
+fn read_by_entries(submenu: PopupMenu, lists: &ReadBy, menu: &ReadByMenu) -> PopupMenu {
     let mut submenu = submenu.max_h(px(READ_BY_MAX_HEIGHT)).scrollable(true);
     for (index, (heading, people)) in read_by_sections(lists).into_iter().enumerate() {
         if index > 0 {
@@ -489,20 +543,20 @@ fn read_by_entries(submenu: PopupMenu, lists: &ReadBy, cx: &App) -> PopupMenu {
         }
         submenu = submenu.label(heading);
         for person in people {
-            submenu = submenu.item(read_by_item(person, menu_focus.clone()));
+            submenu = submenu.item(read_by_item(person, menu.clone()));
         }
     }
     submenu
 }
 
-fn read_by_item(person: &ReadByPerson, menu_focus: WeakFocusHandle) -> PopupMenuItem {
+fn read_by_item(person: &ReadByPerson, menu: ReadByMenu) -> PopupMenuItem {
     let (user_id, face_id, name, at) = (
         person.user_id.clone(),
         person.user_id.clone(),
         person.name.clone(),
         person.at,
     );
-    // Where the row was drawn, so the card opens next to it.
+    // Where the row was drawn, so the card opens level with it.
     let row: Rc<Cell<Bounds<Pixels>>> = Rc::default();
     let drawn = row.clone();
     PopupMenuItem::element(move |_, cx| {
@@ -536,10 +590,10 @@ fn read_by_item(person: &ReadByPerson, menu_focus: WeakFocusHandle) -> PopupMenu
     })
     .map(|item| match user_id {
         // The menu confirms a pick with a default click event, whose position is the window's corner, so the card
-        // is placed by the row's drawn bounds. The menu stays open (keep_open); the card takes focus, and Escape
-        // hands it back to the menu.
+        // is placed by the menu's and the row's drawn bounds. The menu stays open (keep_open); the card takes focus
+        // (also when picked with Enter: arrows reach the menu again after Escape closes the card).
         Some(user_id) => item.keep_open(true).on_click(move |_, window, cx| {
-            open_profile_beside_menu(&user_id, row.get(), menu_focus.clone(), window, cx)
+            menu.open_profile(&user_id, row.get().top(), window, cx)
         }),
         // Without a user id there is no profile: the row stays in the list but cannot be picked.
         None => item.disabled(true),

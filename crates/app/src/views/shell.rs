@@ -988,13 +988,12 @@ impl AppShell {
         };
         self.close_image_viewer(window, cx);
         if let Some(card) = &self.profile_card {
-            // Another person picked in the menu the card sits next to: the card follows and keeps the keys.
+            // The card follows; it sits next to a menu only when this request came from one. Picked in that menu,
+            // the card takes the keys back.
             let over_menu = request.over_menu.is_some();
             let focus = card.update(cx, |card, cx| {
                 card.move_to(request.user_id, request.anchor, cx);
-                if over_menu {
-                    card.set_over_menu(request.over_menu, cx);
-                }
+                card.set_over_menu(request.over_menu, cx);
                 card.focus_handle()
             });
             if over_menu {

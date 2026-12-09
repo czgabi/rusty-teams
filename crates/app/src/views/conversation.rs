@@ -66,7 +66,7 @@ use super::message_row::{
 use super::new_chat::NewChatDraft;
 use super::pin_banner::{pin_banner_inset, pin_banner_overlay};
 use super::post_card::render_post;
-use super::profile_card::PROFILE_CARD_CONTEXT;
+use super::profile_card::PROFILE_CARD_OVER_MENU_CONTEXT;
 use super::reaction_picker::{PickHandler, ReactionPicker};
 use super::scroll_edge::edge_divider;
 use super::text_viewer::open_text_viewer;
@@ -876,11 +876,11 @@ impl ConversationView {
                 async {}
             }),
             cx.observe_keystrokes(|this, event, _, cx| {
-                // Escape on a profile card closes only the card; a menu it was opened from stays for the next one.
+                // Escape on a profile card next to an open menu closes only the card; the menu stays for the next one.
                 let on_card = event
                     .context_stack
                     .iter()
-                    .any(|context| context.contains(PROFILE_CARD_CONTEXT));
+                    .any(|context| context.contains(PROFILE_CARD_OVER_MENU_CONTEXT));
                 if event.keystroke.key == "escape" && !on_card {
                     this.close_reaction_details(cx);
                     this.close_context_menu(false, cx);

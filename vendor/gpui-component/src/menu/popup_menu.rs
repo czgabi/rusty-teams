@@ -976,6 +976,18 @@ impl PopupMenu {
         self.menu_items.is_empty()
     }
 
+    /// Where the menu was drawn last frame, in window coordinates.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// Where the menu this submenu belongs to was drawn last frame; `None`
+    /// for a top-level menu.
+    pub fn parent_bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        let parent = self.parent_menu.as_ref()?.upgrade()?;
+        Some(parent.read(cx).bounds)
+    }
+
     fn clickable_menu_items(&self) -> impl Iterator<Item = (usize, &PopupMenuItem)> {
         self.menu_items
             .iter()
