@@ -263,20 +263,24 @@ impl OwnedPreview {
         let call = detail
             .and_then(CallEvent::from_graph)
             .is_some_and(|event| event.phase.is_call());
-        let html = message
-            .body
-            .as_ref()
-            .and_then(|body| body.content.as_deref())
-            .filter(|_| regular && !deleted);
+        // The same body and attachments the stored message gets, so the list line matches the opened chat.
+        let html = (regular && !deleted).then(|| crate::mapping::body_html(message));
         let text = if deleted {
             None
-        } else if regular {
-            html.and_then(|html| message_preview(html, &[]))
+        } else if let Some(html) = &html {
+            let attachments: Vec<AttachmentInfo> = message
+                .attachments
+                .iter()
+                .map(crate::mapping::attachment_info)
+                .collect();
+            message_preview(html, &attachments)
         } else {
             detail.and_then(system_event_preview).map(str::to_owned)
         };
-        let attachments_only =
-            text.is_none() && html.is_some_and(|html| html.contains("<attachment"));
+        let attachments_only = text.is_none()
+            && html
+                .as_deref()
+                .is_some_and(|html| html.contains("<attachment"));
         let sender = message.from.as_ref().filter(|_| regular);
         OwnedPreview {
             text,
@@ -291,6 +295,13 @@ impl OwnedPreview {
             call,
             attachments_only,
         }
+    }
+
+    /// A list line the chat list cannot fill keeps the stored one: calls, departures, renames and
+    /// other events without a line (Teams leaves them out of it), and bodies whose attachments the
+    /// listing left out.
+    pub(crate) fn keeps_stored_line(&self) -> bool {
+        self.call || self.attachments_only || (self.system && self.text.is_none() && !self.deleted)
     }
 
     pub(crate) fn from_record(record: &MessageRecord) -> Self {
@@ -501,6 +512,71 @@ mod tests {
         assert!(card.attachments_only);
         assert_eq!(card.text, None);
         assert!(!preview("<p>hi</p>").attachments_only);
+    }
+
+    #[test]
+    fn graph_attachments_read_like_the_stored_message() {
+        let preview = |attachments: serde_json::Value| {
+            OwnedPreview::from_graph(&graph_message(serde_json::json!({
+                "id": "1",
+                "messageType": "message",
+                "body": {"contentType": "html", "content": r#"<attachment id="a1"></attachment>"#},
+                "attachments": attachments,
+            })))
+        };
+        let file = preview(serde_json::json!([
+            {"id": "a1", "contentType": "reference", "contentUrl": "https://x/Plan.docx", "name": "Plan.docx"},
+        ]));
+        assert_eq!(file.text.as_deref(), Some(FILE_PREVIEW));
+        assert!(!file.keeps_stored_line());
+        let card = preview(serde_json::json!([{
+            "id": "a1",
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": serde_json::json!({"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": "Poll closed"}]}).to_string(),
+        }]));
+        assert_eq!(card.text.as_deref(), Some("Poll closed"));
+        let text_body = OwnedPreview::from_graph(&graph_message(serde_json::json!({
+            "id": "1",
+            "messageType": "message",
+            "body": {"contentType": "text", "content": "a < b"},
+        })));
+        assert_eq!(text_body.text.as_deref(), Some("a < b"));
+    }
+
+    #[test]
+    fn graph_events_without_a_line_keep_the_stored_one() {
+        let event = |detail: serde_json::Value| {
+            OwnedPreview::from_graph(&graph_message(serde_json::json!({
+                "id": "1",
+                "messageType": "systemEventMessage",
+                "eventDetail": detail,
+            })))
+        };
+        for detail in [
+            serde_json::json!({"@odata.type": "#microsoft.graph.membersLeftEventMessageDetail", "members": [{"id": "u"}]}),
+            serde_json::json!({"@odata.type": "#microsoft.graph.membersDeletedEventMessageDetail", "members": [{"id": "u"}]}),
+            serde_json::json!({"@odata.type": "#microsoft.graph.chatRenamedEventMessageDetail", "chatDisplayName": "Daily"}),
+            serde_json::json!({"@odata.type": RECORDING_TYPE, "callRecordingStatus": "failure"}),
+        ] {
+            let preview = event(detail);
+            assert_eq!(preview.text, None);
+            assert!(preview.keeps_stored_line());
+        }
+        let no_detail = OwnedPreview::from_graph(&graph_message(serde_json::json!({
+            "id": "1",
+            "messageType": "systemEventMessage",
+        })));
+        assert!(no_detail.keeps_stored_line());
+        let ready = event(
+            serde_json::json!({"@odata.type": RECORDING_TYPE, "callRecordingStatus": "success"}),
+        );
+        assert!(!ready.keeps_stored_line());
+        let deleted = OwnedPreview::from_graph(&graph_message(serde_json::json!({
+            "id": "1",
+            "messageType": "message",
+            "isDeleted": true,
+        })));
+        assert!(!deleted.keeps_stored_line());
     }
 
     #[test]

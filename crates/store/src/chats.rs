@@ -162,6 +162,8 @@ impl Store {
     }
 
     /// Applies the preview only when the message is at least as new as the cached last message and differs. Returns whether the row changed.
+    /// Behind a newer call or departure (which keep the line, not the time) the line still follows a
+    /// message at least as new as the line, or fills a line that was never known; the chat time stays.
     pub fn update_chat_preview(
         &self,
         chat_id: &str,
@@ -170,11 +172,13 @@ impl Store {
     ) -> Result<bool> {
         let connection = self.lock()?;
         let changed = connection.execute(
-            "UPDATE chats SET last_message_at = ?2, preview_at = ?2, last_message_preview = ?3, last_message_sender_id = ?4,
-                last_message_sender_name = ?5, last_message_deleted = ?6
-             WHERE id = ?1 AND (last_message_at IS NULL OR last_message_at <= ?2)
-               AND (last_message_at IS NOT ?2 OR preview_at IS NOT ?2 OR last_message_preview IS NOT ?3 OR last_message_sender_id IS NOT ?4
-                    OR last_message_sender_name IS NOT ?5 OR last_message_deleted IS NOT ?6)",
+            "UPDATE chats SET last_message_at = MAX(COALESCE(last_message_at, ?2), ?2), preview_at = ?2, last_message_preview = ?3,
+                last_message_sender_id = ?4, last_message_sender_name = ?5, last_message_deleted = ?6
+             WHERE id = ?1
+               AND (last_message_at IS NULL OR last_message_at <= ?2 OR preview_at <= ?2
+                    OR (last_message_preview IS NULL AND NOT last_message_deleted))
+               AND (last_message_at IS NULL OR last_message_at < ?2 OR preview_at IS NOT ?2 OR last_message_preview IS NOT ?3
+                    OR last_message_sender_id IS NOT ?4 OR last_message_sender_name IS NOT ?5 OR last_message_deleted IS NOT ?6)",
             params![
                 chat_id,
                 to_millis(message_at),

@@ -46,11 +46,11 @@ pub fn chat_record(chat: &Chat, my_user_id: &str) -> ChatRecord {
         .as_ref()
         .map(OwnedPreview::from_graph);
     let last_event_system = preview.as_ref().is_some_and(|preview| preview.system);
-    // Teams leaves calls out of the chat list line: the line of the message before the call stays.
-    // Graph also leaves out the attachments, so a card line only comes from the synced message.
+    // Teams leaves calls, departures and renames out of the chat list line: the line of the message
+    // before stays. Graph also leaves out the attachments, so a card line only comes from the synced message.
     let keeps_stored_preview = preview
         .as_ref()
-        .is_some_and(|preview| preview.call || preview.attachments_only);
+        .is_some_and(OwnedPreview::keeps_stored_line);
     ChatRecord {
         id: chat.id.clone(),
         kind: chat.chat_type.clone(),
@@ -209,7 +209,7 @@ pub fn flatten_thread(conversation_id: &str, thread: &Message) -> Vec<MessageRec
         .collect()
 }
 
-fn body_html(message: &Message) -> String {
+pub(crate) fn body_html(message: &Message) -> String {
     let Some(body) = message.body.as_ref() else {
         return String::new();
     };

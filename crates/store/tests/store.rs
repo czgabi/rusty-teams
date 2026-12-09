@@ -835,6 +835,68 @@ fn preview_updates_only_for_newer_messages() {
 }
 
 #[test]
+fn a_line_never_known_behind_a_call_is_filled_from_an_older_message() {
+    let store = Store::open_in_memory().unwrap();
+    let mut call = chat("a", "A", Some(at(9)));
+    call.keeps_stored_preview = true;
+    call.last_event_system = true;
+    store.upsert_chats(&[call]).unwrap();
+    let preview = |text| ChatPreview {
+        text: Some(text),
+        sender_id: Some("user-ada"),
+        sender_name: Some("Ada Example"),
+        deleted: false,
+    };
+    assert!(
+        store
+            .update_chat_preview("a", at(5), &preview("See you there"))
+            .unwrap()
+    );
+    let record = store.chat("a").unwrap().unwrap();
+    assert_eq!(
+        record.last_message_preview.as_deref(),
+        Some("See you there")
+    );
+    assert_eq!(record.preview_at, Some(at(5)));
+    assert_eq!(record.last_message_at, Some(at(9)));
+    assert!(
+        !store
+            .update_chat_preview("a", at(5), &preview("See you there"))
+            .unwrap()
+    );
+    assert!(
+        !store
+            .update_chat_preview("a", at(3), &preview("older"))
+            .unwrap()
+    );
+    assert!(
+        store
+            .update_chat_preview("a", at(7), &preview("between"))
+            .unwrap()
+    );
+    let record = store.chat("a").unwrap().unwrap();
+    assert_eq!(record.last_message_preview.as_deref(), Some("between"));
+    assert_eq!(record.last_message_at, Some(at(9)));
+}
+
+#[test]
+fn a_deleted_last_message_is_not_replaced_by_an_older_line() {
+    let store = Store::open_in_memory().unwrap();
+    let mut deleted = chat("a", "A", Some(at(9)));
+    deleted.last_message_deleted = true;
+    deleted.preview_at = Some(at(9));
+    store.upsert_chats(&[deleted]).unwrap();
+    let older = ChatPreview {
+        text: Some("older"),
+        sender_id: None,
+        sender_name: None,
+        deleted: false,
+    };
+    assert!(!store.update_chat_preview("a", at(5), &older).unwrap());
+    assert!(store.chat("a").unwrap().unwrap().last_message_deleted);
+}
+
+#[test]
 fn a_call_moves_the_chat_time_and_keeps_the_line() {
     let store = Store::open_in_memory().unwrap();
     store.upsert_chats(&[chat("a", "A", Some(at(5)))]).unwrap();
