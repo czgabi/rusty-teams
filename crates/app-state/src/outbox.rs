@@ -472,6 +472,28 @@ async fn personal_resend_record(
     };
 }
 
+/// The rows saved before `cutoff`, by conversation in first-seen order.
+fn saved_before(
+    records: Vec<OutboxRecord>,
+    cutoff: DateTime<Utc>,
+) -> Vec<(String, Vec<OutboxRecord>)> {
+    let mut by_conversation: Vec<(String, Vec<OutboxRecord>)> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    for record in records
+        .into_iter()
+        .filter(|record| record.created_at < cutoff)
+    {
+        let position = *positions
+            .entry(record.conversation_id.clone())
+            .or_insert_with(|| {
+                by_conversation.push((record.conversation_id.clone(), Vec::new()));
+                by_conversation.len() - 1
+            });
+        by_conversation[position].1.push(record);
+    }
+    by_conversation
+}
+
 impl AppState {
     pub fn resend_outbox(&mut self, cx: &mut Context<Self>) {
         if self.mode.demo || self.mode.read_only {
@@ -487,25 +509,17 @@ impl AppState {
     }
 
     /// The outbox is read off the UI thread: this runs when the engine comes up, while sync writes.
+    /// Only rows saved before this call are resent: a send that starts while the read waits
+    /// saves its row and delivers it itself.
     fn resend_outbox_via_engine(&mut self, engine: Arc<Engine>, cx: &mut Context<Self>) {
         let store = self.store.clone();
+        let cutoff = Utc::now();
         let (finished, mut finished_conversations) = tokio::sync::mpsc::unbounded_channel();
         runtime::handle().spawn(async move {
             let Ok(records) = store.sending_outbox() else {
                 return;
             };
-            let mut by_conversation: Vec<(String, Vec<OutboxRecord>)> = Vec::new();
-            let mut positions: HashMap<String, usize> = HashMap::new();
-            for record in records {
-                let position = *positions
-                    .entry(record.conversation_id.clone())
-                    .or_insert_with(|| {
-                        by_conversation.push((record.conversation_id.clone(), Vec::new()));
-                        by_conversation.len() - 1
-                    });
-                by_conversation[position].1.push(record);
-            }
-            for (conversation_id, records) in by_conversation {
+            for (conversation_id, records) in saved_before(records, cutoff) {
                 let (engine, finished) = (engine.clone(), finished.clone());
                 runtime::handle().spawn(async move {
                     for record in records {
@@ -580,6 +594,48 @@ mod tests {
 
     fn sent_at(second: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 10, 6, 9, 0, second).unwrap()
+    }
+
+    fn sending(id: &str, conversation_id: &str, second: u32) -> OutboxRecord {
+        OutboxRecord {
+            id: id.to_owned(),
+            conversation_id: conversation_id.to_owned(),
+            target: OutboxTarget::Flat,
+            thread_root_id: None,
+            payload: String::new(),
+            images: Vec::new(),
+            state: OutboxState::Sending,
+            last_error: None,
+            created_at: sent_at(second),
+        }
+    }
+
+    #[test]
+    fn a_resend_skips_rows_saved_at_or_after_its_start() {
+        let records = vec![
+            sending("a1", "a", 10),
+            sending("b1", "b", 11),
+            sending("a2", "a", 12),
+            sending("a3", "a", 20),
+            sending("b2", "b", 21),
+        ];
+        let ids = |groups: Vec<(String, Vec<OutboxRecord>)>| {
+            groups
+                .into_iter()
+                .map(|(conversation, records)| {
+                    let ids: Vec<String> = records.into_iter().map(|record| record.id).collect();
+                    (conversation, ids)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(saved_before(records, sent_at(20))),
+            vec![
+                ("a".to_owned(), vec!["a1".to_owned(), "a2".to_owned()]),
+                ("b".to_owned(), vec!["b1".to_owned()]),
+            ]
+        );
+        assert!(saved_before(vec![sending("c1", "c", 5)], sent_at(5)).is_empty());
     }
 
     #[test]
