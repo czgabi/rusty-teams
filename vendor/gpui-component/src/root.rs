@@ -34,6 +34,9 @@ pub(crate) struct WindowState {
     pending_focus_restore: Option<WeakFocusHandle>,
     /// Redraws the title bar when the desktop moves its window buttons.
     _button_layout: gpui::Subscription,
+    /// Selection scopes of open overlays the app draws itself, topmost last.
+    /// See [`crate::WindowExt::open_selection_overlay`].
+    pub(crate) overlay_selection_scopes: Vec<TextSelectionScopeId>,
 }
 
 #[derive(Clone)]
@@ -85,6 +88,7 @@ impl WindowState {
             sheet_size: None,
             pending_focus_restore: None,
             _button_layout: window.observe_button_layout_changed(|window, _| window.refresh()),
+            overlay_selection_scopes: Vec::new(),
         }
     }
 
@@ -105,6 +109,9 @@ impl WindowState {
                     .as_ref()
                     .map(|sheet| sheet.selection_scope)
             })
+            // App overlays are drawn in the window content, under dialogs and
+            // sheets, so those still win while open.
+            .or_else(|| self.overlay_selection_scopes.last().copied())
             .unwrap_or_default()
     }
 

@@ -2,7 +2,7 @@ mod team_keys;
 
 use std::sync::Arc;
 
-use gpui_kit::component::{elevation, h_flex, v_flex};
+use gpui_kit::component::{WindowExt as _, elevation, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::actions::{NewChat, OpenSwitcher, ReplyToHovered, ToggleCallMute};
@@ -929,7 +929,15 @@ impl AppShell {
         cx.subscribe_in(
             &card,
             window,
-            |this, _, _: &ProfileCardEvent, window, cx| {
+            |this, card, _: &ProfileCardEvent, window, cx| {
+                // Every way the card closes hands selection back to the
+                // chat, which drops what was selected on the card.
+                let scope = card.read(cx).selection_scope();
+                window.close_selection_overlay(scope, cx);
+                if this.profile_card.as_ref() != Some(card) {
+                    // A card that is no longer the shown one: leave the current card alone.
+                    return;
+                }
                 this.profile_card = None;
                 this.restore_focus(window, cx);
                 cx.notify();
