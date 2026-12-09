@@ -235,6 +235,8 @@ pub struct AppShell {
     /// Width the user gave the list column; drawn narrower when the window has no room for it.
     sidebar_width: f32,
     saved_sidebar_width: f32,
+    /// App-wide settings file the width is kept in; `None` in demo, which keeps it in its cache.
+    sidebar_width_file: Option<std::path::PathBuf>,
     /// While the divider is dragged: how far right of the column's edge the pointer grabbed it.
     sidebar_grab: Option<f32>,
     open_target: Option<OpenTarget>,
@@ -498,7 +500,17 @@ impl AppShell {
         });
         let closing = notifications.clone();
         window.on_window_should_close(cx, move |_, cx| main_window_may_close(&closing, cx));
-        let sidebar_width = sidebar_width::load(&state.read(cx).store);
+        let sidebar_width_file = (!state.read(cx).mode.demo)
+            .then(app_base::app_settings::path)
+            .flatten();
+        let sidebar_width =
+            sidebar_width::load(&state.read(cx).store, sidebar_width_file.as_deref());
+        // A drag that ended right before quitting is saved on the next render, which may not come.
+        cx.on_app_quit(|this, cx| {
+            this.save_sidebar_width(cx);
+            async {}
+        })
+        .detach();
         // Cold start (ADR 0031): no account context and no existing Work browser profile yet,
         // so ask for an email before any browser/backend starts.
         let email_prompt = state
@@ -532,6 +544,7 @@ impl AppShell {
             focus_handle,
             sidebar_width,
             saved_sidebar_width: sidebar_width,
+            sidebar_width_file,
             sidebar_grab: None,
             open_target,
             update: UpdateStatus::UpToDate,
@@ -1179,14 +1192,22 @@ impl AppShell {
     fn fitted_sidebar_width(&mut self, window: &Window, cx: &App) -> f32 {
         if !cx.has_active_drag() {
             self.sidebar_grab = None;
-            if self.saved_sidebar_width != self.sidebar_width {
-                self.saved_sidebar_width = self.sidebar_width;
-                sidebar_width::save(&self.state.read(cx).store, self.sidebar_width);
-            }
+            self.save_sidebar_width(cx);
         }
         let width = sidebar_width::fit(self.sidebar_width, f32::from(window.viewport_size().width));
         sidebar_width::set_current(width);
         width
+    }
+
+    fn save_sidebar_width(&mut self, cx: &App) {
+        if self.saved_sidebar_width != self.sidebar_width {
+            self.saved_sidebar_width = self.sidebar_width;
+            sidebar_width::save(
+                &self.state.read(cx).store,
+                self.sidebar_width_file.as_deref(),
+                self.sidebar_width,
+            );
+        }
     }
 
     fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {

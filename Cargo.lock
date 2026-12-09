@@ -417,6 +417,7 @@ dependencies = [
  "gpui-kit",
  "store",
  "teams-core",
+ "tempfile",
  "unicode-segmentation",
 ]
 

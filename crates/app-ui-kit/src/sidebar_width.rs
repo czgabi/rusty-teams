@@ -1,7 +1,11 @@
 //! Width of the list column next to the rail (chats, teams, activity, calls, ...), which the
-//! user drags to resize. Our own setting, kept in the local DB.
+//! user drags to resize. Our own setting, the same in every org: kept in the app-wide settings
+//! file, or in the cache when there is none (demo).
 
 use std::cell::Cell;
+use std::path::Path;
+
+use app_base::app_settings;
 
 use store::Store;
 
@@ -51,17 +55,42 @@ pub fn clamp(wanted: f32) -> f32 {
     wanted.clamp(MIN_WIDTH, MAX_WIDTH)
 }
 
-pub fn load(store: &Store) -> f32 {
+/// The saved width. `app_wide` is the app-wide settings file; the first start that has it takes
+/// over the width this org's cache kept before, so the other orgs get it too.
+pub fn load(store: &Store, app_wide: Option<&Path>) -> f32 {
+    let Some(path) = app_wide else {
+        return load_cached(store).unwrap_or(SIDEBAR_WIDTH);
+    };
+    if let Some(width) = app_settings::read(path, META_KEY).and_then(|text| parse(&text)) {
+        return width;
+    }
+    match load_cached(store) {
+        Some(width) => {
+            let _ = app_settings::write(path, META_KEY, &format!("{}", width.round()));
+            width
+        }
+        None => SIDEBAR_WIDTH,
+    }
+}
+
+pub fn save(store: &Store, app_wide: Option<&Path>, width: f32) {
+    let text = format!("{}", width.round());
+    match app_wide {
+        Some(path) => {
+            let _ = app_settings::write(path, META_KEY, &text);
+        }
+        None => {
+            let _ = store.set_meta(META_KEY, &text);
+        }
+    }
+}
+
+fn load_cached(store: &Store) -> Option<f32> {
     store
         .meta(META_KEY)
         .ok()
         .flatten()
         .and_then(|text| parse(&text))
-        .unwrap_or(SIDEBAR_WIDTH)
-}
-
-pub fn save(store: &Store, width: f32) {
-    let _ = store.set_meta(META_KEY, &format!("{}", width.round()));
 }
 
 fn parse(text: &str) -> Option<f32> {
@@ -113,14 +142,37 @@ mod tests {
     #[test]
     fn width_round_trips_and_defaults_when_missing_or_broken() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(load(&store), SIDEBAR_WIDTH);
-        save(&store, 412.4);
-        assert_eq!(load(&store), 412.);
+        assert_eq!(load(&store, None), SIDEBAR_WIDTH);
+        save(&store, None, 412.4);
+        assert_eq!(load(&store, None), 412.);
         store.set_meta(META_KEY, "wide").unwrap();
-        assert_eq!(load(&store), SIDEBAR_WIDTH);
+        assert_eq!(load(&store, None), SIDEBAR_WIDTH);
         store.set_meta(META_KEY, "inf").unwrap();
-        assert_eq!(load(&store), SIDEBAR_WIDTH);
+        assert_eq!(load(&store, None), SIDEBAR_WIDTH);
         store.set_meta(META_KEY, "9000").unwrap();
-        assert_eq!(load(&store), MAX_WIDTH);
+        assert_eq!(load(&store, None), MAX_WIDTH);
+    }
+
+    #[test]
+    fn the_app_wide_width_takes_over_the_cached_one_once_and_is_shared() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(app_settings::APP_SETTINGS_FILE);
+        let first_org = Store::open_in_memory().unwrap();
+        let other_org = Store::open_in_memory().unwrap();
+        first_org.set_meta(META_KEY, "400").unwrap();
+        assert_eq!(load(&first_org, Some(&file)), 400.);
+        assert_eq!(load(&other_org, Some(&file)), 400.);
+        save(&other_org, Some(&file), 350.);
+        assert_eq!(load(&first_org, Some(&file)), 350.);
+        assert_eq!(first_org.meta(META_KEY).unwrap().as_deref(), Some("400"));
+    }
+
+    #[test]
+    fn no_cached_width_leaves_the_app_wide_file_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(app_settings::APP_SETTINGS_FILE);
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(load(&store, Some(&file)), SIDEBAR_WIDTH);
+        assert!(!file.exists());
     }
 }
