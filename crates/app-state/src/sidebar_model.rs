@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use app_base::format::Zone;
 use app_ui_kit::widgets::Unread;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use store::{
     ChannelNotificationLevel, ChannelRecord, ChatRecord, MessageImportance, Sidebar, SidebarTeam,
     is_bot_id,
 };
-use teams_core::{ChatSection, chat_picture_key, is_event_preview};
+use teams_core::{ChatSection, MEETING_CHAT_KIND, chat_picture_key, is_event_preview};
 
 use crate::app_state::chat_title;
 use crate::data::{
@@ -28,6 +28,8 @@ pub const DELETED_PREVIEW: &str = "Message deleted";
 pub const DELETED_CHAT_PREVIEW: &str = "This message was deleted";
 const OWN_PREFIX: &str = "You";
 const GROUP_KIND: &str = "group";
+/// How long a meeting chat stays in the list without a message once quiet meeting chats are hidden.
+pub const QUIET_MEETING_AFTER: TimeDelta = TimeDelta::days(14);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Preview {
@@ -102,6 +104,24 @@ pub struct SectionInput<'a> {
     pub typing: &'a TypingState,
     pub now: DateTime<Utc>,
     pub offset: Zone,
+    /// Our own opt-in (Settings > Chats): leave out meeting chats without recent activity.
+    pub hide_quiet_meetings: bool,
+    /// The open chat, which stays in the list even when it is a quiet meeting chat.
+    pub open_chat_id: Option<&'a str>,
+}
+
+/// A meeting chat with no message for [`QUIET_MEETING_AFTER`] that is neither unread nor open.
+/// Chats in Favorites or an own folder are never asked: the user put them there.
+fn is_quiet_meeting(chat: &ChatRecord, input: &SectionInput<'_>) -> bool {
+    input.hide_quiet_meetings
+        && chat.kind.eq_ignore_ascii_case(MEETING_CHAT_KIND)
+        && !chat.unread
+        && input.open_chat_id != Some(chat.id.as_str())
+        && [chat.last_message_at, chat.preview_at]
+            .into_iter()
+            .flatten()
+            .max()
+            .is_none_or(|last| input.now - last > QUIET_MEETING_AFTER)
 }
 
 pub fn preview_for(chat: &ChatRecord, me: Option<&Person>) -> Preview {
@@ -432,7 +452,7 @@ pub fn build_sections(input: &SectionInput<'_>) -> Vec<Section> {
     for chat in input
         .chats
         .iter()
-        .filter(|chat| !placed.contains(chat.id.as_str()))
+        .filter(|chat| !placed.contains(chat.id.as_str()) && !is_quiet_meeting(chat, input))
     {
         let item = chat_item(chat, input, None);
         if chat.muted && settings.enabled(ChatSection::Muted) {
@@ -819,7 +839,65 @@ mod tests {
             typing,
             now: Utc.with_ymd_and_hms(2026, 10, 7, 12, 0, 0).unwrap(),
             offset: chrono::FixedOffset::east_opt(0).unwrap().into(),
+            hide_quiet_meetings: false,
+            open_chat_id: None,
         }
+    }
+
+    #[test]
+    fn quiet_meeting_chats_leave_the_list_only_when_asked_and_not_when_unread_open_or_pinned() {
+        let old = Some(Utc.with_ymd_and_hms(2026, 9, 1, 9, 0, 0).unwrap());
+        let quiet = |id: &str, unread: bool| ChatRecord {
+            last_message_at: old,
+            ..chat(id, "meeting", unread)
+        };
+        let chats = [
+            meeting_chat("recent"),
+            quiet("quiet", false),
+            quiet("unread", true),
+            quiet("open", false),
+            quiet("pinned", false),
+            ChatRecord {
+                last_message_at: None,
+                ..meeting_chat("empty")
+            },
+            ChatRecord {
+                last_message_at: old,
+                ..chat("old-group", "group", false)
+            },
+        ];
+        let directory = sectioned_directory(
+            false,
+            vec![folder("fav", FolderKind::Favorites, &["pinned"])],
+        );
+        let collapsed = HashSet::new();
+        let shown = |hide: bool| {
+            let sections = build_sections(&SectionInput {
+                hide_quiet_meetings: hide,
+                open_chat_id: Some("open"),
+                ..input(&chats, &directory, &collapsed)
+            });
+            visible_chat_ids(&sections)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(false),
+            [
+                "pinned",
+                "recent",
+                "quiet",
+                "unread",
+                "open",
+                "empty",
+                "old-group"
+            ]
+        );
+        assert_eq!(
+            shown(true),
+            ["pinned", "recent", "unread", "open", "old-group"]
+        );
     }
 
     #[test]

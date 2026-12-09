@@ -11,6 +11,7 @@ use crate::runtime;
 
 const META_MARKDOWN_MODE: &str = "compose.markdown_mode";
 const META_ACTIONS_ON_RIGHT_CLICK: &str = "chat.message_actions_on_right_click";
+const META_HIDE_QUIET_MEETING_CHATS: &str = "chat.hide_quiet_meeting_chats";
 
 pub fn stored_markdown_mode(store: &Store) -> bool {
     store.meta(META_MARKDOWN_MODE).ok().flatten().as_deref() == Some("true")
@@ -19,6 +20,15 @@ pub fn stored_markdown_mode(store: &Store) -> bool {
 pub fn stored_actions_on_right_click(store: &Store) -> bool {
     store
         .meta(META_ACTIONS_ON_RIGHT_CLICK)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some("true")
+}
+
+pub fn stored_hide_quiet_meeting_chats(store: &Store) -> bool {
+    store
+        .meta(META_HIDE_QUIET_MEETING_CHATS)
         .ok()
         .flatten()
         .as_deref()
@@ -95,6 +105,16 @@ impl AppState {
             .store
             .set_meta(META_MARKDOWN_MODE, if enabled { "true" } else { "false" });
         cx.emit(AppEvent::ChatSettings);
+        cx.notify();
+    }
+
+    pub fn set_hide_quiet_meeting_chats(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.hide_quiet_meeting_chats = enabled;
+        let _ = self.store.set_meta(
+            META_HIDE_QUIET_MEETING_CHATS,
+            if enabled { "true" } else { "false" },
+        );
+        cx.emit(AppEvent::Sidebar);
         cx.notify();
     }
 

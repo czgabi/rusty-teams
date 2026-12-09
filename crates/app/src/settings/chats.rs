@@ -5,6 +5,7 @@ use teams_core::{ChatSection, ChatSettingChange};
 use super::account::{DENSITY, ENTER_KEY, account_select};
 use super::rows::{caption, toggle_row};
 use crate::app_state::AppState;
+use crate::i18n::tr;
 use crate::theme;
 
 const MARKDOWN_DETAIL: &str = "Use mark-down language to define the structure and appearance of messages. Your formatting will take effect once you send your message. When this is on, the formatting options menu won't be visible.";
@@ -17,6 +18,8 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
     let settings = state.account_chat_settings();
     let markdown_mode = state.markdown_mode;
     let actions_on_right_click = state.actions_on_right_click;
+    let hide_quiet_meetings = state.hide_quiet_meeting_chats;
+    let meetings_app = app.clone();
     let (section_app, markdown_app, receipts_app, actions_app) =
         (app.clone(), app.clone(), app.clone(), app.clone());
     v_flex()
@@ -33,6 +36,20 @@ pub fn render(app: &Entity<AppState>, cx: &App) -> Div {
             .on_click(move |_, _, cx| {
                 section_app.update(cx, |state, cx| {
                     state.set_chat_section(ChatSection::Muted, !muted_section, cx)
+                })
+            }),
+        )
+        .child(
+            toggle_row(
+                "settings-hide-quiet-meetings",
+                tr("settings.chats.hide_quiet_meetings"),
+                tr("settings.chats.hide_quiet_meetings_detail"),
+                theme::text_muted(),
+                hide_quiet_meetings,
+            )
+            .on_click(move |_, _, cx| {
+                meetings_app.update(cx, |state, cx| {
+                    state.set_hide_quiet_meeting_chats(!hide_quiet_meetings, cx)
                 })
             }),
         )

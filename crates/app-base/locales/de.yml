@@ -375,6 +375,8 @@ settings:
     read_receipts: Lesebestätigungen
     message_actions: Nachrichtenaktionen per Rechtsklick anzeigen
     muted_section: Stummgeschaltete Einträge in eigenem Abschnitt anzeigen
+    hide_quiet_meetings: Besprechungschats ohne aktuelle Aktivität ausblenden
+    hide_quiet_meetings_detail: "Besprechungschats ohne neue Nachricht seit 14 Tagen verschwinden aus der Chatliste, außer sie sind ungelesen, angeheftet oder geöffnet. Filter finden sie weiterhin."
     enter_to: Beim Schreiben einer Nachricht führt Eingabetaste zu
     markdown: Nachrichten mit Mark-down formatieren
     markdown_detail: "Verwenden Sie Mark-down, um Struktur und Darstellung von Nachrichten festzulegen. Die Formatierung gilt nach dem Senden. Ist diese Option aktiv, ist das Formatierungsmenü ausgeblendet."

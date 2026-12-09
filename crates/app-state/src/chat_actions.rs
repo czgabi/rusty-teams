@@ -540,6 +540,11 @@ impl AppState {
             typing: &self.typing,
             now: Utc::now(),
             offset: app_base::format::Zone::Local,
+            hide_quiet_meetings: self.hide_quiet_meeting_chats,
+            open_chat_id: match &self.selection {
+                Some(Selection::Chat(chat_id)) => Some(chat_id.as_str()),
+                _ => None,
+            },
         };
         build_sections(&input)
     }

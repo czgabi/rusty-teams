@@ -375,6 +375,8 @@ settings:
     read_receipts: Confirmações de leitura
     message_actions: Mostrar ações da mensagem ao clicar com o botão direito
     muted_section: Mostrar itens silenciados em uma seção própria
+    hide_quiet_meetings: Ocultar chats de reunião sem atividade recente
+    hide_quiet_meetings_detail: "Chats de reunião sem mensagem nova há 14 dias saem da lista de chats, a menos que estejam não lidos, fixados ou abertos. Os filtros ainda os encontram."
     enter_to: "Ao escrever uma mensagem, pressionar Enter para"
     markdown: Formatar mensagens usando Markdown
     markdown_detail: "Use a linguagem Markdown para definir a estrutura e a aparência das mensagens. Sua formatação será aplicada quando você enviar a mensagem. Quando isso estiver ativado, o menu de opções de formatação não ficará visível."

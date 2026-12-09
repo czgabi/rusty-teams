@@ -1243,6 +1243,11 @@ impl SidebarView {
                 typing: &state.typing,
                 now,
                 offset,
+                hide_quiet_meetings: state.hide_quiet_meeting_chats,
+                open_chat_id: match &state.selection {
+                    Some(Selection::Chat(chat_id)) => Some(chat_id.as_str()),
+                    _ => None,
+                },
             };
             let started = std::time::Instant::now();
             let sections = if self.chat_filter.is_active() {
