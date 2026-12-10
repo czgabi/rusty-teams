@@ -182,6 +182,7 @@ impl<'a> NativeChats<'a> {
                 .filter_map(|message| graph_message(chat_id, message))
                 .collect(),
             next_link: page.older_link,
+            older_unfollowed: page.older_unfollowed,
             oldest_at: page
                 .covered_from_ms
                 .and_then(DateTime::from_timestamp_millis),

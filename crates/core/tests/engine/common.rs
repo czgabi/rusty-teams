@@ -152,6 +152,7 @@ pub(crate) fn page_of(items: Vec<Message>, next_link: Option<String>) -> Result<
     Ok(RemotePage {
         items,
         next_link,
+        older_unfollowed: false,
         oldest_at: None,
     })
 }
@@ -317,14 +318,6 @@ impl Remote for Handle {
             .lock()
             .unwrap()
             .push(older_link.map(str::to_owned));
-        let before = older_link.map(|link| {
-            let time = link
-                .strip_prefix(CHAT_LINK_PREFIX)
-                .expect("a chat page link");
-            DateTime::parse_from_rfc3339(time)
-                .unwrap()
-                .with_timezone(&Utc)
-        });
         let calls = {
             let mut calls = self.chat_calls.lock().unwrap();
             *calls += 1;
@@ -345,6 +338,15 @@ impl Remote for Handle {
         if let Some(page) = self.chat_pages.lock().unwrap().pop_front() {
             return Ok(page);
         }
+        // Canned pages above may carry any link; the generated ones carry a time.
+        let before = older_link.map(|link| {
+            let time = link
+                .strip_prefix(CHAT_LINK_PREFIX)
+                .expect("a chat page link");
+            DateTime::parse_from_rfc3339(time)
+                .unwrap()
+                .with_timezone(&Utc)
+        });
         let mut matching: Vec<Message> = self
             .chat_messages
             .lock()

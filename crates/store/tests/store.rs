@@ -273,6 +273,51 @@ fn an_upsert_without_links_keeps_the_stored_links() {
 }
 
 #[test]
+fn an_older_page_does_not_replace_a_newer_version() {
+    let store = Store::open_in_memory().unwrap();
+    let edited = MessageRecord {
+        edited_at: Some(at(30)),
+        body_html: "<p>edited</p>".to_owned(),
+        ..message("c1", "m1", 1)
+    };
+    let deleted = MessageRecord {
+        deleted: true,
+        body_html: String::new(),
+        ..message("c1", "m2", 2)
+    };
+    store.upsert_messages(&[edited, deleted]).unwrap();
+
+    // The older page still lists the original versions, plus one message new to the store.
+    let older = store
+        .upsert_older_messages(&[
+            message("c1", "m1", 1),
+            message("c1", "m2", 2),
+            message("c1", "m3", 3),
+        ])
+        .unwrap();
+    assert_eq!(ids(&older.added), ["m3"]);
+    assert!(older.updated.is_empty());
+    let ids_asked = ["m1".to_owned(), "m2".to_owned()];
+    let found = store.messages_by_id("c1", &ids_asked).unwrap();
+    assert_eq!(found["m1"].body_html, "<p>edited</p>");
+    assert!(found["m2"].deleted);
+
+    // A later edit on an older page still lands, and the plain upsert replaces as before.
+    let later = MessageRecord {
+        edited_at: Some(at(40)),
+        body_html: "<p>edited again</p>".to_owned(),
+        ..message("c1", "m1", 1)
+    };
+    assert_eq!(
+        ids(&store.upsert_older_messages(&[later]).unwrap().updated),
+        ["m1"]
+    );
+    store.upsert_messages(&[message("c1", "m1", 1)]).unwrap();
+    let found = store.messages_by_id("c1", &ids_asked).unwrap();
+    assert_eq!(found["m1"].body_html, "<p>message m1</p>");
+}
+
+#[test]
 fn new_messages_start_without_links() {
     let store = Store::open_in_memory().unwrap();
     store.upsert_messages(&[message("c1", "m1", 1)]).unwrap();

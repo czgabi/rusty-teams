@@ -23,6 +23,17 @@ impl Store {
     /// text changed. The stored rows are read in the write transaction, so the comparison cannot
     /// miss a write made in between.
     pub fn upsert_changed_messages(&self, messages: &[MessageRecord]) -> Result<Upserted> {
+        self.upsert_with(messages, false)
+    }
+
+    /// Like [`Store::upsert_changed_messages`] for an older page of a list ordered by last change:
+    /// a row stored with a later edit, or deleted since, is newer than the copy on the older page
+    /// and is kept.
+    pub fn upsert_older_messages(&self, messages: &[MessageRecord]) -> Result<Upserted> {
+        self.upsert_with(messages, true)
+    }
+
+    fn upsert_with(&self, messages: &[MessageRecord], keep_newer: bool) -> Result<Upserted> {
         let mut upserted = Upserted::default();
         if messages.is_empty() {
             return Ok(upserted);
@@ -52,6 +63,9 @@ impl Store {
             for message in messages {
                 let key = (message.conversation_id.clone(), message.message_id.clone());
                 let previous = stored.get(&key);
+                if keep_newer && previous.is_some_and(|previous| newer_than(previous, message)) {
+                    continue;
+                }
                 let after = as_persisted(message, previous);
                 if previous == Some(&after) {
                     continue;
@@ -574,6 +588,13 @@ fn messages_with_ids(
 
 /// The row `upsert_changed_messages` leaves for `message` over `previous`: times in whole
 /// milliseconds and the columns the upsert keeps (`subject`, `importance`, empty `links_json`).
+/// Whether `stored` is a later version than `listed`: edited later, or deleted while `listed`
+/// is not. Without a version column, changes that touch neither (reactions) cannot be ordered.
+fn newer_than(stored: &MessageRecord, listed: &MessageRecord) -> bool {
+    (stored.deleted && !listed.deleted)
+        || optional_to_millis(stored.edited_at) > optional_to_millis(listed.edited_at)
+}
+
 fn as_persisted(message: &MessageRecord, previous: Option<&MessageRecord>) -> MessageRecord {
     let mut after = message.clone();
     after.created_at = from_millis(to_millis(message.created_at));

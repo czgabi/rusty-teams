@@ -263,6 +263,7 @@ async fn an_edited_old_message_keeps_its_newest_version_and_does_not_move_the_bo
         .push_back(teams_core::RemotePage {
             items: vec![message(20, 20, "<p>new</p>"), message(3, 3, "<p>v1</p>")],
             next_link: Some("link-2".into()),
+            older_unfollowed: false,
             oldest_at: Some(base() + Duration::minutes(20)),
         });
     engine.fetch_newer(CHAT).await.unwrap();
@@ -276,11 +277,13 @@ async fn an_edited_old_message_keeps_its_newest_version_and_does_not_move_the_bo
         teams_core::RemotePage {
             items: vec![message(21, 21, "<p>newer</p>"), message(3, 3, "<p>v2</p>")],
             next_link: Some("link-3".into()),
+            older_unfollowed: false,
             oldest_at: Some(base() + Duration::minutes(21)),
         },
         teams_core::RemotePage {
             items: vec![message(3, 3, "<p>v1</p>"), message(20, 20, "<p>new</p>")],
             next_link: Some("link-4".into()),
+            older_unfollowed: false,
             oldest_at: Some(base() + Duration::minutes(19)),
         },
     ]);
@@ -389,4 +392,149 @@ async fn fetch_chat_message_does_not_store_the_message() {
 
     assert_eq!(record.message_id, "m0007");
     assert_eq!(engine.store().message_count(CHAT).unwrap(), 0);
+}
+fn chat_page(
+    items: Vec<graph::Message>,
+    next_link: Option<&str>,
+    oldest_minute: Option<i64>,
+) -> teams_core::RemotePage {
+    teams_core::RemotePage {
+        items,
+        next_link: next_link.map(str::to_owned),
+        older_unfollowed: false,
+        oldest_at: oldest_minute.map(|minute| base() + Duration::minutes(minute)),
+    }
+}
+fn edited(id: u32, minute: i64, edit_minute: i64, body: &str) -> graph::Message {
+    let mut message = message(id, minute, body);
+    message.last_edited_date_time = Some(base() + Duration::minutes(edit_minute));
+    message
+}
+fn stored_body(engine: &SyncEngine<Handle>, message_id: &str) -> String {
+    engine
+        .store()
+        .messages_by_id(CHAT, &[message_id.to_owned()])
+        .unwrap()[message_id]
+        .body_html
+        .clone()
+}
+#[tokio::test]
+async fn an_older_link_the_client_does_not_follow_keeps_the_history_open_without_spinning() {
+    let fake = Arc::new(Fake::default());
+    let engine = chat_engine(&fake, small_pages()).await;
+    let unfollowed = teams_core::RemotePage {
+        older_unfollowed: true,
+        ..chat_page(vec![message(20, 20, "<p>new</p>")], None, Some(20))
+    };
+    fake.chat_pages
+        .lock()
+        .unwrap()
+        .extend([unfollowed.clone(), unfollowed]);
+    engine.fetch_newer(CHAT).await.unwrap();
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    assert!(state.has_more);
+    assert_eq!(state.older_cursor, None);
+
+    fake.chat_links.lock().unwrap().clear();
+    assert!(engine.load_older(CHAT).await.unwrap().is_empty());
+    // One walk from the newest page; nothing moved, so the load stops instead of rereading it.
+    assert_eq!(*fake.chat_links.lock().unwrap(), [None]);
+    assert!(engine.store().sync_state(CHAT).unwrap().unwrap().has_more);
+}
+#[tokio::test]
+async fn an_older_link_cycle_ends_the_load() {
+    let fake = Arc::new(Fake::default());
+    let engine = chat_engine(&fake, small_pages()).await;
+    fake.chat_pages.lock().unwrap().extend([
+        chat_page(
+            vec![message(20, 20, "<p>new</p>")],
+            Some("link-a"),
+            Some(20),
+        ),
+        // Empty pages with a link are not the end, but a link back to one read is a cycle.
+        chat_page(Vec::new(), Some("link-b"), None),
+        chat_page(Vec::new(), Some("link-a"), None),
+    ]);
+    engine.fetch_newer(CHAT).await.unwrap();
+    fake.chat_links.lock().unwrap().clear();
+
+    assert!(engine.load_older(CHAT).await.unwrap().is_empty());
+    assert_eq!(
+        *fake.chat_links.lock().unwrap(),
+        [Some("link-a".to_owned()), Some("link-b".to_owned())]
+    );
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    assert!(!state.has_more);
+    assert_eq!(state.older_cursor, None);
+}
+#[tokio::test]
+async fn an_older_page_keeps_a_newer_stored_version_and_returns_a_message_at_the_boundary() {
+    let fake = Arc::new(Fake::default());
+    let engine = chat_engine(&fake, small_pages()).await;
+    fake.chat_pages.lock().unwrap().extend([
+        chat_page(
+            vec![message(20, 20, "<p>new</p>"), edited(3, 3, 25, "<p>v2</p>")],
+            Some("link-a"),
+            Some(20),
+        ),
+        chat_page(
+            vec![
+                message(19, 20, "<p>same minute</p>"),
+                message(3, 3, "<p>v1</p>"),
+            ],
+            None,
+            Some(3),
+        ),
+    ]);
+    engine.fetch_newer(CHAT).await.unwrap();
+
+    let older = engine.load_older(CHAT).await.unwrap();
+    let ids: Vec<&str> = older
+        .iter()
+        .map(|record| record.message_id.as_str())
+        .collect();
+    assert_eq!(ids, ["m0003", "m0019"]);
+    assert_eq!(stored_body(&engine, "m0003"), "<p>v2</p>");
+}
+#[tokio::test]
+async fn a_walk_without_a_stored_link_stores_the_pages_it_walks_past() {
+    let fake = Arc::new(Fake::default());
+    let engine = chat_engine(&fake, small_pages()).await;
+    fake.chat_pages.lock().unwrap().push_back(chat_page(
+        vec![message(20, 20, "<p>new</p>")],
+        Some("link-a"),
+        Some(20),
+    ));
+    engine.fetch_newer(CHAT).await.unwrap();
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    engine
+        .store()
+        .set_sync_state(
+            CHAT,
+            &store::SyncState {
+                older_cursor: None,
+                ..state
+            },
+        )
+        .unwrap();
+
+    // The newest page lists an old message edited since; the walk passes it on the way back.
+    fake.chat_pages.lock().unwrap().extend([
+        chat_page(
+            vec![
+                edited(3, 3, 25, "<p>edited</p>"),
+                message(20, 20, "<p>new</p>"),
+            ],
+            Some("link-b"),
+            Some(20),
+        ),
+        chat_page(vec![message(10, 10, "<p>old</p>")], None, Some(10)),
+    ]);
+    let older = engine.load_older(CHAT).await.unwrap();
+    let ids: Vec<&str> = older
+        .iter()
+        .map(|record| record.message_id.as_str())
+        .collect();
+    assert_eq!(ids, ["m0003", "m0010"]);
+    assert_eq!(stored_body(&engine, "m0003"), "<p>edited</p>");
 }

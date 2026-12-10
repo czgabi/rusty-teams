@@ -22,8 +22,12 @@ pub struct MessagePage {
     /// Newest change first, one entry per message id (its newest version).
     pub messages: Vec<Value>,
     /// The service's `backwardLink` to the next older page, moved onto this listing's chat service
-    /// URL; `None` at the start of the history, or when the link left the host or conversation.
+    /// URL; `None` at the start of the history, on a link back to this page, or when the link
+    /// is not one this listing follows (see `older_unfollowed`).
     pub older_link: Option<String>,
+    /// The service named an older page, but through a link this listing does not follow: the
+    /// history goes on, it just cannot be read from here. Not the end of the history.
+    pub older_unfollowed: bool,
     /// The oldest change in the page (`version`, else arrival). The list is ordered by last change,
     /// so every message that arrived at or after this is in this page or a newer one.
     pub covered_from_ms: Option<i64>,
@@ -134,42 +138,53 @@ impl<T: MessageTransport> ChatListing<T> {
             .and_then(Value::as_array)
             .cloned()
             .ok_or_else(|| Error::UnexpectedAnswer("no messages list".into()))?;
-        let older_link = body
+        // An empty page with a link is not the end: the service can page through a stretch that
+        // holds nothing for us (the engine bounds such runs).
+        let backward = body
             .pointer("/_metadata/backwardLink")
             .and_then(Value::as_str)
-            .filter(|_| !listed.is_empty())
-            .and_then(|link| self.older_page_url(conversation_id, link))
-            .filter(|link| link != url);
+            .filter(|link| !link.is_empty());
+        let (older_link, older_unfollowed) = match backward {
+            None => (None, false),
+            Some(link) => match self.older_page_url(conversation_id, link) {
+                Some(older) => (Some(older).filter(|older| older != url), false),
+                None => (None, true),
+            },
+        };
         let messages = newest_versions(listed);
         let covered_from_ms = messages.iter().filter_map(change_ms).min();
         Ok(MessagePage {
             messages,
             older_link,
+            older_unfollowed,
             covered_from_ms,
         })
     }
 
-    /// `link` on this listing's chat service URL, or on a regional chat service host
-    /// (`*.msg.teams.microsoft.com`), for the messages of `conversation_id`. The path and query
-    /// stay as the service sent them; the request always goes to this listing's URL, so the
-    /// token never leaves it. `None` for any other host, conversation or resource.
+    /// `link` moved onto this listing's conversations URL, when it names the message list of
+    /// `conversation_id` on a chat service host: the chatsvc proxy (`/api/chatsvc/<region>/v1/…`
+    /// on teams.cloud.microsoft or teams.microsoft.com) or a regional `*.msg.teams.microsoft.com`
+    /// (`/v1/…`). The query stays as the service sent it; the request always goes to this
+    /// listing's host, so the token never leaves it. `None` (logged without ids or query) for
+    /// anything else, and for `\`, `.` or `..` anywhere in the path, also percent-encoded.
     fn older_page_url(&self, conversation_id: &str, link: &str) -> Option<String> {
-        let base = self.conversations_url();
-        let tail = link
-            .strip_prefix(base.as_str())
-            .and_then(|rest| rest.strip_prefix('/'))
-            .or_else(|| regional_tail(link))?;
-        let (conversation, rest) = tail.split_once('/')?;
-        let named = percent_decode_str(conversation).decode_utf8().ok()?;
-        let after = rest.strip_prefix("messages")?;
-        let path = tail.split(['?', '#']).next().unwrap_or_default();
-        let climbs = path.split('/').any(|segment| {
-            !percent_decode_str(segment)
-                .decode_utf8()
-                .is_ok_and(|segment| segment != "." && segment != "..")
-        });
-        (named == conversation_id && !climbs && (after.is_empty() || after.starts_with(['?', '/'])))
-            .then(|| format!("{base}/{tail}"))
+        let query = match older_page_query(conversation_id, link) {
+            Ok(query) => query,
+            Err(shape) => {
+                log::debug!("chat history: older-page link not followed ({shape})");
+                return None;
+            }
+        };
+        let mut url = format!(
+            "{}/{}/messages",
+            self.conversations_url(),
+            encode(conversation_id)
+        );
+        if let Some(query) = query {
+            url.push('?');
+            url.push_str(&query);
+        }
+        Some(url)
     }
 
     pub async fn message(&self, conversation_id: &str, message_id: &str) -> Result<Value> {
@@ -190,19 +205,84 @@ impl<T: MessageTransport> ChatListing<T> {
 }
 
 const REGIONAL_HOST_SUFFIX: &str = ".msg.teams.microsoft.com";
-const REGIONAL_CONVERSATIONS_PATH: &str = "/v1/users/ME/conversations/";
+const PROXY_HOSTS: [&str; 2] = ["teams.cloud.microsoft", "teams.microsoft.com"];
 
-/// What follows the conversations path of a link on a regional chat service host.
-fn regional_tail(link: &str) -> Option<&str> {
-    let parsed = url::Url::parse(link).ok()?;
-    let host = parsed.host_str()?;
+/// The query of an older-page `link` of `conversation_id`'s message list, or, when the link is
+/// not followed, a description of its host and path shape without ids, tokens or query.
+fn older_page_query(
+    conversation_id: &str,
+    link: &str,
+) -> std::result::Result<Option<String>, String> {
+    // The parser would read `\` as `/`, drop tabs and newlines, and resolve dot segments: judge
+    // the link as sent.
+    let raw_path = raw_path(link);
+    if link.contains(|c: char| c == '\\' || c.is_ascii_control() || c.is_whitespace())
+        || raw_path.split('/').any(unsafe_segment)
+    {
+        return Err("escaping path".to_owned());
+    }
+    let parsed = url::Url::parse(link).map_err(|_| "unparsable".to_owned())?;
+    // The parser lowercases the host and drops an explicit default port.
+    let host = parsed.host_str().unwrap_or_default();
+    let shape = || {
+        let segments: Vec<&str> = parsed
+            .path_segments()
+            .into_iter()
+            .flatten()
+            .map(|segment| match segment {
+                "api" | "chatsvc" | "v1" | "users" | "ME" | "conversations" | "messages" => segment,
+                _ => "*",
+            })
+            .collect();
+        format!("host {host}, path /{}", segments.join("/"))
+    };
     if parsed.scheme() != "https"
         || parsed.port().is_some()
-        || !host.ends_with(REGIONAL_HOST_SUFFIX)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
     {
-        return None;
+        return Err(shape());
     }
-    link.strip_prefix(&format!("https://{host}{REGIONAL_CONVERSATIONS_PATH}"))
+    let segments: Vec<&str> = parsed.path_segments().into_iter().flatten().collect();
+    let tail = if PROXY_HOSTS.contains(&host) {
+        match segments.as_slice() {
+            ["api", "chatsvc", region, "v1", rest @ ..] if !region.is_empty() => rest,
+            _ => return Err(shape()),
+        }
+    } else if host.ends_with(REGIONAL_HOST_SUFFIX) && host.len() > REGIONAL_HOST_SUFFIX.len() {
+        match segments.as_slice() {
+            ["v1", rest @ ..] => rest,
+            _ => return Err(shape()),
+        }
+    } else {
+        return Err(shape());
+    };
+    let ["users", me, "conversations", conversation, "messages"] = tail else {
+        return Err(shape());
+    };
+    let named = percent_decode_str(conversation).decode_utf8().ok();
+    if !me.eq_ignore_ascii_case("me") || named.as_deref() != Some(conversation_id) {
+        return Err(shape());
+    }
+    Ok(parsed.query().map(str::to_owned))
+}
+
+/// The path of `link` as written, between the authority and the query or fragment.
+fn raw_path(link: &str) -> &str {
+    let after_scheme = link.split_once("://").map_or(link, |(_, rest)| rest);
+    let path_and_rest = after_scheme
+        .find(['/', '?', '#'])
+        .map_or("", |at| &after_scheme[at..]);
+    path_and_rest.split(['?', '#']).next().unwrap_or_default()
+}
+
+/// `.`, `..` or a backslash, also percent-encoded (once or twice).
+fn unsafe_segment(segment: &str) -> bool {
+    let once = percent_decode_str(segment).decode_utf8_lossy();
+    let twice = percent_decode_str(&once).decode_utf8_lossy().into_owned();
+    [segment, once.as_ref(), twice.as_str()]
+        .into_iter()
+        .any(|form| form == "." || form == ".." || form.contains('\\'))
 }
 
 fn arrival_ms(message: &Value) -> Option<i64> {
@@ -352,6 +432,15 @@ mod tests {
             "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotesx/messages",
             "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes/messages/../../19%3Aother%40thread.v2/messages",
             "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes/messages/%2e%2e/x",
+            "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes/./messages",
+            "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes/messages/%252e%252e",
+            "https://teams.cloud.microsoft\\api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes/messages",
+            "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes%5cmessages",
+            "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes%255Cmessages",
+            "https://teams.cloud.microsoft:8443/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes/messages",
+            "https://teams.cloud.microsoft/v1/users/ME/conversations/48%3Anotes/messages",
+            "https://emea.ng.msg.teams.microsoft.com/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes/messages",
+            "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/48%3Anotes/messages/123",
         ];
         for link in foreign {
             let transport = canned(vec![json!({
@@ -361,6 +450,8 @@ mod tests {
             let listing = ChatListing::with_transport(&transport, "emea");
             let page = listing.messages("48:notes", 50).await.unwrap();
             assert_eq!(page.older_link, None, "{link}");
+            // Not followed is not the end: older messages exist, the link is just not ours.
+            assert!(page.older_unfollowed, "{link}");
             assert!(
                 listing.messages_at("48:notes", link).await.is_err(),
                 "{link}"
@@ -370,20 +461,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_without_a_link_or_without_messages_ends_the_history() {
+    async fn a_page_without_a_link_ends_the_history_and_an_empty_page_with_one_does_not() {
+        let link = format!("{NOTES_LIST}?syncState=b");
         let transport = canned(vec![
             json!({"messages": [{"id": "1000"}], "_metadata": {}}),
-            json!({"messages": [], "_metadata": {"backwardLink": format!("{NOTES_LIST}?syncState=b")}}),
+            json!({"messages": [], "_metadata": {"backwardLink": link.clone()}}),
         ]);
         let listing = ChatListing::with_transport(&transport, "emea");
-        assert_eq!(
-            listing.messages("48:notes", 50).await.unwrap().older_link,
-            None
-        );
+        let end = listing.messages("48:notes", 50).await.unwrap();
+        assert_eq!(end.older_link, None);
+        assert!(!end.older_unfollowed);
         let empty = listing.messages("48:notes", 50).await.unwrap();
         assert!(empty.messages.is_empty());
-        assert_eq!(empty.older_link, None);
+        assert_eq!(empty.older_link, Some(link));
         assert_eq!(empty.covered_from_ms, None);
+    }
+
+    #[tokio::test]
+    async fn links_on_any_chat_service_host_or_region_are_followed_through_the_listing_url() {
+        let expected = format!("{NOTES_LIST}?startTime=1&syncState=s");
+        let accepted = [
+            "https://teams.microsoft.com/api/chatsvc/amer/v1/users/ME/conversations/48%3Anotes/messages?startTime=1&syncState=s",
+            "https://TEAMS.Cloud.Microsoft:443/api/chatsvc/apac/v1/users/ME/conversations/48%3anotes/messages?startTime=1&syncState=s",
+            "https://AMER-02.NG.msg.teams.microsoft.com/v1/users/ME/conversations/48:notes/messages?startTime=1&syncState=s#ignored",
+        ];
+        for link in accepted {
+            let transport = canned(vec![json!({
+                "messages": [{"id": "2000"}],
+                "_metadata": {"backwardLink": link},
+            })]);
+            let listing = ChatListing::with_transport(&transport, "emea");
+            let page = listing.messages("48:notes", 50).await.unwrap();
+            assert_eq!(
+                page.older_link.as_deref(),
+                Some(expected.as_str()),
+                "{link}"
+            );
+            assert!(!page.older_unfollowed, "{link}");
+        }
     }
 
     #[tokio::test]

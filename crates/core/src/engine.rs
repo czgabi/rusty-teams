@@ -298,20 +298,30 @@ impl<R: Remote> SyncEngine<R> {
             self.fetch_newer(conversation_id).await?;
         }
         // A page can hold only events we do not show; walk on so one call yields something.
+        let mut seen_links = HashSet::new();
         for _ in 0..MAX_EMPTY_OLDER_PAGES {
             let state = self.store.sync_state(conversation_id)?.unwrap_or_default();
             if !state.has_more {
                 break;
             }
             let records = match conversation {
-                Conversation::Chat => self.load_older_chat(conversation_id, state).await?,
+                Conversation::Chat => {
+                    self.load_older_chat(conversation_id, state.clone(), &mut seen_links)
+                        .await?
+                }
                 Conversation::Channel { .. } => {
-                    self.load_older_channel(conversation_id, state).await?
+                    self.load_older_channel(conversation_id, state.clone())
+                        .await?
                 }
             };
             if !records.is_empty() {
                 self.announce(conversation_id, true);
                 return Ok(records);
+            }
+            // A page that moved nothing (an older link this client does not follow) would be read
+            // again on the next round.
+            if self.store.sync_state(conversation_id)?.as_ref() == Some(&state) {
+                break;
             }
         }
         self.announce(conversation_id, false);
@@ -451,6 +461,8 @@ impl<R: Remote> SyncEngine<R> {
         let mut collected: Vec<MessageRecord> = Vec::new();
         let mut collected_ids = HashSet::new();
         let mut link: Option<String> = None;
+        let mut seen_links = HashSet::new();
+        let mut unfollowed = false;
         let mut oldest_fetched: Option<DateTime<Utc>> = None;
         let mut reached_known = false;
         for _ in 0..self.config.max_catch_up_pages.max(1) {
@@ -468,17 +480,22 @@ impl<R: Remote> SyncEngine<R> {
                     .filter(|record| collected_ids.insert(record.message_id.clone())),
             );
             oldest_fetched = [oldest_fetched, page_oldest].into_iter().flatten().min();
-            // A link back to the same page would be asked for again and again.
-            link = page.next_link.filter(|next| Some(next) != link.as_ref());
+            // A link back to a page read in this catch-up would be asked for again and again.
+            unfollowed = page.older_unfollowed;
+            link = page
+                .next_link
+                .filter(|next| seen_links.insert(next.clone()));
             let Some(known) = previous.newest_seen else {
                 break;
             };
-            reached_known = link.is_none() || page_oldest.is_none_or(|oldest| oldest <= known);
-            if reached_known {
+            reached_known =
+                (link.is_none() && !unfollowed) || page_oldest.is_none_or(|oldest| oldest <= known);
+            if reached_known || link.is_none() {
                 break;
             }
         }
-        let has_next = link.is_some();
+        // A link this client does not follow is not the end of the history.
+        let has_next = link.is_some() || unfollowed;
         let newest_fetched = collected.iter().map(|record| record.created_at).max();
         let state = match previous.newest_seen {
             Some(known) if reached_known => SyncState {
@@ -498,28 +515,43 @@ impl<R: Remote> SyncEngine<R> {
             .await;
         let covered_from = oldest_fetched.filter(|_| has_next);
         collected.extend(self.meeting_activities(conversation_id, covered_from).await);
-        let delta = self.ingest_with(conversation_id, collected, true)?;
+        let delta = self.ingest_with(conversation_id, collected, true, false)?;
         self.store.set_sync_state(conversation_id, &state)?;
         Ok(delta)
     }
 
+    /// `seen_links`: the older-page links read in this load; a link back to one is a cycle.
     async fn load_older_chat(
         &self,
         conversation_id: &str,
         state: SyncState,
+        seen_links: &mut HashSet<String>,
     ) -> Result<Vec<MessageRecord>> {
-        let page = self.older_chat_page(conversation_id, &state).await?;
+        let (walked, page) = self.older_chat_page(conversation_id, &state).await?;
+        if let Some(link) = &state.older_cursor {
+            seen_links.insert(link.clone());
+        }
         let page_oldest = oldest_created(&page);
-        // A link back to the same page would be asked for again and again.
+        // A link back to a page read in this load would be asked for again and again.
         let next_link = page
             .next_link
             .clone()
-            .filter(|next| Some(next) != state.older_cursor.as_ref());
-        let has_more = next_link.is_some();
-        let mut records: Vec<_> = page
-            .items
+            .filter(|next| !seen_links.contains(next));
+        // A link this client does not follow is not the end: the history stays open, from the same
+        // place (the link read last, else a walk from the newest page).
+        let has_more = next_link.is_some() || page.older_unfollowed;
+        let older_cursor = match next_link {
+            Some(next) => Some(next),
+            None if page.older_unfollowed => state.older_cursor.clone(),
+            None => None,
+        };
+        // Walked pages are newer than the page found: the first copy of a message is its newest.
+        let mut ids = HashSet::new();
+        let mut records: Vec<_> = walked
             .iter()
+            .chain(&page.items)
             .filter_map(|message| message_record(conversation_id, message))
+            .filter(|record| ids.insert(record.message_id.clone()))
             .collect();
         self.apply_chat_emotions(conversation_id, &mut records)
             .await;
@@ -531,10 +563,11 @@ impl<R: Remote> SyncEngine<R> {
                 .filter(|record| {
                     state
                         .oldest_loaded
-                        .is_none_or(|oldest| record.created_at < oldest)
+                        .is_none_or(|oldest| record.created_at <= oldest)
                 }),
         );
-        self.ingest(conversation_id, records.clone())?;
+        // An older page must not replace a newer version stored from a newer page.
+        let delta = self.ingest_with(conversation_id, records.clone(), false, true)?;
         // A sync that ran meanwhile may have written newer fields; it wins if it moved the boundary.
         let latest = self.store.sync_state(conversation_id)?.unwrap_or_default();
         if latest.oldest_loaded == state.oldest_loaded && latest.older_cursor == state.older_cursor
@@ -547,33 +580,45 @@ impl<R: Remote> SyncEngine<R> {
                         .flatten()
                         .min(),
                     has_more,
-                    older_cursor: next_link,
+                    older_cursor,
                     ..latest
                 },
             )?;
         }
-        // A page found by walking from the newest also holds messages loaded before.
+        // Pages walked from the newest also hold messages loaded before: return what lies before
+        // the boundary, and at it only what this page added (two messages can share a time).
+        let added: HashSet<&str> = delta
+            .added
+            .iter()
+            .map(|record| record.message_id.as_str())
+            .collect();
         records.retain(|record| {
-            state
-                .oldest_loaded
-                .is_none_or(|oldest| record.created_at < oldest)
+            state.oldest_loaded.is_none_or(|oldest| {
+                record.created_at < oldest
+                    || (record.created_at == oldest && added.contains(record.message_id.as_str()))
+            })
         });
         Ok(sorted(records))
     }
 
     /// The page behind the stored older-page link. State stored before chats kept the link has
     /// none: walk from the newest page to the first page reaching past the oldest loaded message.
+    /// Returns the items of the pages walked past (newest first; they can hold old messages
+    /// edited since, so they are stored too) and the page found.
     async fn older_chat_page(
         &self,
         conversation_id: &str,
         state: &SyncState,
-    ) -> Result<RemotePage> {
+    ) -> Result<(Vec<Message>, RemotePage)> {
         if let Some(link) = state.older_cursor.as_deref() {
-            return self
+            let page = self
                 .remote
                 .chat_messages(conversation_id, Some(link), self.config.page_size)
-                .await;
+                .await?;
+            return Ok((Vec::new(), page));
         }
+        let mut walked = Vec::new();
+        let mut seen_links = HashSet::new();
         let mut page = self
             .remote
             .chat_messages(conversation_id, None, self.config.page_size)
@@ -581,15 +626,20 @@ impl<R: Remote> SyncEngine<R> {
         for _ in 1..MAX_RESUME_PAGES {
             let reaches_back = oldest_created(&page)
                 .is_some_and(|oldest| state.oldest_loaded.is_none_or(|known| oldest < known));
-            let Some(link) = page.next_link.clone().filter(|_| !reaches_back) else {
+            let Some(link) = page
+                .next_link
+                .clone()
+                .filter(|link| !reaches_back && seen_links.insert(link.clone()))
+            else {
                 break;
             };
-            page = self
+            let next = self
                 .remote
                 .chat_messages(conversation_id, Some(&link), self.config.page_size)
                 .await?;
+            walked.append(&mut std::mem::replace(&mut page, next).items);
         }
-        Ok(page)
+        Ok((walked, page))
     }
 
     /// Graph leaves meeting chat system events out; chatsvc has them.
@@ -624,16 +674,19 @@ impl<R: Remote> SyncEngine<R> {
         conversation_id: &str,
         records: Vec<MessageRecord>,
     ) -> Result<Delta> {
-        self.ingest_with(conversation_id, records, false)
+        self.ingest_with(conversation_id, records, false, false)
     }
 
     /// `fill_unknown`: the records are the chat's newest, so they may fill a line never known (see
     /// [`store::Store::update_chat_preview`]); an older page or a window around a message must not.
+    /// `keep_newer`: the records come from an older page, which must not replace a stored row
+    /// that is newer (see [`store::Store::upsert_older_messages`]).
     fn ingest_with(
         &self,
         conversation_id: &str,
         records: Vec<MessageRecord>,
         fill_unknown: bool,
+        keep_newer: bool,
     ) -> Result<Delta> {
         debug_assert!(
             records
@@ -641,7 +694,11 @@ impl<R: Remote> SyncEngine<R> {
                 .all(|record| record.conversation_id == conversation_id)
         );
         let started = std::time::Instant::now();
-        let upserted = self.store.upsert_changed_messages(&records)?;
+        let upserted = if keep_newer {
+            self.store.upsert_older_messages(&records)?
+        } else {
+            self.store.upsert_changed_messages(&records)?
+        };
         let upsert = started.elapsed();
         self.update_chat_preview(&records, fill_unknown)?;
         let delta = Delta {

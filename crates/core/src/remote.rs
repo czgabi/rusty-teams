@@ -39,6 +39,9 @@ const URGENT_ACK_EMOTION: &str = "acks";
 pub struct RemotePage {
     pub items: Vec<Message>,
     pub next_link: Option<String>,
+    /// Older items exist behind a link this client does not follow (chat pages): the history
+    /// goes on although `next_link` is `None`.
+    pub older_unfollowed: bool,
     /// Every message that arrived at or after this is in this page or a newer one. Chat pages
     /// set it because the chat service lists by last change; `None` means the oldest item.
     pub oldest_at: Option<DateTime<Utc>>,
@@ -1785,6 +1788,7 @@ impl From<graph::Page<Message>> for RemotePage {
         RemotePage {
             items: page.items,
             next_link: page.next_link,
+            older_unfollowed: false,
             oldest_at: None,
         }
     }
