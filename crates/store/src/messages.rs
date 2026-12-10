@@ -153,6 +153,21 @@ impl Store {
         )?)
     }
 
+    /// How many recording events of the conversation are cached, and when the newest arrived:
+    /// it changes when a recording event arrives.
+    pub fn recording_events(&self, conversation_id: &str) -> Result<(u64, Option<DateTime<Utc>>)> {
+        let connection = self.read()?;
+        let (count, newest): (i64, Option<i64>) = connection.query_row(
+            "SELECT COUNT(*), MAX(created_at) FROM messages
+             WHERE conversation_id = ?1 AND call_event_json IS NOT NULL
+               AND json_valid(call_event_json)
+               AND json_extract(call_event_json, '$.recording') IS NOT NULL",
+            params![conversation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((count.unsigned_abs(), newest.map(from_millis)))
+    }
+
     /// The call events of the conversation that name `user_id`, over the whole cached history.
     pub fn call_events_naming(&self, conversation_id: &str, user_id: &str) -> Result<Vec<String>> {
         let connection = self.read()?;
