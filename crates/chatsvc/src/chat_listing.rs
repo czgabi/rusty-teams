@@ -136,6 +136,22 @@ impl<T: MessageTransport> ChatListing<T> {
             .into_iter()
             .filter(|message| before_ms.is_none_or(|before| arrival_ms(message) < Some(before)))
             .collect();
+        if crate::history_diagnostics::enabled() {
+            crate::history_diagnostics::log_epoch_page(
+                conversation_id,
+                before_ms.is_some(),
+                &body,
+                messages.len(),
+            );
+            if crate::history_diagnostics::looks_cut_short(&body) {
+                crate::history_diagnostics::compare_plain_list(
+                    &self.transport,
+                    &self.conversations_url(),
+                    conversation_id,
+                )
+                .await;
+            }
+        }
         let has_older = body
             .pointer("/_metadata/backwardLink")
             .and_then(Value::as_str)
