@@ -245,7 +245,14 @@ fn transport(
 /// The second half of a handover (`HANDOVER_FLAG`): once `previous` has exited, this process
 /// claims the single instance, starts the browser, sign-in and sync, and the MCP server, whose port
 /// `previous` held. Until then the window shows the cache. `previous` quits once this window painted.
-fn take_over_after(previous: u32, start_backend: Option<impl FnOnce() + 'static>, cx: &mut App) {
+/// `drop_profile`: drop the refused-SSO work profile (Windows) once `previous` let go of it, off
+/// the UI thread, as its retries can take seconds.
+fn take_over_after(
+    previous: u32,
+    drop_profile: bool,
+    start_backend: Option<impl FnOnce() + 'static>,
+    cx: &mut App,
+) {
     app_base::orgs::expect_handover(previous);
     cx.spawn(async move |cx| {
         cx.background_executor()
@@ -254,6 +261,12 @@ fn take_over_after(previous: u32, start_backend: Option<impl FnOnce() + 'static>
                 // Waits for the socket or pipe of `previous`, also where the exit wait is not
                 // available; the restart carries no command for it.
                 single_instance::claim(&store::account::scoped(SINGLE_INSTANCE_NAME), true, "");
+                #[cfg(windows)]
+                if drop_profile {
+                    drop_work_profile();
+                }
+                #[cfg(not(windows))]
+                let _ = drop_profile;
             })
             .await;
         cx.update(|cx| {
@@ -409,8 +422,8 @@ fn main() {
     // A refused consumer token on the work path left the Windows account signed in the work
     // profile. Start without OS single sign-on and drop that profile once, so Microsoft's
     // account picker shows instead of the same silent sign-in (issue #350). The personal path
-    // keeps both: there the personal account is the point. The profile is dropped when the
-    // backend starts, so after a handover only once the previous process let go of it.
+    // keeps both: there the personal account is the point. After a handover the profile is
+    // dropped only once the previous process let go of it.
     #[cfg(windows)]
     let os_sso = arguments.demo
         || account.context == app_base::account_context::TeamsContext::Personal
@@ -521,10 +534,6 @@ fn main() {
             let sign_in_title = sign_in_title.clone();
             // The browser, sign-in and sync: started at once, or after a handover.
             let start = move || {
-                #[cfg(windows)]
-                if drop_profile {
-                    drop_work_profile();
-                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(guest_logins) = guest_logins {
                     linux_browser::close_guest_logins_on_start(guest_logins);
@@ -565,6 +574,13 @@ fn main() {
             (start, ui_receiver)
         })
         .unzip();
+    // Before the window, as the backend starts; a handover drops it off the UI thread once the
+    // previous process has exited (`take_over_after`). The cold-start email prompt has no work
+    // profile to drop (it shows only without one) and relaunches the app once answered.
+    #[cfg(windows)]
+    if handover.is_none() && drop_profile {
+        drop_work_profile();
+    }
     if handover.is_none()
         && let Some(start) = start_backend.take()
     {
@@ -664,7 +680,11 @@ fn main() {
             diagnostics::milestone(format_args!("agents installed"));
             cx.set_global(crate::LiveWindowPlacement(window_placement::current));
             if let Some(previous) = handover {
-                take_over_after(previous, start_backend, cx);
+                #[cfg(windows)]
+                let drop_profile_after = drop_profile;
+                #[cfg(not(windows))]
+                let drop_profile_after = false;
+                take_over_after(previous, drop_profile_after, start_backend, cx);
             }
             if arguments.demo {
                 demo::start_session(&state, cx);
