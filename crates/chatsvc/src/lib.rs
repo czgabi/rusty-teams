@@ -21,6 +21,7 @@ pub mod forward;
 pub mod gifs;
 pub mod google_calendar;
 pub mod graph_events;
+mod history_diagnostics;
 pub mod ical;
 mod json_id;
 pub use json_id::id_text;
