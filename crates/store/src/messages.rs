@@ -153,19 +153,27 @@ impl Store {
         )?)
     }
 
-    /// How many recording events of the conversation are cached, and when the newest arrived:
-    /// it changes when a recording event arrives.
-    pub fn recording_events(&self, conversation_id: &str) -> Result<(u64, Option<DateTime<Utc>>)> {
+    /// How many recording events of the conversation are cached, when the newest arrived, and
+    /// the total size of their event data: it changes when a recording event arrives, and when
+    /// Teams updates one in place (a recording that finishes moves from `initial` to `success`).
+    pub fn recording_events(
+        &self,
+        conversation_id: &str,
+    ) -> Result<(u64, Option<DateTime<Utc>>, u64)> {
         let connection = self.read()?;
-        let (count, newest): (i64, Option<i64>) = connection.query_row(
-            "SELECT COUNT(*), MAX(created_at) FROM messages
+        let (count, newest, size): (i64, Option<i64>, Option<i64>) = connection.query_row(
+            "SELECT COUNT(*), MAX(created_at), SUM(length(call_event_json)) FROM messages
              WHERE conversation_id = ?1 AND call_event_json IS NOT NULL
                AND json_valid(call_event_json)
                AND json_extract(call_event_json, '$.recording') IS NOT NULL",
             params![conversation_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        Ok((count.unsigned_abs(), newest.map(from_millis)))
+        Ok((
+            count.unsigned_abs(),
+            newest.map(from_millis),
+            size.unwrap_or_default().unsigned_abs(),
+        ))
     }
 
     /// The call events of the conversation that name `user_id`, over the whole cached history.
@@ -601,8 +609,6 @@ fn messages_with_ids(
     Ok(())
 }
 
-/// The row `upsert_changed_messages` leaves for `message` over `previous`: times in whole
-/// milliseconds and the columns the upsert keeps (`subject`, `importance`, empty `links_json`).
 /// Whether `stored` is a later version than `listed`: edited later, or deleted while `listed`
 /// is not. Without a version column, changes that touch neither (reactions) cannot be ordered.
 fn newer_than(stored: &MessageRecord, listed: &MessageRecord) -> bool {
@@ -610,6 +616,8 @@ fn newer_than(stored: &MessageRecord, listed: &MessageRecord) -> bool {
         || optional_to_millis(stored.edited_at) > optional_to_millis(listed.edited_at)
 }
 
+/// The row `upsert_changed_messages` leaves for `message` over `previous`: times in whole
+/// milliseconds and the columns the upsert keeps (`subject`, `importance`, empty `links_json`).
 fn as_persisted(message: &MessageRecord, previous: Option<&MessageRecord>) -> MessageRecord {
     let mut after = message.clone();
     after.created_at = from_millis(to_millis(message.created_at));

@@ -42,7 +42,7 @@ pub(super) fn search_input(
 
 /// What a meeting chat's cached recording events looked like when its occurrences were listed
 /// (see [`store::Store::recording_events`]).
-type RecordingsKey = (u64, Option<DateTime<Utc>>);
+type RecordingsKey = (u64, Option<DateTime<Utc>>, u64);
 
 pub(super) struct RecapState {
     listing: Load<Vec<Occurrence>>,
