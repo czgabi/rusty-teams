@@ -39,6 +39,8 @@ const URGENT_ACK_EMOTION: &str = "acks";
 pub struct RemotePage {
     pub items: Vec<Message>,
     pub next_link: Option<String>,
+    /// Every message that arrived at or after this is in this page or a newer one. Chat pages
+    /// set it because the chat service lists by last change; `None` means the oldest item.
     pub oldest_at: Option<DateTime<Utc>>,
 }
 
@@ -64,10 +66,11 @@ pub trait Remote {
     async fn chat_members(&self, chat_id: &str) -> Result<Vec<Member>>;
     async fn joined_teams(&self) -> Result<Vec<Team>>;
     async fn channels_for_teams(&self, team_ids: &[String]) -> Result<Vec<Result<Vec<Channel>>>>;
+    /// The newest page of a chat, or with `older_link` the page behind a `next_link` of it.
     async fn chat_messages(
         &self,
         chat_id: &str,
-        before: Option<DateTime<Utc>>,
+        older_link: Option<&str>,
         top: usize,
     ) -> Result<RemotePage>;
     async fn chat_message(&self, chat_id: &str, message_id: &str) -> Result<Message>;
@@ -720,11 +723,11 @@ impl Remote for Graph {
     async fn chat_messages(
         &self,
         chat_id: &str,
-        before: Option<DateTime<Utc>>,
+        older_link: Option<&str>,
         top: usize,
     ) -> Result<RemotePage> {
         NativeChats::new(self.session())
-            .messages(chat_id, before, top)
+            .messages(chat_id, older_link, top)
             .await
     }
 

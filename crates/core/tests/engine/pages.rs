@@ -184,6 +184,122 @@ async fn load_older_pages_back_to_the_start() {
     assert!(engine.load_older(CHAT).await.unwrap().is_empty());
     assert_eq!(*fake.chat_calls.lock().unwrap(), 0);
 }
+#[tokio::test]
+async fn load_older_follows_the_stored_older_page_link() {
+    let fake = Arc::new(Fake::default());
+    fake.set_chat_messages(numbered(25));
+    let engine = chat_engine(&fake, small_pages()).await;
+    engine.fetch_newer(CHAT).await.unwrap();
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    let link = format!(
+        "{CHAT_LINK_PREFIX}{}",
+        (base() + Duration::minutes(16)).to_rfc3339()
+    );
+    assert_eq!(state.older_cursor.as_deref(), Some(link.as_str()));
+    assert!(state.has_more);
+
+    let older = engine.load_older(CHAT).await.unwrap();
+    assert_eq!(older.first().unwrap().message_id, "m0006");
+    assert_eq!(fake.chat_links.lock().unwrap().last(), Some(&Some(link)));
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    assert!(state.older_cursor.unwrap().starts_with(CHAT_LINK_PREFIX));
+}
+#[tokio::test]
+async fn a_page_without_an_older_link_ends_the_history() {
+    let fake = Arc::new(Fake::default());
+    fake.set_chat_messages(numbered(5));
+    let engine = chat_engine(&fake, small_pages()).await;
+    engine.fetch_newer(CHAT).await.unwrap();
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    assert!(!state.has_more);
+    assert_eq!(state.older_cursor, None);
+
+    *fake.chat_calls.lock().unwrap() = 0;
+    assert!(engine.load_older(CHAT).await.unwrap().is_empty());
+    assert_eq!(*fake.chat_calls.lock().unwrap(), 0);
+}
+#[tokio::test]
+async fn a_chat_stored_without_a_link_walks_from_the_newest_page_to_its_oldest_message() {
+    let fake = Arc::new(Fake::default());
+    fake.set_chat_messages(numbered(25));
+    let engine = chat_engine(&fake, small_pages()).await;
+    engine.fetch_newer(CHAT).await.unwrap();
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    engine
+        .store()
+        .set_sync_state(
+            CHAT,
+            &store::SyncState {
+                older_cursor: None,
+                has_more: true,
+                ..state
+            },
+        )
+        .unwrap();
+    fake.chat_links.lock().unwrap().clear();
+
+    let older = engine.load_older(CHAT).await.unwrap();
+    let ids: Vec<&str> = older
+        .iter()
+        .map(|record| record.message_id.as_str())
+        .collect();
+    assert_eq!(ids.first(), Some(&"m0006"));
+    assert_eq!(ids.len(), 10);
+    let links = fake.chat_links.lock().unwrap().clone();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0], None);
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    assert!(state.has_more);
+    assert!(state.older_cursor.is_some());
+    assert_eq!(state.oldest_loaded, Some(base() + Duration::minutes(6)));
+}
+#[tokio::test]
+async fn an_edited_old_message_keeps_its_newest_version_and_does_not_move_the_boundary() {
+    let fake = Arc::new(Fake::default());
+    let engine = chat_engine(&fake, small_pages()).await;
+    fake.chat_pages
+        .lock()
+        .unwrap()
+        .push_back(teams_core::RemotePage {
+            items: vec![message(20, 20, "<p>new</p>"), message(3, 3, "<p>v1</p>")],
+            next_link: Some("link-2".into()),
+            oldest_at: Some(base() + Duration::minutes(20)),
+        });
+    engine.fetch_newer(CHAT).await.unwrap();
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    assert_eq!(state.oldest_loaded, Some(base() + Duration::minutes(20)));
+    assert_eq!(state.older_cursor.as_deref(), Some("link-2"));
+
+    // The catch-up lists the newest change first: the second edit, then the old version again.
+    fake.chat_links.lock().unwrap().clear();
+    fake.chat_pages.lock().unwrap().extend([
+        teams_core::RemotePage {
+            items: vec![message(21, 21, "<p>newer</p>"), message(3, 3, "<p>v2</p>")],
+            next_link: Some("link-3".into()),
+            oldest_at: Some(base() + Duration::minutes(21)),
+        },
+        teams_core::RemotePage {
+            items: vec![message(3, 3, "<p>v1</p>"), message(20, 20, "<p>new</p>")],
+            next_link: Some("link-4".into()),
+            oldest_at: Some(base() + Duration::minutes(19)),
+        },
+    ]);
+    let delta = engine.fetch_newer(CHAT).await.unwrap();
+    assert_eq!(delta.added.len(), 1);
+    let stored = engine.open_conversation(CHAT).unwrap();
+    let edited = stored
+        .iter()
+        .find(|record| record.message_id == "m0003")
+        .unwrap();
+    assert_eq!(edited.body_html, "<p>v2</p>");
+    let state = engine.store().sync_state(CHAT).unwrap().unwrap();
+    assert_eq!(state.oldest_loaded, Some(base() + Duration::minutes(20)));
+    assert_eq!(state.older_cursor.as_deref(), Some("link-2"));
+    assert_eq!(
+        *fake.chat_links.lock().unwrap(),
+        [None, Some("link-3".to_owned())]
+    );
+}
 fn hidden_event(minute: u32) -> graph::Message {
     serde_json::from_value(serde_json::json!({
         "id": format!("e{minute:04}"), "messageType": "systemEventMessage",

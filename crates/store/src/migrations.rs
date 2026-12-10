@@ -161,6 +161,10 @@ const MIGRATIONS: &[Migration] = &[
         script: include_str!("migrations/0038_chat_history_reopened.sql"),
         after: None,
     },
+    Migration {
+        script: include_str!("migrations/0039_chat_history_by_link.sql"),
+        after: None,
+    },
 ];
 
 pub fn latest_version() -> i64 {

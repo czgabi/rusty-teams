@@ -2286,6 +2286,63 @@ fn migration_to_v38_asks_again_for_the_history_of_chats_marked_complete() {
 }
 
 #[test]
+fn migration_to_v39_asks_again_for_chats_completed_without_an_older_page_link() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("old.sqlite3");
+    let complete = SyncState {
+        newest_seen: Some(at(9)),
+        oldest_loaded: Some(at(9)),
+        has_more: false,
+        older_cursor: None,
+        delta_link: None,
+    };
+    {
+        let store = Store::open(&path).unwrap();
+        store
+            .upsert_chats(&[chat("chat", "A", Some(at(9)))])
+            .unwrap();
+        store.set_sync_state("chat", &complete).unwrap();
+        store.set_sync_state("48:notes", &complete).unwrap();
+        store
+            .set_sync_state("19:channel@thread.tacv2", &complete)
+            .unwrap();
+        drop(store);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 38")
+            .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let chat = store.sync_state("chat").unwrap().unwrap();
+    assert!(chat.has_more);
+    assert_eq!(chat.older_cursor, None);
+    assert_eq!(chat.oldest_loaded, Some(at(9)));
+    assert!(store.sync_state("48:notes").unwrap().unwrap().has_more);
+    assert!(
+        !store
+            .sync_state("19:channel@thread.tacv2")
+            .unwrap()
+            .unwrap()
+            .has_more
+    );
+}
+
+#[test]
+fn a_chat_keeps_the_older_page_link_of_the_chat_service() {
+    let store = Store::open_in_memory().unwrap();
+    let link = "https://teams.cloud.microsoft/api/chatsvc/emea/v1/users/ME/conversations/19%3Aa%40thread.v2/messages?startTime=1&syncState=c29tZQ%3D%3D&pageSize=50";
+    let state = SyncState {
+        newest_seen: Some(at(9)),
+        oldest_loaded: Some(at(5)),
+        has_more: true,
+        older_cursor: Some(link.to_owned()),
+        delta_link: None,
+    };
+    store.set_sync_state("19:a@thread.v2", &state).unwrap();
+    assert_eq!(store.sync_state("19:a@thread.v2").unwrap(), Some(state));
+}
+
+#[test]
 fn a_chat_without_a_last_message_keeps_the_time_of_its_last_real_activity() {
     let store = Store::open_in_memory().unwrap();
     store
