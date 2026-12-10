@@ -141,7 +141,7 @@ fn confirm_quit_row(app: &Entity<AppState>, cx: &App) -> Stateful<Div> {
     })
 }
 
-/// Our own setting, app-wide (ADR 0034): what the start of an org shows (`last_view`).
+/// Our own setting, app-wide (ADR 0035): what the start of an org shows (`last_view`).
 fn last_view_row(app: &Entity<AppState>, cx: &App) -> Div {
     let current = app.read(cx).return_to_last_view;
     let label = |returns: bool| {

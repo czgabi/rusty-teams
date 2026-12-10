@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-09
 ---
 
-# ADR 0034: App-wide UI preferences live in app-settings.json
+# ADR 0035: App-wide UI preferences live in app-settings.json
 
 ## Context
 

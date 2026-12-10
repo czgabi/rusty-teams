@@ -16,17 +16,27 @@ use crate::data::{
 };
 use crate::format;
 use crate::typing::{TypingState, preview_label};
+use app_base::ui_locale::tr;
 
-pub const FAVORITES_FALLBACK_NAME: &str = "Favorites";
-pub const OTHERS_NAME: &str = "Other chats";
 pub const OTHERS_ID: &str = "others";
-pub const MUTED_NAME: &str = "Muted";
 pub const MUTED_ID: &str = "muted_chats";
 pub const SECTION_PAGE_SIZE: usize = 5;
-pub const EMPTY_FOLDER_HINT: &str = "Empty. Drag chats here.";
-pub const DELETED_PREVIEW: &str = "Message deleted";
-pub const DELETED_CHAT_PREVIEW: &str = "This message was deleted";
-const OWN_PREFIX: &str = "You";
+
+pub fn favorites_fallback_name() -> String {
+    tr("sidebar.favorites")
+}
+
+pub fn empty_folder_hint() -> String {
+    tr("sidebar.empty_folder")
+}
+
+pub fn deleted_preview() -> String {
+    tr("sidebar.message_deleted")
+}
+
+pub fn deleted_chat_preview() -> String {
+    tr("sidebar.chat_message_deleted")
+}
 const GROUP_KIND: &str = "group";
 /// How long a meeting chat stays in the list without a message once quiet meeting chats are hidden.
 pub const QUIET_MEETING_AFTER: TimeDelta = TimeDelta::days(14);
@@ -155,7 +165,7 @@ pub fn preview_for(chat: &ChatRecord, me: Option<&Person>) -> Preview {
         _ => false,
     };
     let prefix = if from_me {
-        Some(OWN_PREFIX.to_owned())
+        Some(tr("common.you"))
     } else if is_one_on_one(chat) {
         None
     } else {
@@ -435,7 +445,7 @@ pub fn build_sections(input: &SectionInput<'_>) -> Vec<Section> {
                 FolderKind::Favorites => (
                     SectionKind::Favorites,
                     if folder.name.trim().is_empty() {
-                        FAVORITES_FALLBACK_NAME.to_owned()
+                        favorites_fallback_name()
                     } else {
                         folder.name.clone()
                     },
@@ -488,7 +498,7 @@ pub fn build_sections(input: &SectionInput<'_>) -> Vec<Section> {
     };
     let mut others = Some(section(
         folder_id(FolderKind::Recent, OTHERS_ID),
-        OTHERS_NAME.to_owned(),
+        tr("sidebar.other_chats"),
         SectionKind::Others,
         rest,
         input,
@@ -497,7 +507,7 @@ pub fn build_sections(input: &SectionInput<'_>) -> Vec<Section> {
         quiet_meetings: quiet_muted,
         ..section(
             folder_id(FolderKind::Muted, MUTED_ID),
-            MUTED_NAME.to_owned(),
+            tr("sidebar.pill.muted"),
             SectionKind::Muted,
             muted,
             input,
@@ -1507,7 +1517,7 @@ mod tests {
             ..Default::default()
         };
         let sections = build_sections(&input(&[], &directory, &HashSet::new()));
-        assert_eq!(sections[0].name, FAVORITES_FALLBACK_NAME);
+        assert_eq!(sections[0].name, favorites_fallback_name());
     }
 
     #[test]
@@ -1818,7 +1828,7 @@ mod tests {
         let sections = build_sections(&input(&chats, &directory, &collapsed));
         assert_eq!(section_ids(&sections), vec!["muted-id", "fav", "recent-id"]);
         assert!(sections[0].collapsed);
-        assert_eq!(sections[0].name, MUTED_NAME);
+        assert_eq!(sections[0].name, tr("sidebar.pill.muted"));
         assert_eq!(item_ids(&sections[2]), vec!["a", "sync"]);
     }
 

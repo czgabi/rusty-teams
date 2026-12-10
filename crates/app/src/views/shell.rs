@@ -55,6 +55,7 @@ use crate::sidebar_model::Step;
 use crate::theme;
 use crate::updater::{self, IdleInputs, UpdateStatus};
 use crate::user_activity::{self, UserInput};
+use crate::window_corners::WindowCorners as _;
 use app_ui_kit::layout::{ISLAND_GAP, RAIL_WIDTH, SIDEBAR_WIDTH};
 use app_ui_kit::render::hooks::RenderHooks;
 use app_ui_kit::sidebar_width;
@@ -79,6 +80,7 @@ fn quit_instead_of_close(cx: &mut App) -> bool {
 
 pub fn bind_keys(cx: &mut App) {
     super::composer::bind_keys(cx);
+    super::text_viewer::bind_keys(cx);
     super::shortcuts::bind_scopes(
         cx,
         &[
@@ -1361,7 +1363,8 @@ impl AppShell {
                     }))
                     .into_any_element()
             });
-        self.splash.render(&phase, way_home, cx)
+        let corners = gpui_kit::component::window_corner_radii(window, cx);
+        self.splash.render(&phase, way_home, corners, cx)
     }
 
     /// A warm start never shows the splash. Its content appears once the photos of the visible
@@ -1912,6 +1915,7 @@ impl Render for AppShell {
             .relative()
             .size_full()
             .bg(theme::background())
+            .window_corners(window, cx)
             .text_color(theme::text())
             .text_size(px(14.))
             .child(crate::frame_log::probe("first"))
@@ -1942,7 +1946,7 @@ impl Render for AppShell {
             .children(self.email_prompt.clone())
             .children(self.image_viewer.clone())
             .children(self.switcher.clone())
-            .children(render_task_dialog(self.state.read(cx), cx))
+            .children(render_task_dialog(self.state.read(cx), window, cx))
             .children(self.forward_dialog.clone())
             .children(self.status_dialog.clone())
             .children(self.calendar_event_peek.clone())

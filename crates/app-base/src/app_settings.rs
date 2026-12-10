@@ -1,4 +1,4 @@
-//! Local settings of the whole app, the same in every org of the account (ADR 0034). Each org has
+//! Local settings of the whole app, the same in every org of the account (ADR 0035). Each org has
 //! its own cache, and an org switch restarts on another one, so these live in a file beside
 //! [`crate::orgs::ORGS_FILE`] instead. Demo and `--database` runs never touch the file: [`path`]
 //! stays `None` unless the start called [`enable`].

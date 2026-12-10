@@ -29,7 +29,7 @@ pub fn stored_actions_on_right_click(store: &Store) -> bool {
         == Some("true")
 }
 
-/// App-wide (ADR 0034), so an org switch keeps it. `app_wide` is the app settings file; the first
+/// App-wide (ADR 0035), so an org switch keeps it. `app_wide` is the app settings file; the first
 /// start that has it takes over the value this org's cache kept before. Without the file (demo,
 /// `--database`) the cache keeps it.
 pub fn stored_hide_quiet_meeting_chats(store: &Store, app_wide: Option<&Path>) -> bool {

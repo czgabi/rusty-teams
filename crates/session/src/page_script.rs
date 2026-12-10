@@ -14,6 +14,15 @@ const LOADING_DOCUMENT_WAIT: Duration = Duration::from_secs(1);
 const TOKEN_MARKER: &str = "if (!token) return {noToken: true, refreshError, page};";
 const ACQUIRE_CALL: &str = "const {token, refreshError} = await acquire(resource, scope);";
 
+/// How [`Session::run_with_token`] asks the page for the token.
+#[derive(Debug, Clone, Copy)]
+enum Lookup {
+    /// Straight away, waiting this much beyond the evaluate timeout.
+    Plain(Duration),
+    /// For a lookup that started at this instant: a guest refusal noted since answers it.
+    Since(tokio::time::Instant),
+}
+
 /// A JS function expression: `(factory)({marginMs, forceRefresh})` resolves to `acquire(resource, scope)`, which answers `{token, refreshError}`.
 pub fn token_acquirer_script() -> String {
     let call_at = FETCH_SCRIPT
@@ -43,7 +52,28 @@ impl Session {
         args: &Value,
         force_refresh: bool,
     ) -> Result<Value> {
-        self.run_with_token_since(app, scope, body, args, force_refresh, None)
+        self.run_with_token_as(
+            app,
+            scope,
+            body,
+            args,
+            force_refresh,
+            Lookup::Plain(Duration::ZERO),
+        )
+        .await
+    }
+
+    /// Like `run_with_token`, waiting `extra` beyond the evaluate timeout, e.g. for a large upload.
+    pub async fn run_with_token_allowing(
+        &self,
+        app: App,
+        scope: &Scope,
+        body: &str,
+        args: &Value,
+        force_refresh: bool,
+        extra: Duration,
+    ) -> Result<Value> {
+        self.run_with_token_as(app, scope, body, args, force_refresh, Lookup::Plain(extra))
             .await
     }
 
@@ -57,6 +87,20 @@ impl Session {
         args: &Value,
         force_refresh: bool,
         asked: Option<tokio::time::Instant>,
+    ) -> Result<Value> {
+        let lookup = asked.map_or(Lookup::Plain(Duration::ZERO), Lookup::Since);
+        self.run_with_token_as(app, scope, body, args, force_refresh, lookup)
+            .await
+    }
+
+    async fn run_with_token_as(
+        &self,
+        app: App,
+        scope: &Scope,
+        body: &str,
+        args: &Value,
+        force_refresh: bool,
+        lookup: Lookup,
     ) -> Result<Value> {
         let marker_at = FETCH_SCRIPT
             .find(TOKEN_MARKER)
@@ -79,12 +123,12 @@ impl Session {
         );
         let expression = format!("({script})({payload})");
         let evaluate = || async {
-            match asked {
-                Some(asked) => {
+            match lookup {
+                Lookup::Since(asked) => {
                     self.evaluate_token_lookup(app, &expression, scope, asked)
                         .await
                 }
-                None => self.evaluate_in(app, &expression).await,
+                Lookup::Plain(extra) => self.evaluate_in_allowing(app, &expression, extra).await,
             }
         };
         // Right after launch the app tab can still hold a document without storage access; it settles within a second.
@@ -148,6 +192,30 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::SessionConfig;
+    use crate::test_tab::ScriptedTab;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_page_script_gets_the_extra_time_it_asks_for() {
+        let session =
+            Session::with_transport(ScriptedTab::answering(Vec::new()), SessionConfig::default())
+                .await
+                .unwrap();
+        let scope = Scope::graph("User.Read");
+        let wait = SessionConfig::default().evaluate_timeout * 2;
+        let plain = tokio::time::timeout(
+            wait,
+            session.run_with_token(App::Teams, &scope, "", &json!({}), false),
+        )
+        .await;
+        assert!(matches!(plain, Ok(Err(Error::Cdp(_)))), "{plain:?}");
+        let allowing = tokio::time::timeout(
+            wait,
+            session.run_with_token_allowing(App::Teams, &scope, "", &json!({}), false, wait),
+        )
+        .await;
+        assert!(allowing.is_err(), "still waiting for the page");
+    }
 
     #[test]
     fn acquirer_script_returns_the_acquire_function_before_any_request_runs() {

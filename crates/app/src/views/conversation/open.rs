@@ -9,7 +9,7 @@ use crate::data::{existing_one_on_one, is_one_on_one, others};
 use crate::notice::short_error;
 use crate::people::{Names, local_names, local_names_fingerprint, stored_names};
 use crate::read_by::ReadBy;
-use crate::read_state::{ReadTrigger, missed_before_fetch, plan_read};
+use crate::read_state::{ReadTrigger, late_divider, plan_read};
 use crate::rows::{
     Delivery, MessageRow, Receipt, Row, RowContext, StartInfo, assign_series, changed_indices,
     diff_keys, forward_sender_ids, place_local_rows,
@@ -79,6 +79,7 @@ impl ConversationView {
             older_retry_at: None,
             older_empty_rounds: 0,
             fetched: false,
+            opened_at: Utc::now(),
             quiet_retries: 0,
             first_unread,
             posts_new_after,
@@ -104,6 +105,7 @@ impl ConversationView {
         self.mark_read(ReadTrigger::Open, cx);
         self.refresh_pin_previews(cx);
         self.pinned_posts_expanded = false;
+        self.details_people_expanded = false;
         if let Some(conversation_id) = self.pin_conversation_id() {
             self.app
                 .update(cx, |state, cx| state.refresh_pins(&conversation_id, cx));
@@ -1021,7 +1023,13 @@ impl ConversationView {
             .borrow()
             .iter()
             .flat_map(Row::messages)
-            .filter(|message| !message.key.starts_with(PENDING_KEY_PREFIX))
+            .filter(|message| {
+                !message.key.starts_with(PENDING_KEY_PREFIX)
+                    && !self
+                        .pending
+                        .iter()
+                        .any(|pending| pending.key == message.key)
+            })
             .map(|message| message.created_at)
             .max();
         let Some(current) = self.current.as_mut() else {
@@ -1124,10 +1132,10 @@ impl ConversationView {
         let (newest_cached, started_at) = (sync.newest_cached, sync.started_at);
         match result {
             Ok(Ok(_)) => {
+                self.mark_fetched_new(newest_cached, started_at, cx);
                 if let Some(current) = self.current.as_mut() {
                     current.quiet_retries = 0;
                 }
-                self.mark_fetched_new(newest_cached, started_at, cx)
             }
             Ok(Err(error)) if Self::denies_access(&error) => self.fail_access(generation),
             Ok(Err(error)) => self.fail_sync(generation, short_error(&error), cx),
@@ -1186,28 +1194,38 @@ impl ConversationView {
             return;
         };
         let store = self.app.read(cx).store.clone();
+        let Some(opened_at) = self.current.as_ref().map(|current| current.opened_at) else {
+            return;
+        };
+        let sending = self.pending.iter().any(|row| row.created_at >= opened_at);
         let Some(current) = self.current.as_mut() else {
             return;
         };
-        if current.first_unread.is_some() || current.mode != ViewMode::Flat {
+        if current.first_unread.is_some() || sending || current.mode != ViewMode::Flat {
             return;
         }
         // What arrived is the newest, so the newest `loaded_limit` rows hold it. Only when more
         // than that arrived does the divider go to the oldest of them, where the window starts
         // unless the user is scrolled up (see `window_load`).
-        current.first_unread = store
+        let records = store
             .messages(
                 current.selection.conversation_id(),
                 None,
                 current.loaded_limit,
             )
-            .unwrap_or_default()
-            .into_iter()
-            .find(|record| {
-                missed_before_fetch(record.created_at, newest_cached, started_at)
-                    && record.sender_id.as_ref() != Some(&my_user_id)
-            })
-            .map(|record| record.message_id);
+            .unwrap_or_default();
+        current.first_unread = late_divider(
+            records.iter().map(|record| {
+                (
+                    record.message_id.as_str(),
+                    record.created_at,
+                    record.sender_id.as_ref() == Some(&my_user_id),
+                )
+            }),
+            newest_cached,
+            started_at,
+        )
+        .map(str::to_owned);
     }
     pub(super) fn settle_progress(&mut self, generation: u64, cx: &mut Context<Self>) {
         let Some(sync) = self.sync_of(generation) else {

@@ -86,7 +86,7 @@ fn units(line: &str) -> Vec<(Range<usize>, UnitKind)> {
 
 /// The unit a double-click at `offset` selects. Only the line around `offset`
 /// is segmented, so this stays cheap in long texts.
-pub(crate) fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
+pub fn word_range_at(text: &str, offset: usize) -> Option<Range<usize>> {
     let offset = clip_offset_left(text, offset);
     let character = text[offset..].chars().next()?;
     if character == '\n' {

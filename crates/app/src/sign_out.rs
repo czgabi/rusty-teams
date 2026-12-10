@@ -2,7 +2,7 @@
 //!
 //! The session lives in the sign-in browser profile (ADR 0003), the account's chats, drafts
 //! and per-org local settings live in the cache databases, and app-wide settings in
-//! `app-settings.json` (ADR 0034). The profile and the caches cannot be removed while this process
+//! `app-settings.json` (ADR 0035). The profile and the caches cannot be removed while this process
 //! holds them, so signing out leaves a marker file and restarts. The next start removes the
 //! profile and the account's files before it opens anything, then shows the sign-in as on a
 //! first start. During a call the app hangs up first, like quitting does.
@@ -22,10 +22,11 @@ use crate::app_state::AppState;
 const MARKER_FILE: &str = "sign-out-pending";
 /// Account files and folders in the data folder, besides the cache databases. Both contexts are
 /// covered: a personal sign-in keeps its images and its `account-context.json` too.
-const ACCOUNT_ENTRIES: [&str; 6] = [
+const ACCOUNT_ENTRIES: [&str; 7] = [
     app_base::orgs::ORGS_FILE,
     app_base::app_settings::APP_SETTINGS_FILE,
     app_base::account_context::CONTEXT_FILE,
+    app_base::account_context::OS_SSO_REFUSED_FILE,
     "images",
     "images-personal",
     "banners",

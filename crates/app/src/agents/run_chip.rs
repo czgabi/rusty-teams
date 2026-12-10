@@ -158,15 +158,11 @@ fn chip_row(run: &AgentRun, fill: Hsla) -> Stateful<Div> {
                         }),
                 )
                 .child(
-                    chip_button(
-                        format!("agent-retry-{run_id}"),
-                        tr("agents.run.retry"),
-                        false,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        retry_run(run_id, cx);
-                    }),
+                    chip_button(format!("agent-retry-{run_id}"), tr("common.retry"), false)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            retry_run(run_id, cx);
+                        }),
                 )
                 .when(!session_id.is_empty(), |row| {
                     row.child(

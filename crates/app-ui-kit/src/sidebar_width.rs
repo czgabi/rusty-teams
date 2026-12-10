@@ -1,6 +1,6 @@
 //! Width of the list column next to the rail (chats, teams, activity, calls, ...), which the
 //! user drags to resize. Our own setting, the same in every org: kept in the app-wide settings
-//! file (ADR 0034), or in the cache when there is none (demo, `--database`).
+//! file (ADR 0035), or in the cache when there is none (demo, `--database`).
 
 use std::cell::Cell;
 use std::path::Path;

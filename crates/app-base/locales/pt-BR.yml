@@ -829,11 +829,11 @@ auth:
     live_unavailable: Atualizações em tempo real indisponíveis
     last_synced: "Última sincronização %{time}"
   email_prompt:
-    title: "Entrar no Teams"
-    hint: "Digite seu e-mail para que o app saiba se é uma conta corporativa ou de estudante ou uma conta pessoal."
-    placeholder: "Endereço de e-mail"
-    continue: "Continuar"
-    checking: "Verificando…"
+    title: Entrar no Teams
+    hint: Digite seu e-mail para que o app diferencie uma conta corporativa ou de estudante de uma conta pessoal.
+    placeholder: Endereço de e-mail
+    continue: Continuar
+    checking: Verificando…
 shell:
   back: Voltar
   forward: Avançar
@@ -842,7 +842,7 @@ status_menu:
   guest_org: "%{name} (Convidado)"
   view_account: Ver conta
   sign_out: "Sair"
-  switch_account: "Trocar de conta"
+  switch_account: "Alternar conta"
   set_status_message: Definir mensagem de status
   resume_notifications: Retomar notificações
   chat_list: Lista de chats

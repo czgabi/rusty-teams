@@ -566,11 +566,12 @@ impl Session {
 
     /// Whether [`Session::persist_msal_key`] can run on this transport.
     pub fn can_persist_msal_key(&self) -> bool {
-        self.transport.supports_cdp()
+        self.transport.supports_cookie_storage()
     }
 
     /// Gives MSAL's session-cookie cache key an expiry so the next start can still read the token
-    /// cache. Works over CDP for WebView2 and for a managed Chrome session.
+    /// cache. Works over CDP for WebView2 and a managed Chrome session, and over BiDi for Firefox
+    /// through the `storage` module.
     pub async fn persist_msal_key(&self) -> Result<bool> {
         if !self.can_persist_msal_key() {
             return Ok(false);
@@ -597,8 +598,19 @@ impl Session {
     }
 
     pub(crate) async fn evaluate_in(&self, app: App, expression: &str) -> Result<Option<Value>> {
+        self.evaluate_in_allowing(app, expression, Duration::ZERO)
+            .await
+    }
+
+    pub(crate) async fn evaluate_in_allowing(
+        &self,
+        app: App,
+        expression: &str,
+        extra: Duration,
+    ) -> Result<Option<Value>> {
         let mut slot = self.tabs[&app].lock().await;
-        self.evaluate_locked(&mut slot, app, expression).await
+        self.evaluate_locked(&mut slot, app, expression, extra)
+            .await
     }
 
     /// [`Session::evaluate_in`] for a token lookup that started at `asked`: when this guest tenant
@@ -616,7 +628,8 @@ impl Session {
                 json!({"noToken": true, "refreshError": reason, REMEMBERED_REFUSAL: true}),
             ));
         }
-        self.evaluate_locked(&mut slot, app, expression).await
+        self.evaluate_locked(&mut slot, app, expression, Duration::ZERO)
+            .await
     }
 
     async fn evaluate_locked(
@@ -624,6 +637,7 @@ impl Session {
         slot: &mut Option<TabControl>,
         app: App,
         expression: &str,
+        extra: Duration,
     ) -> Result<Option<Value>> {
         if slot.is_none() {
             let Some((control, _)) = self.transport.open(app, false).await? else {
@@ -633,7 +647,7 @@ impl Session {
         }
         let control = slot.as_ref().expect("connection set above");
         let outcome = control
-            .evaluate_within(expression, self.config.evaluate_timeout)
+            .evaluate_within(expression, self.config.evaluate_timeout + extra)
             .await;
         if outcome.is_err() {
             *slot = None;
