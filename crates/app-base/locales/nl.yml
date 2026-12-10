@@ -228,11 +228,6 @@ settings:
     teams_channels: Teams en kanalen
     show_preview: Berichtvoorbeeld tonen
   appearance:
-    color_scheme: Kleurenschema
-    color_scheme_detail: De kleuren voor Rusty Teams
-    theme: Thema
-    theme_detail: Het thema voor Teams
-    theme_follow_os: Thema van het besturingssysteem volgen
     theme_light: Licht
     theme_dark: Donker
     theme_high_contrast: Hoog contrast

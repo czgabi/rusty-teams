@@ -31,7 +31,6 @@ common:
   quit: Zakończ
 notice:
   generic_detail: "Coś poszło nie tak: %{detail}"
-  refused_org_no_sign_in: "%{name} wymaga logowania, którego Rusty Teams nie umie jeszcze tu pokazać, więc otwarto Twoją organizację macierzystą"
   refused_org: "Logowanie do %{name} nie zostało dokończone, więc otwarto Twoją organizację macierzystą. Przełącz się ponownie na %{name}, aby spróbować jeszcze raz."
   personal_reaction_unavailable: "Jeszcze niedostępne w osobistym Teams Free: reakcja nie została wysłana"
   personal_delete_unavailable: "Jeszcze niedostępne w osobistym Teams Free: wiadomość nie została usunięta"
@@ -242,11 +241,6 @@ settings:
     teams_channels: Zespoły i kanały
     show_preview: Pokazuj podgląd wiadomości
   appearance:
-    color_scheme: Schemat kolorów
-    color_scheme_detail: Kolory używane w Rusty Teams
-    theme: Motyw
-    theme_detail: Motyw używany w Teams
-    theme_follow_os: Zgodnie z motywem systemu
     theme_light: Jasny
     theme_dark: Ciemny
     theme_high_contrast: Duży kontrast

@@ -409,21 +409,19 @@ fn main() {
     // A refused consumer token on the work path left the Windows account signed in the work
     // profile. Start without OS single sign-on and drop that profile once, so Microsoft's
     // account picker shows instead of the same silent sign-in (issue #350). The personal path
-    // keeps both: there the personal account is the point.
+    // keeps both: there the personal account is the point. The profile is dropped when the
+    // backend starts, so after a handover only once the previous process let go of it.
     #[cfg(windows)]
     let os_sso = arguments.demo
         || account.context == app_base::account_context::TeamsContext::Personal
         || !app_base::account_context::os_sso_refused();
     #[cfg(windows)]
-    if !arguments.demo
+    let drop_profile = !arguments.demo
         && arguments.database.is_none()
         && arguments.endpoint.is_none()
         && !os_sso
         && account.context == app_base::account_context::TeamsContext::Work
-        && !app_base::account_context::os_sso_profile_dropped()
-    {
-        drop_work_profile();
-    }
+        && !app_base::account_context::os_sso_profile_dropped();
     let mode = Mode {
         demo: arguments.demo,
         read_only: arguments.read_only,
@@ -523,6 +521,10 @@ fn main() {
             let sign_in_title = sign_in_title.clone();
             // The browser, sign-in and sync: started at once, or after a handover.
             let start = move || {
+                #[cfg(windows)]
+                if drop_profile {
+                    drop_work_profile();
+                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(guest_logins) = guest_logins {
                     linux_browser::close_guest_logins_on_start(guest_logins);
