@@ -18,7 +18,12 @@ pub struct ConversationPage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessagePage {
     pub messages: Vec<Value>,
+    /// The service linked an older page (`backwardLink`). It also leaves the link out on pages
+    /// with older messages behind them, so a missing link does not prove the start.
     pub has_older: bool,
+    /// Older messages may exist: the page before the anchor was not empty. Only an empty page
+    /// proves the start, at the cost of one more request.
+    pub may_have_older: bool,
     pub oldest_arrival_ms: Option<i64>,
 }
 
@@ -136,10 +141,12 @@ impl<T: MessageTransport> ChatListing<T> {
             .and_then(Value::as_str)
             .is_some_and(|link| !link.is_empty())
             && !messages.is_empty();
+        let may_have_older = !messages.is_empty();
         let oldest_arrival_ms = messages.iter().filter_map(arrival_ms).min();
         Ok(MessagePage {
             messages,
             has_older,
+            may_have_older,
             oldest_arrival_ms,
         })
     }
@@ -228,5 +235,31 @@ mod tests {
         assert_eq!(page.messages, vec![json!({"id": "900"})]);
         assert!(page.has_older);
         assert!(transport.requests.lock().unwrap()[0].contains("/messages/epochTimeStamp/999?"));
+    }
+
+    #[tokio::test]
+    async fn a_page_without_a_backward_link_still_has_older_messages_behind_it() {
+        let transport = canned(vec![json!({"messages": [{"id": "1000"}], "_metadata": {}})]);
+        let listing = ChatListing::with_transport(&transport, "emea");
+        let page = listing.messages("48:notes", None, 50).await.unwrap();
+        assert!(!page.has_older);
+        assert!(page.may_have_older);
+        assert_eq!(page.oldest_arrival_ms, Some(1000));
+    }
+
+    #[tokio::test]
+    async fn an_empty_page_before_the_anchor_ends_the_history() {
+        let transport = canned(vec![json!({
+            "messages": [{"id": "1000"}],
+            "_metadata": {"backwardLink": "https://older"},
+        })]);
+        let listing = ChatListing::with_transport(&transport, "emea");
+        let page = listing
+            .messages("19:a@thread.v2", Some(1000), 20)
+            .await
+            .unwrap();
+        assert!(page.messages.is_empty());
+        assert!(!page.has_older);
+        assert!(!page.may_have_older);
     }
 }

@@ -2248,6 +2248,44 @@ fn migration_to_v37_forgets_the_time_of_lines_older_code_could_not_read() {
 }
 
 #[test]
+fn migration_to_v38_asks_again_for_the_history_of_chats_marked_complete() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("old.sqlite3");
+    let complete = SyncState {
+        newest_seen: Some(at(9)),
+        oldest_loaded: Some(at(9)),
+        has_more: false,
+        older_cursor: None,
+        delta_link: None,
+    };
+    {
+        let store = Store::open(&path).unwrap();
+        store
+            .upsert_chats(&[chat("chat", "A", Some(at(9)))])
+            .unwrap();
+        store.set_sync_state("chat", &complete).unwrap();
+        store.set_sync_state("48:notes", &complete).unwrap();
+        store
+            .set_sync_state("19:channel@thread.tacv2", &complete)
+            .unwrap();
+        drop(store);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 37")
+            .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert!(store.sync_state("chat").unwrap().unwrap().has_more);
+    assert!(store.sync_state("48:notes").unwrap().unwrap().has_more);
+    let channel = store
+        .sync_state("19:channel@thread.tacv2")
+        .unwrap()
+        .unwrap();
+    assert!(!channel.has_more);
+    assert_eq!(channel.oldest_loaded, Some(at(9)));
+}
+
+#[test]
 fn a_chat_without_a_last_message_keeps_the_time_of_its_last_real_activity() {
     let store = Store::open_in_memory().unwrap();
     store
