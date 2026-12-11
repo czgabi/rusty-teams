@@ -6,7 +6,7 @@ use libwebrtc::media_stream_track::MediaStreamTrack;
 use libwebrtc::peer_connection_factory::PeerConnectionFactory;
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::rtp_parameters::DegradationPreference;
-use libwebrtc::rtp_sender::RtpSender;
+use libwebrtc::rtp_sender::{RtpSender, VideoEncoderBackend};
 use libwebrtc::rtp_transceiver::{RtpTransceiver, RtpTransceiverDirection};
 use libwebrtc::video_frame::{I420Buffer, VideoBuffer as _, VideoFrame, VideoRotation};
 use libwebrtc::video_source::VideoResolution;
@@ -66,6 +66,48 @@ impl VideoMode {
             Some("off") => VideoMode::Off,
             _ => VideoMode::Platform,
         }
+    }
+}
+
+/// `1` makes camera and screen share encode in software (OpenH264) instead of the
+/// platform hardware encoder. An escape hatch for hardware encoders that stall.
+pub const SOFTWARE_VIDEO_ENV: &str = "RUSTY_TEAMS_SOFTWARE_VIDEO";
+
+fn software_video_requested(value: Option<&str>) -> bool {
+    matches!(
+        value
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+/// The encoder backend for every outgoing video sender, read once per process.
+/// The first read writes the choice to the diagnostics log.
+fn video_encoder_backend() -> VideoEncoderBackend {
+    static BACKEND: std::sync::OnceLock<VideoEncoderBackend> = std::sync::OnceLock::new();
+    *BACKEND.get_or_init(|| {
+        let software = software_video_requested(std::env::var(SOFTWARE_VIDEO_ENV).ok().as_deref());
+        crate::diagnostics::record_line(if software {
+            "calls: video encoder backend software (RUSTY_TEAMS_SOFTWARE_VIDEO)"
+        } else {
+            "calls: video encoder backend auto"
+        });
+        if software {
+            VideoEncoderBackend::Software
+        } else {
+            VideoEncoderBackend::Auto
+        }
+    })
+}
+
+/// Applies [`video_encoder_backend`] to a sender. Auto keeps libwebrtc's own choice.
+/// libwebrtc asks the selector on the first bitrate update, so the first frames may
+/// still run through the default encoder before it switches.
+pub(crate) fn choose_encoder_backend(sender: &RtpSender) {
+    let backend = video_encoder_backend();
+    if backend != VideoEncoderBackend::Auto {
+        sender.set_video_encoder_backend(backend);
     }
 }
 
@@ -734,6 +776,7 @@ impl LocalVideo {
     ) -> Result<()> {
         Self::ensure_send_direction(transceiver)?;
         let sender = transceiver.sender();
+        choose_encoder_backend(&sender);
         // Configure share parameters before attaching the track so the first
         // frame never encodes under another degradation preference.
         Self::apply_share_parameters(&sender, framerate_limit, Some(true))?;
@@ -743,6 +786,7 @@ impl LocalVideo {
     }
 
     fn begin_sending(sender: &RtpSender, track: &RtcVideoTrack) -> Result<()> {
+        choose_encoder_backend(sender);
         sender
             .set_track(Some(MediaStreamTrack::Video(track.clone())))
             .map_err(|error| Error::Webrtc(error.to_string()))?;
@@ -1609,6 +1653,14 @@ mod tests {
         // webrtc track (get_or_create_media_stream_track).
         sender.set_track(None).expect("detach must accept nullptr");
         peer.close();
+    }
+
+    #[test]
+    fn software_video_follows_the_environment_value() {
+        assert!(software_video_requested(Some("1")));
+        assert!(software_video_requested(Some(" TRUE ")));
+        assert!(!software_video_requested(Some("0")));
+        assert!(!software_video_requested(None));
     }
 
     #[test]

@@ -449,6 +449,7 @@ pub(super) async fn answer_offer_with(
         {
             let _ = camera.set_direction(RtpTransceiverDirection::SendRecv);
             if let AnswerVideo::Send(track) = video {
+                crate::video_send::choose_encoder_backend(&camera.sender());
                 let _ = camera
                     .sender()
                     .set_track(Some(MediaStreamTrack::Video(track.clone())));
@@ -459,6 +460,7 @@ pub(super) async fn answer_offer_with(
         {
             let _ = share.set_direction(RtpTransceiverDirection::SendRecv);
             if let Some(track) = share_track {
+                crate::video_send::choose_encoder_backend(&share.sender());
                 let _ = share
                     .sender()
                     .set_track(Some(MediaStreamTrack::Video(track.clone())));
@@ -474,12 +476,15 @@ pub(super) async fn answer_offer_with(
         if let Some(line) = live_line {
             line.set_direction(RtpTransceiverDirection::SendRecv)
                 .map_err(|error| Error::Webrtc(error.to_string()))?;
+            crate::video_send::choose_encoder_backend(&line.sender());
             line.sender()
                 .set_track(Some(MediaStreamTrack::Video(camera.clone())))
                 .map_err(|error| Error::Webrtc(error.to_string()))?;
         } else {
-            peer.add_track(MediaStreamTrack::Video(camera.clone()), &[CAMERA_STREAM])
+            let sender = peer
+                .add_track(MediaStreamTrack::Video(camera.clone()), &[CAMERA_STREAM])
                 .map_err(|error| Error::Webrtc(error.to_string()))?;
+            crate::video_send::choose_encoder_backend(&sender);
         }
     }
     let answer = peer

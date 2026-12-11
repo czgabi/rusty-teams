@@ -624,11 +624,13 @@ pub(super) fn start_camera_line(
             camera.direction(),
             RtpTransceiverDirection::SendRecv | RtpTransceiverDirection::SendOnly
         ) {
-            peer.add_track(
-                MediaStreamTrack::Video(local_video.camera_track()),
-                &[CAMERA_STREAM],
-            )
-            .map_err(|error| Error::Webrtc(error.to_string()))?;
+            let sender = peer
+                .add_track(
+                    MediaStreamTrack::Video(local_video.camera_track()),
+                    &[CAMERA_STREAM],
+                )
+                .map_err(|error| Error::Webrtc(error.to_string()))?;
+            crate::video_send::choose_encoder_backend(&sender);
         }
         local_video.set_lines(VideoLines {
             camera,
