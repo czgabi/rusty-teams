@@ -7,6 +7,7 @@ use gpui_kit::*;
 use store::{ChatRecord, MessageImportance, Sidebar, Store};
 
 use crate::app_state::{AppState, Selection};
+use crate::backend::Engine;
 use crate::data;
 
 /// Avatar batches arrive in bursts at startup; their photos are read together after this.
@@ -135,6 +136,10 @@ pub struct LoadedSidebar {
 pub fn unread_of(store: &Store, chats: &[ChatRecord]) -> Unread {
     let (counts, importance) = data::unread_from_store(store, chats);
     Unread { counts, importance }
+}
+
+pub fn lines_loading_of(engine: Option<&Engine>) -> HashSet<String> {
+    engine.map(Engine::lines_loading).unwrap_or_default()
 }
 
 fn load(store: &Store) -> Option<LoadedSidebar> {

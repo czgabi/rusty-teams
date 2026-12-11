@@ -171,6 +171,10 @@ pub struct SyncEngine<R: Remote = Graph> {
     /// link stored when the load ended: a link back to one is a cycle, also when it spans several
     /// scrolls. Dropped on progress, and not used once another sync changed the stored link.
     older_links_read: Mutex<HashMap<String, (Option<String>, HashSet<String>)>>,
+    /// Chats whose unknown list line is being looked up, and every chat asked this session.
+    pub(crate) lines_loading: Mutex<HashSet<String>>,
+    pub(crate) lines_asked: Mutex<HashSet<String>>,
+    pub(crate) line_fill_running: AtomicBool,
 }
 
 impl<R: Remote> SyncEngine<R> {
@@ -214,6 +218,9 @@ impl<R: Remote> SyncEngine<R> {
             locally_hidden_lock: Mutex::new(()),
             bot_partners: Mutex::default(),
             older_links_read: Mutex::default(),
+            lines_loading: Mutex::new(HashSet::new()),
+            lines_asked: Mutex::new(HashSet::new()),
+            line_fill_running: AtomicBool::new(false),
         }
     }
 
