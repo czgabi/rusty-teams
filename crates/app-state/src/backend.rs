@@ -308,9 +308,10 @@ fn sign_in_change(status: &StatusEvent, refused: bool, home: bool) -> SignInChan
     }
 }
 
-/// What a sync that worked says about the connection: online, unless live updates are refused.
-fn connection_after_sync(live_refused: bool) -> ConnectionState {
-    if live_refused {
+/// What a sync that worked says about the connection: online, unless live updates are refused
+/// or the account waits for a sign-in (its window stays up until the app is online).
+fn connection_after_sync(live_refused: bool, needs_sign_in: bool) -> ConnectionState {
+    if live_refused || needs_sign_in {
         ConnectionState::LoginRequired
     } else {
         ConnectionState::Online
@@ -618,6 +619,7 @@ async fn refresh_loop(
                 // needs.
                 let _ = events.send(BackendEvent::Connection(connection_after_sync(
                     live_refused.load(Ordering::SeqCst),
+                    engine.remote().session().needs_sign_in(),
                 )));
                 let _ = events.send(BackendEvent::Synced(Utc::now()));
                 if let Err(error) = engine.refresh_folders().await {
@@ -1170,8 +1172,16 @@ mod tests {
         assert!(!live_start_refused(&chatsvc::Error::UnexpectedAnswer(
             "x".into()
         )));
-        assert_eq!(connection_after_sync(true), ConnectionState::LoginRequired);
-        assert_eq!(connection_after_sync(false), ConnectionState::Online);
+        assert_eq!(
+            connection_after_sync(true, false),
+            ConnectionState::LoginRequired
+        );
+        // Chats loaded on access tokens that have not expired yet do not end a sign-in.
+        assert_eq!(
+            connection_after_sync(false, true),
+            ConnectionState::LoginRequired
+        );
+        assert_eq!(connection_after_sync(false, false), ConnectionState::Online);
     }
 
     #[test]

@@ -460,9 +460,19 @@ impl Session {
                 .unwrap()
                 .get(&scope.to_string())
                 .is_some_and(|until| Instant::now() < *until);
-            if !cooling_down {
+            // A refusal's one reload does not wait out the cooldown of an earlier plain miss (e.g.
+            // a lookup before the page was ready after a wake): marking the account without the
+            // reload would skip the recovery.
+            let refusal_reload = refusal_turn == Some(Turn::Reload);
+            if !cooling_down || refusal_reload {
                 if let Some(trace) = trace::current() {
                     trace.set_phase(Phase::TokenReload);
+                }
+                if refusal_reload {
+                    self.home_refusal
+                        .lock()
+                        .unwrap()
+                        .reload_started(Instant::now());
                 }
                 self.reload_all().await;
                 let deadline = Instant::now() + self.config.token_wait;
@@ -483,9 +493,9 @@ impl Session {
                     scope.to_string(),
                     Instant::now() + self.config.token_cooldown,
                 );
-            }
-            if refusal_turn == Some(Turn::Reload) {
-                self.refusal_recovery_failed();
+                if refusal_reload {
+                    self.refusal_recovery_failed();
+                }
             }
         }
         let diagnosis = self.transport.diagnose().await?;
@@ -743,6 +753,10 @@ impl Session {
         );
         match turn {
             Turn::Reload => {
+                self.home_refusal
+                    .lock()
+                    .unwrap()
+                    .reload_started(Instant::now());
                 self.drop_all().await;
                 self.reload_all().await;
                 true
@@ -1012,7 +1026,9 @@ mod tests {
         home.forget_refusal(&scope);
         assert!(!home.needs_sign_in());
         assert!(!guest.needs_sign_in());
-        assert!(home.reload_for_refusal(&other).await);
+        // A new refusal soon after asks for the sign-in without reloading again.
+        assert!(!home.reload_for_refusal(&other).await);
+        assert!(home.needs_sign_in());
     }
 
     #[tokio::test]

@@ -854,6 +854,14 @@ fn home_sign_in_shown(shared: &Shared) -> bool {
     if started.is_some() && !shown {
         shared.home_sign_in.set(None);
         (shared.config.log)("webview2: home sign-in window left alone, given up");
+        // Hidden now, as the tab may park on its next tick.
+        if shared.guest.borrow().is_none()
+            && let Some(&window) = shared.windows.get(&App::Teams)
+        {
+            unsafe {
+                let _ = ShowWindow(window, SW_HIDE);
+            }
+        }
     }
     shown
 }
@@ -865,6 +873,7 @@ fn home_sign_in_shown(shared: &Shared) -> bool {
 fn start_home_sign_in(shared: &Rc<Shared>) {
     let app = App::Teams;
     if !shared.windows.contains_key(&app) {
+        (shared.config.log)("webview2: no Teams window to show for the home sign-in");
         return;
     }
     shared.home_sign_in.set(Some(Instant::now()));
