@@ -111,6 +111,8 @@ pub(crate) struct Shared {
     calls: RefCell<CallTally>,
     busy_checks: Cell<u32>,
     guest: RefCell<Option<GuestWait>>,
+    /// Since when the Teams window is shown for the home account's sign-in.
+    home_sign_in: Cell<Option<Instant>>,
     full_app_waits: Cell<u32>,
 }
 
@@ -185,6 +187,7 @@ fn run(
         calls: RefCell::new(CallTally::default()),
         busy_checks: Cell::new(0),
         guest: RefCell::new(None),
+        home_sign_in: Cell::new(None),
         full_app_waits: Cell::new(0),
     });
     SHARED.with(|slot| *slot.borrow_mut() = Some(shared.clone()));
@@ -843,6 +846,70 @@ fn guest_token_probed(shared: &Shared, id: u64, number: u64, token: bool) {
     end_guest_sign_in(shared, GuestSignIn::Finished);
 }
 
+/// Whether the Teams window is up for the home account's sign-in; one left alone too long no
+/// longer counts, so the tab can park again.
+fn home_sign_in_shown(shared: &Shared) -> bool {
+    let started = shared.home_sign_in.get();
+    let shown = crate::park::sign_in_keeps_tab(started, Instant::now(), GUEST_SIGN_IN_TIMEOUT);
+    if started.is_some() && !shown {
+        shared.home_sign_in.set(None);
+        (shared.config.log)("webview2: home sign-in window left alone, given up");
+    }
+    shown
+}
+
+/// Shows the Teams window for the home account's sign-in on the running Teams app, where Teams
+/// web asks for it. A sleeping or parked tab is brought back to Teams first: the park page has
+/// nothing to sign in on. A tab already on Teams (or on Microsoft's sign-in) stays where it is.
+/// MSAL's popup, if Teams uses one, opens as WebView2's own window, which shares this profile.
+fn start_home_sign_in(shared: &Rc<Shared>) {
+    let app = App::Teams;
+    if !shared.windows.contains_key(&app) {
+        return;
+    }
+    shared.home_sign_in.set(Some(Instant::now()));
+    (shared.config.log)("webview2: Teams window shown for the home sign-in");
+    unsafe {
+        let _ = KillTimer(Some(shared.windows[&app]), PARK_TIMER);
+    }
+    if shared.sleep.borrow().asleep() {
+        wake_views(shared, Some(app));
+    } else {
+        let url = current_url(shared, app);
+        if !is_running_app(app, &url)
+            && !is_login_url(&url)
+            && let Some(webview) = webview_of(shared, app)
+        {
+            shared.sleep.borrow_mut().starting(app);
+            set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+            unsafe {
+                let _ = webview.Navigate(&HSTRING::from(app.start_url_like(&url)));
+            }
+        }
+    }
+    show(shared, app);
+}
+
+/// The home sign-in is over (`why`): the window hides and the tab may park again.
+fn end_home_sign_in(shared: &Shared, why: &str) {
+    if shared.home_sign_in.take().is_none() {
+        return;
+    }
+    (shared.config.log)(&format!("webview2: home sign-in ended: {why}"));
+    let app = App::Teams;
+    let Some(&window) = shared.windows.get(&app) else {
+        return;
+    };
+    if shared.guest.borrow().is_none() {
+        unsafe {
+            let _ = ShowWindow(window, SW_HIDE);
+        }
+    }
+    if is_running_app(app, &current_url(shared, app)) {
+        unsafe { SetTimer(Some(window), PARK_TIMER, PARK_DELAY_MS, None) };
+    }
+}
+
 fn end_guest_sign_in(shared: &Shared, outcome: GuestSignIn) {
     let Some(guest) = shared.guest.borrow_mut().take() else {
         return;
@@ -878,8 +945,10 @@ fn on_source_changed(shared: &Shared, app: App, url: String) {
             SetTimer(Some(window), LOGIN_TIMER, LOGIN_SHOW_DELAY_MS, None);
         } else if on_app {
             let _ = KillTimer(Some(window), LOGIN_TIMER);
-            // A guest sign-in hides once that tenant has its token, not on the first app page.
-            if shared.guest.borrow().is_none() {
+            // A guest sign-in hides once that tenant has its token, not on the first app page,
+            // and a home sign-in once the session works again: Teams' own route changes also
+            // land here.
+            if shared.guest.borrow().is_none() && !home_sign_in_shown(shared) {
                 let _ = ShowWindow(window, SW_HIDE);
             }
         }
@@ -919,6 +988,8 @@ fn drain(shared: &Rc<Shared>) {
                     show(shared, app);
                 }
             }
+            UiRequest::HomeSignIn { active: true } => start_home_sign_in(shared),
+            UiRequest::HomeSignIn { active: false } => end_home_sign_in(shared, "session works"),
             UiRequest::Retry => {
                 if !shared.state.borrow().ready && !shared.restarting.replace(true) {
                     restart(shared);
@@ -1218,7 +1289,9 @@ extern "system" fn window_procedure(
                 let _ = KillTimer(Some(window), PARK_TIMER);
             }
             if let Some(app) = app_of(&shared, window) {
-                let decision = if shared.guest.borrow().is_some() {
+                let decision = if shared.guest.borrow().is_some()
+                    || (app == App::Teams && home_sign_in_shown(&shared))
+                {
                     ParkDecision::Wait
                 } else {
                     shared.park_gate.borrow_mut().decide(app)
@@ -1247,6 +1320,7 @@ extern "system" fn window_procedure(
             // Closing the guest sign-in gives it up, as on Linux: the app leaves that org.
             if app_of(&shared, window) == Some(App::Teams) {
                 end_guest_sign_in(&shared, GuestSignIn::Abandoned);
+                end_home_sign_in(&shared, "window closed");
             }
         }
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },

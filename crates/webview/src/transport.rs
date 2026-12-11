@@ -45,6 +45,11 @@ pub(crate) enum UiRequest {
     Show {
         app: App,
     },
+    /// The home account signs in again in the Teams window (`true`), or its session works again
+    /// (`false`).
+    HomeSignIn {
+        active: bool,
+    },
     OpenDialog {
         id: u64,
         spec: DialogSpec,
@@ -131,6 +136,13 @@ impl WebViewTransport {
     /// The id the next [`WebViewTransport::sign_in_to_tenant`] returns; earlier ones are older.
     pub fn next_guest_sign_in_id(&self) -> u64 {
         self.next_guest_sign_in.load(Ordering::Relaxed)
+    }
+
+    /// Shows the Teams window on the running Teams app for the home account's sign-in, and keeps
+    /// it there (not parked, not hidden by Teams' own navigation) until
+    /// `home_sign_in(false)`, the user closes it, or it is left long enough to count as given up.
+    pub fn home_sign_in(&self, active: bool) {
+        let _ = self.send(UiRequest::HomeSignIn { active });
     }
 
     /// Brings the Teams window to the front.

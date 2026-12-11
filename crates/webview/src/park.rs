@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use session::App;
 
@@ -59,6 +60,12 @@ impl ParkGate {
     }
 }
 
+/// Whether a home sign-in shown in the Teams window (since `started`) still keeps the tab on
+/// Teams and the window up: until it ends, or after `give_up` counts as left alone.
+pub(crate) fn sign_in_keeps_tab(started: Option<Instant>, now: Instant, give_up: Duration) -> bool {
+    started.is_some_and(|started| now.duration_since(started) < give_up)
+}
+
 fn adjust(counts: &mut HashMap<App, usize>, app: App, up: bool) {
     let count = counts.entry(app).or_default();
     *count = if up {
@@ -71,6 +78,20 @@ fn adjust(counts: &mut HashMap<App, usize>, app: App, up: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_home_sign_in_keeps_the_tab_until_it_is_given_up() {
+        let start = Instant::now();
+        let give_up = Duration::from_secs(600);
+        assert!(!sign_in_keeps_tab(None, start, give_up));
+        assert!(sign_in_keeps_tab(Some(start), start, give_up));
+        assert!(sign_in_keeps_tab(
+            Some(start),
+            start + Duration::from_secs(599),
+            give_up
+        ));
+        assert!(!sign_in_keeps_tab(Some(start), start + give_up, give_up));
+    }
 
     #[test]
     fn an_idle_tab_parks() {

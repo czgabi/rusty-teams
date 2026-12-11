@@ -3,7 +3,7 @@
 //! that org's Teams instead of leaving the org at once. The budget is the managed browser's on
 //! Linux and macOS (`GuestSignInBudget`).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -20,6 +20,8 @@ static LIVE_RETRY: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
 static BUDGET: Mutex<GuestSignInBudget> = Mutex::new(GuestSignInBudget::new());
 /// The guest sign-in window that is opening or showing, as the host numbers it; 0 for none.
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
+/// The Teams window is up for the home account's sign-in, until the session works again.
+static HOME_SIGN_IN: AtomicBool = AtomicBool::new(false);
 /// Stands for a sign-in whose id the host has not returned yet.
 const REQUESTING: u64 = u64::MAX;
 /// While ACTIVE is REQUESTING: the lowest id the requested window can have. Ends of older windows
@@ -136,11 +138,19 @@ pub fn note_backend_event(event: &BackendEvent) {
                 *slot = Some(retry.clone());
             }
         }
-        BackendEvent::Connection(ConnectionState::Online)
+        BackendEvent::Connection(ConnectionState::Online) => {
+            // Online again only once tokens renew (sync stays at LoginRequired while live
+            // updates wait for the sign-in): the window's job is done.
+            if HOME_SIGN_IN.swap(false, Ordering::SeqCst)
+                && let Some(host) = HOST.get()
+            {
+                host.home_sign_in(false);
+            }
             if ACTIVE.load(Ordering::SeqCst) == 0
-                && crate::browser_sign_in::current() == BrowserSignInState::Finishing =>
-        {
-            publish(BrowserSignInState::Idle);
+                && crate::browser_sign_in::current() == BrowserSignInState::Finishing
+            {
+                publish(BrowserSignInState::Idle);
+            }
         }
         _ => {}
     }
@@ -159,14 +169,17 @@ fn retry_live() {
     }
 }
 
-/// Shows the Teams window, where Teams web asks the home account to sign in again after it
-/// could no longer renew the session. `false` when the host is not running.
+/// Shows the Teams window on the running Teams app, where Teams web asks the home account to
+/// sign in again after it could no longer renew the session. The host keeps it there (not
+/// parked, not hidden by Teams' own navigation) until the app is online again or the user
+/// closes it. `false` when the host is not running.
 pub fn show_home_sign_in() -> bool {
     let Some(host) = HOST.get() else {
         return false;
     };
     app_base::diagnostics::record("sign-in: Teams window shown for the home account".to_owned());
-    host.show_teams();
+    HOME_SIGN_IN.store(true, Ordering::SeqCst);
+    host.home_sign_in(true);
     true
 }
 
