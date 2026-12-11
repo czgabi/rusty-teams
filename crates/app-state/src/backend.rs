@@ -5,8 +5,8 @@ use std::time::Duration;
 use app_base::account_context::TeamsContext;
 use calling::EngineEvent;
 use chatsvc::{
-    Calendar, CalendarEvent, EventKind, MessageEvent, Pins, Realtime, RealtimeConfig,
-    RealtimeEvent, StatusKind, TypingEvent,
+    Calendar, CalendarEvent, EventKind, LiveTrouble, MessageEvent, Pins, Realtime, RealtimeConfig,
+    RealtimeEvent, StatusEvent, StatusKind, TypingEvent,
 };
 use chrono::{DateTime, Local, Offset, Utc};
 use graph::Graph;
@@ -34,6 +34,9 @@ const CALENDAR_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const CALENDAR_MIN_GAP: Duration = Duration::from_secs(30);
 const ORG_LIST_ATTEMPTS: usize = 5;
 const REALTIME_RETRY: Duration = Duration::from_secs(15);
+/// While the session waits for the user to sign in again, sync and live updates look again only
+/// this rarely on their own; a sign-in or the banner's button wakes them at once.
+const SIGN_IN_RECHECK: Duration = Duration::from_secs(5 * 60);
 const ARRIVAL_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(3),
@@ -79,6 +82,8 @@ pub enum BackendEvent {
     IncomingImages(Vec<teams_core::ImageRef>),
     Core(CoreEvent),
     Live(LiveState),
+    /// Why live updates stopped, each time a try fails; the banner names it after a retry.
+    LiveTrouble(LiveTrouble),
     Typing(TypingEvent),
     Favorites(Vec<String>),
     Synced(DateTime<Utc>),
@@ -126,6 +131,7 @@ impl BackendEvent {
                 CoreEvent::Error { .. } => "Core::Error",
             },
             BackendEvent::Live(_) => "Live",
+            BackendEvent::LiveTrouble(_) => "LiveTrouble",
             BackendEvent::Typing(_) => "Typing",
             BackendEvent::Favorites(_) => "Favorites",
             BackendEvent::Synced(_) => "Synced",
@@ -241,6 +247,59 @@ fn refused_scope(error: &teams_core::Error) -> Option<String> {
 
 pub(crate) fn live_start_refused(error: &chatsvc::Error) -> bool {
     matches!(error, chatsvc::Error::Session(inner) if inner.refresh_refused())
+}
+
+/// What a failed start of live updates points at.
+fn start_trouble(error: &chatsvc::Error) -> LiveTrouble {
+    match error {
+        _ if live_start_refused(error) => LiveTrouble::SignIn,
+        chatsvc::Error::Session(session::Error::NoFreshToken { .. }) => LiveTrouble::Token,
+        _ => LiveTrouble::Network,
+    }
+}
+
+/// Keeps a repeating failure to one diagnostics line: only a change of what went wrong is new.
+#[derive(Debug, Default)]
+struct LiveLog {
+    last: Option<String>,
+}
+
+impl LiveLog {
+    /// Whether `line` differs from the last line logged.
+    fn changed(&mut self, line: &str) -> bool {
+        if self.last.as_deref() == Some(line) {
+            return false;
+        }
+        self.last = Some(line.to_owned());
+        true
+    }
+
+    /// Live updates work again: the next failure is news, even the same as before.
+    fn reset(&mut self) {
+        self.last = None;
+    }
+}
+
+/// What a status from the live connection does to the sign-in mark of the home session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignInChange {
+    /// Microsoft refused to renew the session and the quiet reload did not help.
+    Needed,
+    /// Connected again after a refusal: the user signed in.
+    Healed,
+    Unchanged,
+}
+
+/// `refused` is the mark before `status`; guest sessions have their own sign-in path.
+fn sign_in_change(status: &StatusEvent, refused: bool, home: bool) -> SignInChange {
+    if !home {
+        return SignInChange::Unchanged;
+    }
+    match (status.trouble(), status.kind, refused) {
+        (Some(LiveTrouble::SignIn), _, false) => SignInChange::Needed,
+        (_, StatusKind::Connected, true) => SignInChange::Healed,
+        _ => SignInChange::Unchanged,
+    }
 }
 
 /// What a sync that worked says about the connection: online, unless live updates are refused.
@@ -577,12 +636,28 @@ async fn refresh_loop(
                 }
                 let state = classify_core_error(&error);
                 let switch = matches!(state, ConnectionState::UnsupportedAccount);
-                let wait = retry_after(&state);
+                // A refusal the quiet reload did not heal waits for the sign-in, which nudges.
+                let waits_for_sign_in =
+                    refused_scope(&error).is_some() && engine.remote().session().needs_sign_in();
+                let wait = if waits_for_sign_in {
+                    SIGN_IN_RECHECK
+                } else {
+                    retry_after(&state)
+                };
                 let _ = events.send(BackendEvent::Connection(state));
                 if switch {
                     refuse_consumer_token(&events).await;
                 }
-                tokio::time::sleep(wait).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    nudge = nudges.recv(), if waits_for_sign_in => {
+                        if nudge.is_none() {
+                            return;
+                        }
+                        // Signed in again: sync now, not at the next tick.
+                        interval.reset_immediately();
+                    }
+                }
             }
         }
     }
@@ -599,6 +674,8 @@ async fn realtime_loop(
     live_retry: Arc<Notify>,
     live_refused: Arc<AtomicBool>,
 ) {
+    let mut log = LiveLog::default();
+    let home = session.tenant().is_none();
     loop {
         let _ = events.send(BackendEvent::Live(LiveState::Connecting));
         let config = RealtimeConfig {
@@ -606,8 +683,10 @@ async fn realtime_loop(
             retry: Some(live_retry.clone()),
             ..RealtimeConfig::default()
         };
+        let wait;
         match Realtime::start_with(&session, config).await {
             Ok(mut realtime) => {
+                log.reset();
                 // Signed in again: sync now, so the app shows itself online without waiting.
                 if live_refused.swap(false, Ordering::SeqCst) {
                     let _ = nudge.send(());
@@ -655,11 +734,35 @@ async fn realtime_loop(
                             let _ = events.send(BackendEvent::Typing(typing));
                         }
                         RealtimeEvent::Status(status) => {
-                            if status.kind != StatusKind::Connected {
-                                crate::diagnostics::record(format!(
-                                    "live: {:?} {}",
-                                    status.kind, status.detail
-                                ));
+                            match sign_in_change(&status, live_refused.load(Ordering::SeqCst), home)
+                            {
+                                SignInChange::Needed => {
+                                    live_refused.store(true, Ordering::SeqCst);
+                                    crate::diagnostics::record(format!(
+                                        "live: the session needs a sign-in, waiting for it: {}",
+                                        status.detail
+                                    ));
+                                    let _ = events.send(BackendEvent::Connection(
+                                        ConnectionState::LoginRequired,
+                                    ));
+                                }
+                                SignInChange::Healed => {
+                                    live_refused.store(false, Ordering::SeqCst);
+                                    crate::diagnostics::record("live: signed in again".to_owned());
+                                    let _ = nudge.send(());
+                                }
+                                SignInChange::Unchanged => {}
+                            }
+                            if status.kind == StatusKind::Connected {
+                                log.reset();
+                            } else {
+                                let line = format!("live: {:?} {}", status.kind, status.detail);
+                                if log.changed(&line) {
+                                    crate::diagnostics::record(line);
+                                }
+                            }
+                            if let Some(trouble) = status.trouble() {
+                                let _ = events.send(BackendEvent::LiveTrouble(trouble));
                             }
                             let _ = events.send(BackendEvent::Live(live_state_for(status.kind)));
                             if let Some(signal) = link_signal_for(status.kind) {
@@ -687,17 +790,27 @@ async fn realtime_loop(
                 }
                 let _ = events.send(BackendEvent::Live(LiveState::Reconnecting));
                 let _ = link.send(LinkSignal::Disconnected);
+                wait = REALTIME_RETRY;
             }
             Err(error) => {
-                crate::diagnostics::record(format!("live: start failed: {error}"));
+                let line = format!("live: start failed: {error}");
+                if log.changed(&line) {
+                    crate::diagnostics::record(line);
+                }
+                let _ = events.send(BackendEvent::LiveTrouble(start_trouble(&error)));
                 // Microsoft refused the session's renewal: retrying every few seconds cannot heal
                 // it, a sign-in can, so the app asks for one (#297). A guest org's refusal has its
                 // own path in the sync loop. Any other failure clears the mark.
-                let refused = session.tenant().is_none() && live_start_refused(&error);
+                let refused = home && live_start_refused(&error);
                 live_refused.store(refused, Ordering::SeqCst);
                 if refused {
                     let _ = events.send(BackendEvent::Connection(ConnectionState::LoginRequired));
                 }
+                wait = if refused {
+                    SIGN_IN_RECHECK
+                } else {
+                    REALTIME_RETRY
+                };
                 if session::is_consumer_token_refused(&error.to_string()) {
                     let _ = events.send(BackendEvent::Connection(
                         ConnectionState::UnsupportedAccount,
@@ -710,7 +823,7 @@ async fn realtime_loop(
             }
         }
         tokio::select! {
-            _ = tokio::time::sleep(REALTIME_RETRY) => {}
+            _ = tokio::time::sleep(wait) => {}
             _ = live_retry.notified() => {}
         }
     }
@@ -951,6 +1064,84 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    fn status(kind: StatusKind, detail: &str) -> StatusEvent {
+        StatusEvent {
+            kind,
+            detail: detail.into(),
+        }
+    }
+
+    #[test]
+    fn a_refused_token_on_reconnect_asks_the_home_session_to_sign_in_once() {
+        // The line diagnostics showed every 30 s after a long sleep, as the runner now words it.
+        let refused = status(
+            StatusKind::Disconnected,
+            "token_refused: no fresh token for https://ic3.teams.office.com/Teams.AccessAsUser.All \
+             (token refresh failed in teams: interaction_required: Teams web asks to sign in again)",
+        );
+        assert_eq!(sign_in_change(&refused, false, true), SignInChange::Needed);
+        // Already waiting for the sign-in: nothing new to say.
+        assert_eq!(
+            sign_in_change(&refused, true, true),
+            SignInChange::Unchanged
+        );
+        // A guest org's refusal has its own sign-in.
+        assert_eq!(
+            sign_in_change(&refused, false, false),
+            SignInChange::Unchanged
+        );
+        let connected = status(StatusKind::Connected, "");
+        assert_eq!(sign_in_change(&connected, true, true), SignInChange::Healed);
+        assert_eq!(
+            sign_in_change(&connected, false, true),
+            SignInChange::Unchanged
+        );
+        // Other losses neither ask for nor end the sign-in.
+        let closed = status(StatusKind::Disconnected, "closed_by_server");
+        assert_eq!(
+            sign_in_change(&closed, false, true),
+            SignInChange::Unchanged
+        );
+        assert_eq!(sign_in_change(&closed, true, true), SignInChange::Unchanged);
+        let token = status(StatusKind::Disconnected, "token_failed: timeout");
+        assert_eq!(sign_in_change(&token, false, true), SignInChange::Unchanged);
+    }
+
+    #[test]
+    fn a_repeating_live_failure_is_logged_once_per_change() {
+        let mut log = LiveLog::default();
+        assert!(log.changed("live: Disconnected token_refused: x"));
+        assert!(!log.changed("live: Disconnected token_refused: x"));
+        assert!(log.changed("live: Disconnected connect_failed: timed out"));
+        assert!(log.changed("live: Disconnected token_refused: x"));
+        log.reset();
+        assert!(log.changed("live: Disconnected token_refused: x"));
+    }
+
+    #[test]
+    fn a_failed_live_start_names_its_trouble() {
+        let token = |detail: &str| {
+            chatsvc::Error::Session(session::Error::NoFreshToken {
+                scope: "s".into(),
+                detail: detail.into(),
+            })
+        };
+        assert_eq!(
+            start_trouble(&token(
+                " (token refresh failed in teams: login_required: AADSTS50058)"
+            )),
+            LiveTrouble::SignIn
+        );
+        assert_eq!(
+            start_trouble(&token(" [teams: page visible]")),
+            LiveTrouble::Token
+        );
+        assert_eq!(
+            start_trouble(&chatsvc::Error::Session(session::Error::Cdp("x".into()))),
+            LiveTrouble::Network
+        );
+    }
 
     #[test]
     fn a_refused_live_start_asks_for_sign_in_until_live_works_again() {

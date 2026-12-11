@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
 use crate::backend::BackendEvent;
 
 const RETRY: Duration = Duration::from_secs(30);
-/// When the org refuses to renew the session (multi-factor sign-in, revoked consent), asking
-/// again every 30 s only fills the log: the wait doubles up to this.
+/// When the org refuses to renew the session (multi-factor sign-in, revoked consent), or the
+/// account's home session waits for a sign-in, asking again every 30 s only fills the log: the
+/// wait doubles up to this.
 const REFUSED_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 /// Other failures still retry every 30 s; the log gets the first one and then every 20th
 /// (about every 10 minutes), so a change of cause still shows.
@@ -97,7 +98,9 @@ pub(crate) async fn watch(
                 }
             }
             Err(error) => {
-                let refused = crate::backend::live_start_refused(&error);
+                // The account's home session waiting for a sign-in refuses this org as well,
+                // even when its page gives no reason of its own.
+                let refused = crate::backend::live_start_refused(&error) || session.needs_sign_in();
                 if let Some(tries) = failures.failed(refused) {
                     crate::diagnostics::record(format!(
                         "orgs: live updates for another org failed (try {tries}, next in {} s): {error}",
