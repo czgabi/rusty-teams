@@ -8,7 +8,10 @@ const FPS_UNIT: f64 = 100.0;
 const BITRATE_UNIT: u64 = 1200;
 const SCALE_STEP: f64 = 1.01;
 const MAX_SCALE: f64 = 16.0;
-pub const KEYFRAME_NUDGE: f64 = 1.1;
+/// A layer without `max-fps` would run at libwebrtc's default of 60 fps. Cameras
+/// deliver 30 at most, and the hardware encoder then sizes its GOP and H.264 level
+/// for 60 fps at a bitrate meant for 30.
+pub const DEFAULT_MAX_FPS: f64 = 30.0;
 const KNOWN_KEYS: [&str; 10] = [
     "max-fs",
     "max-fps",
@@ -204,11 +207,16 @@ pub fn encoder_limits(limit: &SendLimit, frame: Option<(u32, u32)>) -> EncoderLi
         _ => None,
     };
     let max_framerate = match (limit.max_fps, rate_by_mbps) {
-        (Some(fps), Some(by_mbps)) => Some(fps.min(by_mbps)),
-        (fps, by_mbps) => fps.or(by_mbps),
-    }
-    .filter(|fps| *fps > 0.0)
-    .map(|fps| fps.max(1.0));
+        (Some(fps), Some(by_mbps)) => fps.min(by_mbps),
+        (Some(fps), None) => fps,
+        // No max-fps from the mixer: cap at 30, never libwebrtc's 60.
+        (None, by_mbps) => by_mbps.map_or(DEFAULT_MAX_FPS, |by_mbps| by_mbps.min(DEFAULT_MAX_FPS)),
+    };
+    let max_framerate = Some(if max_framerate > 0.0 {
+        max_framerate.max(1.0)
+    } else {
+        DEFAULT_MAX_FPS
+    });
     EncoderLimits {
         scale_down_by,
         max_framerate,
@@ -419,6 +427,26 @@ mod tests {
         let unknown_frame = encoder_limits(&limit, None);
         assert_eq!(unknown_frame.scale_down_by, 1.0);
         assert_eq!(unknown_frame.max_framerate, Some(30.0));
+    }
+
+    #[test]
+    fn a_layer_without_max_fps_is_capped_at_30_not_libwebrtcs_60() {
+        let limit = SendLimit {
+            max_fs: Some(3600),
+            ..SendLimit::default()
+        };
+        assert_eq!(
+            encoder_limits(&limit, Some((1280, 720))).max_framerate,
+            Some(30.0)
+        );
+        let generous_mbps = SendLimit {
+            max_mbps: Some(216_000),
+            ..SendLimit::default()
+        };
+        assert_eq!(
+            encoder_limits(&generous_mbps, Some((1280, 720))).max_framerate,
+            Some(30.0)
+        );
     }
 
     fn simulcast_request(sequence: i64, fmtp: [&str; 3]) -> SendRequest {

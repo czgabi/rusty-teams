@@ -30,7 +30,7 @@ use crate::screen::{
     PortalFollowUp, ShareKind, ShareSource, start_portal_capture, start_screen_capture,
 };
 use crate::send_control::{
-    EncoderLimits, KEYFRAME_NUDGE, LayerPlan, SendLimit, encoder_limits, plan_layers,
+    DEFAULT_MAX_FPS, EncoderLimits, LayerPlan, SendLimit, encoder_limits, plan_layers,
 };
 use crate::standout::StandoutOverlay;
 use crate::timeline::Timeline;
@@ -409,7 +409,7 @@ impl LocalVideo {
             // Keep it. A repeat of the same limit is dropped by the filter,
             // and refresh applies this copy once sending and a frame size exist.
             self.outgoing_mut(source).requested = Some(RequestedLimits {
-                limits: limits.to_vec(),
+                limits: Self::without_keyframe(limits),
                 applied_for: None,
             });
             return Ok(None);
@@ -421,7 +421,7 @@ impl LocalVideo {
         };
         let frame = unpack_size(outgoing.frame_size.load(Ordering::Relaxed));
         outgoing.requested = Some(RequestedLimits {
-            limits: limits.to_vec(),
+            limits: Self::without_keyframe(limits),
             applied_for: frame,
         });
         let rids: Vec<String> = sender
@@ -437,10 +437,15 @@ impl LocalVideo {
             } else {
                 Self::apply_framerate_cap_to_plans(&mut plans, share_fps);
             }
-            if plans.iter().any(|plan| plan.keyframe) {
-                Self::set_layers(&sender, &plans, KEYFRAME_NUDGE)?;
+            Self::set_layers(&sender, &plans)?;
+            let keyframe_rids: Vec<String> = plans
+                .iter()
+                .filter(|plan| plan.keyframe && plan.active)
+                .map(|plan| plan.rid.clone())
+                .collect();
+            if !keyframe_rids.is_empty() {
+                Self::request_keyframe(&sender, &keyframe_rids);
             }
-            Self::set_layers(&sender, &plans, 1.0)?;
             return Ok(Some(plans));
         }
         let Some(limit) = limits.first() else {
@@ -458,16 +463,29 @@ impl LocalVideo {
                     .map_or(share_fps, |max| max.min(share_fps)),
             );
         }
+        Self::set_limits(&sender, &encoder)?;
         if limit.keyframe {
-            Self::set_limits(&sender, &encoder, KEYFRAME_NUDGE)?;
+            Self::request_keyframe(&sender, &[]);
         }
-        Self::set_limits(&sender, &encoder, 1.0)?;
         Ok(Some(vec![LayerPlan {
             rid: rids.into_iter().next().unwrap_or_default(),
             active: true,
             limits: Some(encoder),
             keyframe: limit.keyframe,
         }]))
+    }
+
+    /// The stored copy that refresh and the bitrate cap apply again. `KeyFrame=1`
+    /// is a one-off request from the mixer: kept, every re-apply would ask the
+    /// encoder for another keyframe.
+    fn without_keyframe(limits: &[SendLimit]) -> Vec<SendLimit> {
+        limits
+            .iter()
+            .map(|limit| SendLimit {
+                keyframe: false,
+                ..limit.clone()
+            })
+            .collect()
     }
 
     fn apply_bitrate_cap_to_plans(plans: &mut [LayerPlan], cap: Option<u64>) {
@@ -527,17 +545,28 @@ impl LocalVideo {
         }
     }
 
-    fn set_layers(sender: &RtpSender, plans: &[LayerPlan], nudge: f64) -> Result<()> {
+    /// Answers the mixer's `KeyFrame=1` with a real keyframe request to the encoder.
+    /// It used to scale the layer by 1.1 and back, which re-ran InitEncode on every
+    /// simulcast layer and flushed the hardware encoder: the receiver froze until the
+    /// next keyframe. `rids` empty means all layers. A failure is logged, the limits
+    /// stay applied.
+    fn request_keyframe(sender: &RtpSender, rids: &[String]) {
+        if let Err(error) = sender.generate_key_frame(rids) {
+            crate::diagnostics::record_line(&format!(
+                "calls: keyframe request for {rids:?} failed: {error}"
+            ));
+        }
+    }
+
+    fn set_layers(sender: &RtpSender, plans: &[LayerPlan]) -> Result<()> {
         let mut parameters = sender.parameters();
         for encoding in &mut parameters.encodings {
             let Some(plan) = plans.iter().find(|plan| plan.rid == encoding.rid) else {
                 continue;
             };
-            let nudged = nudge != 1.0 && plan.keyframe;
             encoding.active = plan.active;
             let Some(limits) = &plan.limits else { continue };
-            encoding.scale_resolution_down_by =
-                Some(limits.scale_down_by * if nudged { nudge } else { 1.0 });
+            encoding.scale_resolution_down_by = Some(limits.scale_down_by);
             if let Some(framerate) = limits.max_framerate {
                 encoding.max_framerate = Some(framerate);
             }
@@ -548,10 +577,10 @@ impl LocalVideo {
             .map_err(|error| Error::Webrtc(error.to_string()))
     }
 
-    fn set_limits(sender: &RtpSender, limits: &EncoderLimits, nudge: f64) -> Result<()> {
+    fn set_limits(sender: &RtpSender, limits: &EncoderLimits) -> Result<()> {
         let mut parameters = sender.parameters();
         for encoding in &mut parameters.encodings {
-            encoding.scale_resolution_down_by = Some(limits.scale_down_by * nudge);
+            encoding.scale_resolution_down_by = Some(limits.scale_down_by);
             if let Some(framerate) = limits.max_framerate {
                 encoding.max_framerate = Some(framerate);
             }
@@ -793,6 +822,10 @@ impl LocalVideo {
         // Prefer dropping resolution over framerate when the uplink is tight.
         let mut parameters = sender.parameters();
         parameters.set_degradation_preference(DegradationPreference::MaintainFramerate);
+        // Until the mixer sends its limits, keep libwebrtc from assuming 60 fps.
+        for encoding in &mut parameters.encodings {
+            encoding.max_framerate.get_or_insert(DEFAULT_MAX_FPS);
+        }
         sender
             .set_parameters(parameters)
             .map_err(|error| Error::Webrtc(error.to_string()))?;
