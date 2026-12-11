@@ -67,6 +67,10 @@ class RtpSender {
 
   void set_video_encoder_backend(VideoEncoderBackend backend) const;
 
+  // Asks the encoder of each named simulcast layer (all layers when empty) for a
+  // keyframe, without reconfiguring the encoder (RTCRtpSender.generateKeyFrame).
+  void generate_key_frame(rust::Slice<const rust::String> rids) const;
+
   webrtc::scoped_refptr<webrtc::RtpSenderInterface> rtc_sender() const {
     return sender_;
   }

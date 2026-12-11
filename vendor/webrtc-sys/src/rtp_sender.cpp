@@ -19,6 +19,8 @@
 
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "api/video_codecs/sdp_video_format.h"
 #include "api/video_codecs/video_encoder_factory.h"
@@ -203,6 +205,18 @@ RtpParameters RtpSender::get_parameters() const {
 
 void RtpSender::set_parameters(RtpParameters params) const {
   auto error = sender_->SetParameters(to_native_rtp_parameters(params));
+  if (!error.ok())
+    throw std::runtime_error(serialize_error(to_error(error)));
+}
+
+void RtpSender::generate_key_frame(
+    rust::Slice<const rust::String> rids) const {
+  std::vector<std::string> native_rids;
+  for (const auto& rid : rids) {
+    native_rids.emplace_back(rid.data(), rid.size());
+  }
+  // The sender proxy runs this on the signaling thread, like SetParameters.
+  auto error = sender_->GenerateKeyFrame(native_rids);
   if (!error.ok())
     throw std::runtime_error(serialize_error(to_error(error)));
 }

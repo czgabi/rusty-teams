@@ -91,6 +91,13 @@ impl RtpSender {
     pub fn set_video_encoder_backend(&self, backend: VideoEncoderBackend) {
         self.handle.set_video_encoder_backend(backend)
     }
+
+    /// Asks the encoder for a keyframe on the named simulcast layers, or on all
+    /// layers when `rids` is empty (`RTCRtpSender.generateKeyFrame`). Unlike a
+    /// parameter change it does not reconfigure or re-create the encoder.
+    pub fn generate_key_frame(&self, rids: &[String]) -> Result<(), RtcError> {
+        self.handle.generate_key_frame(rids)
+    }
 }
 
 impl Debug for RtpSender {
