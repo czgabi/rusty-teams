@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <iterator>
+#include <string>
 
 #include "api/video/i420_buffer.h"
 #include "modules/video_coding/include/video_codec_interface.h"
@@ -20,7 +22,9 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-bool ContainsIdrNal(const uint8_t* data, size_t size) {
+// Bit n set when the Annex B buffer holds a NAL unit of type n (0..31).
+uint32_t NalTypesIn(const uint8_t* data, size_t size) {
+  uint32_t types = 0;
   for (size_t i = 0; i + 4 <= size; ++i) {
     size_t start_len = 0;
     if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
@@ -30,15 +34,37 @@ bool ContainsIdrNal(const uint8_t* data, size_t size) {
       start_len = 4;
     }
     if (start_len > 0) {
-      uint8_t nal_type = data[i + start_len] & 0x1F;
-      if (nal_type == 5) {
-        return true;
-      }
+      types |= 1u << (data[i + start_len] & 0x1F);
       i += start_len;
     }
   }
-  return false;
+  return types;
 }
+
+constexpr uint32_t kNalSlice = 1u << 1;
+constexpr uint32_t kNalIdr = 1u << 5;
+constexpr uint32_t kNalSps = 1u << 7;
+constexpr uint32_t kNalPps = 1u << 8;
+
+// Keyframe requests (PLI, FIR, the mixer's KeyFrame=1) are answered with
+// ForceKeyFrame, so the periodic keyframe is only a fallback for a request
+// that got lost. A short GOP is expensive: a screen share keyframe of text is
+// many times a delta frame, and a low simulcast layer at ~100 kbps spends most
+// of its budget on keyframes. Camera repeats every 8 s, screen share every 10 s.
+// Counted at no more than 30 fps: the configured rate can be libwebrtc's 60 fps
+// default while cameras deliver 30.
+constexpr uint32_t kCameraGopSeconds = 8;
+constexpr uint32_t kScreenshareGopSeconds = 10;
+constexpr uint32_t kGopMaxFps = 30;
+
+// A forced keyframe that has not appeared after this many outputs is logged.
+// Async hardware encoders hold several frames in flight, so the frame that
+// carries the request can come out a few outputs later.
+constexpr int kForcedKeyOutputs = 8;
+
+// "dropped an output with no input" is logged once per init, then once per
+// this many drops with the count.
+constexpr int kDroppedOutputLogEvery = 100;
 
 // Hardware encoders (AMD's amdh264enc64) copy the NV12 input in 16-row and
 // 16-column blocks and read past a buffer sized to the exact frame.
@@ -65,16 +91,17 @@ MFH264EncoderImpl::~MFH264EncoderImpl() {
   Release();
 }
 
-void MFH264EncoderImpl::SetCodecUint32(const GUID& key, uint32_t value) {
+HRESULT MFH264EncoderImpl::SetCodecUint32(const GUID& key, uint32_t value) {
   if (!codec_api_) {
-    return;
+    return E_NOINTERFACE;
   }
   VARIANT var;
   VariantInit(&var);
   var.vt = VT_UI4;
   var.ulVal = value;
-  codec_api_->SetValue(&key, &var);
+  const HRESULT hr = codec_api_->SetValue(&key, &var);
   VariantClear(&var);
+  return hr;
 }
 
 void MFH264EncoderImpl::SetCodecBool(const GUID& key, bool value) {
@@ -177,7 +204,16 @@ bool MFH264EncoderImpl::ConfigureMft(uint32_t width,
   SetCodecUint32(CODECAPI_AVEncCommonQualityVsSpeed, 33);
   SetCodecBool(CODECAPI_AVEncH264CABACEnable, false);
   SetCodecUint32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-  SetCodecUint32(CODECAPI_AVEncMPVGOPSize, std::max<uint32_t>(fps * 5, 30));
+  const uint32_t gop_seconds =
+      screenshare_ ? kScreenshareGopSeconds : kCameraGopSeconds;
+  const uint32_t gop_size =
+      std::max<uint32_t>(std::min(fps, kGopMaxFps) * gop_seconds, 1);
+  const HRESULT gop_hr = SetCodecUint32(CODECAPI_AVEncMPVGOPSize, gop_size);
+  if (FAILED(gop_hr)) {
+    RTC_LOG(LS_WARNING) << "MFH264: GOP size " << gop_size
+                        << " refused, the encoder keeps its default: 0x"
+                        << std::hex << gop_hr << std::dec;
+  }
 
   ComPtr<IMFMediaType> out_type;
   hr = MFCreateMediaType(&out_type);
@@ -201,7 +237,10 @@ bool MFH264EncoderImpl::ConfigureMft(uint32_t width,
 
   hr = mft_->SetOutputType(out_stream_id_, out_type.Get(), 0);
   if (FAILED(hr)) {
-    RTC_LOG(LS_WARNING) << "MFH264: SetOutputType failed: 0x" << std::hex << hr;
+    RTC_LOG(LS_WARNING) << "MFH264: SetOutputType failed for " << width << "x"
+                        << height << " @" << fps << "fps "
+                        << (bitrate_bps / 1000) << " kbps level " << h264_level
+                        << ": 0x" << std::hex << hr;
     return false;
   }
 
@@ -246,8 +285,11 @@ bool MFH264EncoderImpl::ConfigureMft(uint32_t width,
   }
 
   RTC_LOG(LS_INFO) << "MFH264: initialized " << width << "x" << height << " @"
-                   << fps << "fps " << (bitrate_bps / 1000) << " kbps (async="
-                   << (is_async_ ? "true" : "false") << ")";
+                   << fps << "fps " << (bitrate_bps / 1000) << " kbps "
+                   << (screenshare_ ? "screenshare " : "camera ") << "gop "
+                   << (SUCCEEDED(gop_hr) ? std::to_string(gop_size)
+                                         : std::string("default"))
+                   << " (async=" << (is_async_ ? "true" : "false") << ")";
   return true;
 }
 
@@ -273,13 +315,23 @@ int32_t MFH264EncoderImpl::InitEncode(const VideoCodec* inst,
   height_ = EvenSize(inst->height);
   max_fps_ = std::max<uint32_t>(inst->maxFramerate, 1);
   target_bps_ = std::max<uint32_t>(inst->startBitrate * 1000, 150000);
-  frame_index_ = 0;
+  screenshare_ = inst->mode == VideoCodecMode::kScreensharing;
   sending_ = true;
   key_frame_request_ = true;
   async_need_input_ = 0;
   pending_meta_.clear();
+  pending_parameter_sets_.clear();
+  base_timestamp_us_ = -1;
+  last_sample_time_ = -1;
+  forced_key_pending_ = false;
+  outputs_since_forced_key_ = 0;
+  missing_parameter_sets_logged_ = false;
+  sample_time_miss_logged_ = false;
+  force_key_failure_logged_ = false;
+  dropped_outputs_ = 0;
 
   if (!ConfigureMft(width_, height_, max_fps_, target_bps_)) {
+    RTC_LOG(LS_WARNING) << "MFH264: init failed, falling back to software";
     Release();
     return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
   }
@@ -303,6 +355,7 @@ int32_t MFH264EncoderImpl::Release() {
   codec_api_.Reset();
   mft_.Reset();
   pending_meta_.clear();
+  pending_parameter_sets_.clear();
   initialized_ = false;
   is_async_ = false;
   async_need_input_ = 0;
@@ -326,28 +379,80 @@ void MFH264EncoderImpl::EmitEncodedBuffer(const uint8_t* data,
     return;
   }
 
-  PendingFrameMeta meta = {0, 0, std::nullopt};
-  auto matched = pending_meta_.find(sample_time);
-  if (matched != pending_meta_.end()) {
-    meta = matched->second;
+  // Some MFTs emit SPS/PPS as an output sample of their own. It would take the
+  // input's timing and the IDR after it would be dropped for having none, so
+  // hold the parameter sets and send them in front of the next output.
+  uint32_t nal_types = NalTypesIn(data, size);
+  if ((nal_types & (kNalSps | kNalPps)) != 0 &&
+      (nal_types & (kNalSlice | kNalIdr)) == 0) {
+    pending_parameter_sets_.insert(pending_parameter_sets_.end(), data,
+                                   data + size);
+    return;
   }
-  // Drop this sample and any older unmatched input. A dropped MFT frame must
-  // not shift the RTP timestamp of every later frame.
-  if (sample_time >= 0) {
-    auto end = pending_meta_.upper_bound(sample_time);
-    pending_meta_.erase(pending_meta_.begin(), end);
+  std::vector<uint8_t> joined;
+  if (!pending_parameter_sets_.empty()) {
+    joined.swap(pending_parameter_sets_);
+    joined.insert(joined.end(), data, data + size);
+    data = joined.data();
+    size = joined.size();
+    nal_types = NalTypesIn(data, size);
   }
 
-  const bool is_key = clean_point || ContainsIdrNal(data, size);
+  // The output carries the input's sample time. When an MFT changes it, take
+  // the latest input at or before it instead of RTP timestamp 0, which would
+  // send the receiver's jitter buffer back in time.
+  std::optional<PendingFrameMeta> meta;
+  auto after = pending_meta_.upper_bound(sample_time);
+  if (after != pending_meta_.begin()) {
+    auto at_or_before = std::prev(after);
+    if (at_or_before->first != sample_time && !sample_time_miss_logged_) {
+      sample_time_miss_logged_ = true;
+      RTC_LOG(LS_WARNING) << "MFH264: output sample time " << sample_time
+                          << " matches no input, using the one before";
+    }
+    meta = at_or_before->second;
+    // Drop this sample and any older unmatched input. A dropped MFT frame must
+    // not shift the RTP timestamp of every later frame.
+    pending_meta_.erase(pending_meta_.begin(), after);
+  } else if (!pending_meta_.empty()) {
+    meta = pending_meta_.begin()->second;
+    pending_meta_.erase(pending_meta_.begin());
+  }
+  if (!meta) {
+    // Reusing an earlier RTP timestamp would merge two frames at the receiver.
+    if (dropped_outputs_++ % kDroppedOutputLogEvery == 0) {
+      RTC_LOG(LS_WARNING) << "MFH264: dropped an output with no input to time "
+                             "it ("
+                          << dropped_outputs_ << " since init)";
+    }
+    return;
+  }
+
+  const bool is_key = clean_point || (nal_types & kNalIdr) != 0;
+  if (is_key && (nal_types & (kNalSps | kNalPps)) != (kNalSps | kNalPps) &&
+      !missing_parameter_sets_logged_) {
+    missing_parameter_sets_logged_ = true;
+    RTC_LOG(LS_WARNING) << "MFH264: keyframe without SPS/PPS, receivers that "
+                           "join later cannot decode it";
+  }
+  if (forced_key_pending_) {
+    if (is_key) {
+      forced_key_pending_ = false;
+    } else if (++outputs_since_forced_key_ == kForcedKeyOutputs) {
+      RTC_LOG(LS_WARNING) << "MFH264: keyframe request ignored for "
+                          << kForcedKeyOutputs << " frames; next IDR comes "
+                                                  "with the GOP";
+    }
+  }
 
   encoded_image_.SetEncodedData(EncodedImageBuffer::Create(data, size));
   h264_bitstream_parser_.ParseBitstream(encoded_image_);
   encoded_image_.qp_ = h264_bitstream_parser_.GetLastSliceQp().value_or(-1);
   encoded_image_._encodedWidth = width_;
   encoded_image_._encodedHeight = height_;
-  encoded_image_.SetRtpTimestamp(meta.rtp_timestamp);
-  encoded_image_.capture_time_ms_ = meta.capture_time_ms;
-  encoded_image_.SetColorSpace(meta.color_space);
+  encoded_image_.SetRtpTimestamp(meta->rtp_timestamp);
+  encoded_image_.capture_time_ms_ = meta->capture_time_ms;
+  encoded_image_.SetColorSpace(meta->color_space);
   encoded_image_._frameType =
       is_key ? VideoFrameType::kVideoFrameKey : VideoFrameType::kVideoFrameDelta;
 
@@ -585,7 +690,13 @@ int32_t MFH264EncoderImpl::Encode(
     is_async_ = false;
     async_need_input_ = 0;
     pending_meta_.clear();
+    pending_parameter_sets_.clear();
+    base_timestamp_us_ = -1;
+    last_sample_time_ = -1;
+    sample_time_miss_logged_ = false;
     if (!ConfigureMft(width_, height_, max_fps_, target_bps_)) {
+      RTC_LOG(LS_WARNING) << "MFH264: reconfigure failed, falling back to "
+                             "software";
       return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
     }
     key_frame_request_ = true;
@@ -596,8 +707,22 @@ int32_t MFH264EncoderImpl::Encode(
       (frame_types && !frame_types->empty() &&
        (*frame_types)[0] == VideoFrameType::kVideoFrameKey);
   if (send_key_frame) {
-    key_frame_request_ = false;
-    SetCodecUint32(CODECAPI_AVEncVideoForceKeyFrame, 1);
+    const HRESULT hr = SetCodecUint32(CODECAPI_AVEncVideoForceKeyFrame, 1);
+    if (SUCCEEDED(hr)) {
+      key_frame_request_ = false;
+      force_key_failure_logged_ = false;
+      forced_key_pending_ = true;
+      outputs_since_forced_key_ = 0;
+    } else {
+      // Keep the request so the next frame tries again; log once per streak.
+      key_frame_request_ = true;
+      if (!force_key_failure_logged_) {
+        force_key_failure_logged_ = true;
+        RTC_LOG(LS_WARNING) << "MFH264: ForceKeyFrame failed: 0x" << std::hex
+                            << hr << std::dec
+                            << ", retrying on the next frames";
+      }
+    }
   }
 
   const uint32_t nv12_size = width_ * height_ * 3 / 2;
@@ -626,11 +751,23 @@ int32_t MFH264EncoderImpl::Encode(
   in_buffer->SetCurrentLength(nv12_size);
   in_sample->AddBuffer(in_buffer.Get());
 
-  const LONGLONG duration_100ns = 10000000LL / std::max<uint32_t>(max_fps_, 1);
-  const LONGLONG sample_time = frame_index_ * duration_100ns;
+  // Time the sample from the frame's capture clock. A frame counter divided by
+  // a frame rate that SetRates kept changing made the timeline jump back and
+  // forth, and rate control in some hardware encoders follows sample times.
+  const LONGLONG nominal_100ns = 10000000LL / std::max<uint32_t>(max_fps_, 1);
+  if (base_timestamp_us_ < 0) {
+    base_timestamp_us_ = input_frame.timestamp_us();
+  }
+  LONGLONG sample_time =
+      (input_frame.timestamp_us() - base_timestamp_us_) * 10;
+  if (last_sample_time_ >= 0 && sample_time <= last_sample_time_) {
+    sample_time = last_sample_time_ + nominal_100ns;
+  }
+  const LONGLONG duration_100ns =
+      last_sample_time_ >= 0 ? sample_time - last_sample_time_ : nominal_100ns;
+  last_sample_time_ = sample_time;
   in_sample->SetSampleTime(sample_time);
   in_sample->SetSampleDuration(duration_100ns);
-  ++frame_index_;
 
   pending_meta_[sample_time] = PendingFrameMeta{
       input_frame.rtp_timestamp(),
@@ -684,9 +821,9 @@ void MFH264EncoderImpl::SetRates(const RateControlParameters& parameters) {
     sending_ = true;
     key_frame_request_ = true;
   }
-  if (parameters.framerate_fps >= 1.0) {
-    max_fps_ = static_cast<uint32_t>(parameters.framerate_fps);
-  }
+  // Only the bitrate follows SetRates. The frame rate libwebrtc measures here
+  // used to overwrite the configured one, which re-timed every later sample and
+  // resized the GOP at the next re-init.
   if (new_bps != target_bps_) {
     target_bps_ = new_bps;
     SetCodecUint32(CODECAPI_AVEncCommonMeanBitRate, target_bps_);

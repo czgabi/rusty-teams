@@ -65,7 +65,7 @@ class MFH264EncoderImpl : public VideoEncoder {
                          size_t size,
                          bool clean_point,
                          LONGLONG sample_time);
-  void SetCodecUint32(const GUID& key, uint32_t value);
+  HRESULT SetCodecUint32(const GUID& key, uint32_t value);
   void SetCodecBool(const GUID& key, bool value);
 
   const Environment env_;
@@ -90,8 +90,23 @@ class MFH264EncoderImpl : public VideoEncoder {
   uint32_t height_ = 0;
   uint32_t max_fps_ = 30;
   uint32_t target_bps_ = 1000000;
-  int64_t frame_index_ = 0;
   int async_need_input_ = 0;
+  // Sample times come from the input frames' capture clock, relative to the
+  // first frame the current MFT saw, and only move forward.
+  int64_t base_timestamp_us_ = -1;
+  LONGLONG last_sample_time_ = -1;
+  // A keyframe was asked for and has not come out yet; counts outputs since.
+  bool forced_key_pending_ = false;
+  int outputs_since_forced_key_ = 0;
+  bool missing_parameter_sets_logged_ = false;
+  bool sample_time_miss_logged_ = false;
+  bool force_key_failure_logged_ = false;
+  // Outputs dropped since init because no input could time them.
+  int dropped_outputs_ = 0;
+  // Set from the codec settings: screen share gets a longer GOP.
+  bool screenshare_ = false;
+  // SPS/PPS that came out as a sample of their own, sent with the next output.
+  std::vector<uint8_t> pending_parameter_sets_;
 
   Microsoft::WRL::ComPtr<IMFTransform> mft_;
   Microsoft::WRL::ComPtr<ICodecAPI> codec_api_;
