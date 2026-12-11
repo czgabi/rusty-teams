@@ -838,6 +838,16 @@ auth:
     personal_account_unsupported: Persönliche Microsoft-Konten werden noch nicht unterstützt. Melde dich mit einem Arbeits- oder Schulkonto an. Die App prüft etwa einmal pro Minute erneut.
     live_unavailable: Live-Updates nicht verfügbar
     last_synced: "Zuletzt synchronisiert %{time}"
+    sign_in_again: Anmeldung nötig. Teams kann deine Sitzung nicht mehr verlängern.
+    retrying: Neuer Versuch…
+    connected: Verbunden
+    retry_failed: "Weiterhin nicht verbunden: %{reason}"
+    reason:
+      sign_in: Anmeldung nötig
+      token: Teams hat die Sitzung nicht verlängert
+      network: Teams ist nicht erreichbar
+      closed: die Verbindung wurde getrennt
+      no_answer: noch keine Antwort
   email_prompt:
     title: Bei Teams anmelden
     hint: Gib deine E-Mail-Adresse ein, damit die App ein Arbeits- oder Schulkonto von einem persönlichen Konto unterscheiden kann.

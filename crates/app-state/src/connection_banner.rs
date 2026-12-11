@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use chatsvc::LiveTrouble;
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::*;
 
@@ -12,6 +13,9 @@ pub const CONNECTING_SHOW_AFTER: Duration = Duration::from_secs(15);
 pub const MIN_VISIBLE: Duration = Duration::from_secs(3);
 const DEMO_OFFLINE_VARIABLE: &str = "TEAMS_DEMO_OFFLINE";
 const DEMO_LAST_SYNC_AGO: chrono::Duration = chrono::Duration::minutes(12);
+/// How long a retry from the banner waits for an outcome before it says there was none. The
+/// first retry after a refusal may reload Teams and wait up to a minute for a token.
+pub const RETRY_ANSWER_WAIT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BannerKind {
@@ -30,6 +34,102 @@ pub struct BannerText {
     pub action: Option<String>,
     /// "Back to" the home org, while a guest org cannot connect (e.g. its sign-in cannot be finished).
     pub leave: Option<String>,
+    /// A retry is running: the action shows as busy and does not take clicks.
+    pub busy: bool,
+}
+
+/// Where a retry from the banner stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RetryPhase {
+    #[default]
+    Idle,
+    Retrying,
+    /// Live again; the banner says so until it goes.
+    Connected,
+    /// Still not live: why, or `None` when no answer came in time.
+    Failed(Option<LiveTrouble>),
+}
+
+/// The banner's retry: started by a click, ended by what live updates report next.
+#[derive(Debug, Default)]
+pub struct RetryFeedback {
+    phase: RetryPhase,
+    /// Counts clicks, so the answer timer of an earlier retry does not end a later one.
+    round: u64,
+}
+
+impl RetryFeedback {
+    pub fn phase(&self) -> RetryPhase {
+        self.phase
+    }
+
+    /// A click: the round to time out, or `None` while a retry already runs.
+    pub fn start(&mut self) -> Option<u64> {
+        if self.phase == RetryPhase::Retrying {
+            return None;
+        }
+        self.round += 1;
+        self.phase = RetryPhase::Retrying;
+        Some(self.round)
+    }
+
+    /// Returns whether the phase changed.
+    pub fn live(&mut self, live: LiveState) -> bool {
+        self.answer(matches!(live, LiveState::Live).then_some(RetryPhase::Connected))
+    }
+
+    pub fn trouble(&mut self, trouble: LiveTrouble) -> bool {
+        self.answer(Some(RetryPhase::Failed(Some(trouble))))
+    }
+
+    pub fn timed_out(&mut self, round: u64) -> bool {
+        round == self.round && self.answer(Some(RetryPhase::Failed(None)))
+    }
+
+    /// The banner went away: the next one starts without an old outcome.
+    pub fn banner_gone(&mut self) {
+        self.phase = RetryPhase::Idle;
+    }
+
+    fn answer(&mut self, outcome: Option<RetryPhase>) -> bool {
+        match outcome {
+            Some(outcome) if self.phase == RetryPhase::Retrying => {
+                self.phase = outcome;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Puts the retry's state into a Reconnecting or Live-unavailable banner.
+fn show_retry(banner: &mut BannerText, kind: BannerKind, phase: RetryPhase) {
+    if !matches!(kind, BannerKind::Reconnecting | BannerKind::LiveUnavailable) {
+        return;
+    }
+    let tr = app_base::ui_locale::tr;
+    match phase {
+        RetryPhase::Idle => {}
+        RetryPhase::Retrying => {
+            banner.action = Some(tr("auth.banner.retrying"));
+            banner.busy = true;
+        }
+        RetryPhase::Connected => {
+            banner.text = tr("auth.banner.connected");
+            banner.action = None;
+            banner.detail = None;
+        }
+        RetryPhase::Failed(trouble) => {
+            let reason = tr(match trouble {
+                Some(LiveTrouble::SignIn) => "auth.banner.reason.sign_in",
+                Some(LiveTrouble::Token) => "auth.banner.reason.token",
+                Some(LiveTrouble::Network) => "auth.banner.reason.network",
+                Some(LiveTrouble::Closed) => "auth.banner.reason.closed",
+                None => "auth.banner.reason.no_answer",
+            });
+            banner.detail = Some(tr("auth.banner.retry_failed").replace("%{reason}", &reason));
+        }
+    }
 }
 
 /// What is wrong right now; `None` while live or while only missed messages are being synced.
@@ -74,6 +174,7 @@ pub fn banner_text(kind: BannerKind, last_sync: Option<DateTime<Utc>>) -> Banner
         detail: None,
         action: None,
         leave: None,
+        busy: false,
     };
     match kind {
         BannerKind::Connecting => text("auth.banner.connecting"),
@@ -219,6 +320,9 @@ impl AppState {
             })
             .detach();
         }
+        if self.connection_banner.visible().is_none() {
+            self.retry_feedback.banner_gone();
+        }
         if self.connection_banner.visible() != before {
             cx.emit(crate::app_state::AppEvent::Status);
             cx.notify();
@@ -234,13 +338,22 @@ impl AppState {
         let kind = self.connection_banner.visible()?;
         let mut banner = banner_text(kind, self.last_sync);
         banner.leave = leave_label(kind, &self.orgs);
-        // On Windows only a guest org's sign-in window waits for the user: the button raises it.
-        if cfg!(windows)
-            && kind == BannerKind::SignIn
-            && self.browser_sign_in == BrowserSignInState::AwaitingSignIn
-        {
-            banner.action = Some(app_base::ui_locale::tr("auth.sign_in"));
+        // On Windows a guest org's sign-in window waits for the user: the button raises it.
+        // When the home session needs a sign-in again, no window opened yet: the button shows
+        // the Teams window, where Teams web asks for it.
+        if cfg!(windows) && kind == BannerKind::SignIn {
+            match self.browser_sign_in {
+                BrowserSignInState::AwaitingSignIn => {
+                    banner.action = Some(app_base::ui_locale::tr("auth.sign_in"));
+                }
+                BrowserSignInState::Idle if self.connection == ConnectionState::LoginRequired => {
+                    banner.text = app_base::ui_locale::tr("auth.banner.sign_in_again");
+                    banner.action = Some(app_base::ui_locale::tr("auth.sign_in"));
+                }
+                _ => {}
+            }
         }
+        show_retry(&mut banner, kind, self.retry_feedback.phase());
         if names_other_account(
             kind,
             &self.browser_sign_in,
@@ -251,10 +364,32 @@ impl AppState {
         Some(banner)
     }
 
-    pub fn retry_live(&mut self) {
-        if let Some(retry) = &self.live_retry {
-            retry.notify_one();
-        }
+    /// The banner's Retry: wakes live updates now and shows the retry until its outcome.
+    pub fn retry_live(&mut self, cx: &mut Context<Self>) {
+        let Some(retry) = self.live_retry.clone() else {
+            return;
+        };
+        let Some(round) = self.retry_feedback.start() else {
+            return;
+        };
+        app_base::diagnostics::record("live: retry from the banner".to_owned());
+        retry.notify_one();
+        self.retry_feedback_changed(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RETRY_ANSWER_WAIT).await;
+            this.update(cx, |state, cx| {
+                if state.retry_feedback.timed_out(round) {
+                    state.retry_feedback_changed(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn retry_feedback_changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(crate::app_state::AppEvent::Status);
+        cx.notify();
     }
 }
 
@@ -264,9 +399,12 @@ mod tests {
 
     use chrono::Utc;
 
+    use chatsvc::LiveTrouble;
+
     use super::{
-        BannerKind, BannerTiming, CONNECTING_SHOW_AFTER, MIN_VISIBLE, SHOW_AFTER, back_to_home,
-        banner_kind, banner_text, leave_label,
+        BannerKind, BannerTiming, CONNECTING_SHOW_AFTER, MIN_VISIBLE, RetryFeedback, RetryPhase,
+        SHOW_AFTER, back_to_home, banner_kind, banner_text, leave_label, names_other_account,
+        show_retry,
     };
 
     use crate::backend::{ConnectionState, LiveState};
@@ -293,6 +431,93 @@ mod tests {
         assert!(leave_label(BannerKind::SignIn, &orgs).is_none());
         assert!(back_to_home(&orgs).is_none());
     }
+    #[test]
+    fn a_retry_runs_until_live_updates_answer() {
+        let mut retry = RetryFeedback::default();
+        let round = retry.start().expect("first click starts");
+        assert_eq!(retry.phase(), RetryPhase::Retrying);
+        // A second click while it runs is not a new retry.
+        assert_eq!(retry.start(), None);
+        // Statuses that are no outcome leave it running.
+        assert!(!retry.live(LiveState::Connecting));
+        assert!(!retry.live(LiveState::Reconnecting));
+        assert!(retry.live(LiveState::Live));
+        assert_eq!(retry.phase(), RetryPhase::Connected);
+        // The timer of the finished round changes nothing.
+        assert!(!retry.timed_out(round));
+        retry.banner_gone();
+        assert_eq!(retry.phase(), RetryPhase::Idle);
+    }
+
+    #[test]
+    fn a_failed_retry_names_why_and_can_run_again() {
+        let mut retry = RetryFeedback::default();
+        retry.start();
+        assert!(retry.trouble(LiveTrouble::Network));
+        assert_eq!(
+            retry.phase(),
+            RetryPhase::Failed(Some(LiveTrouble::Network))
+        );
+        // Later failures without a click do not replace the shown outcome.
+        assert!(!retry.trouble(LiveTrouble::Closed));
+        let again = retry.start().expect("a failed retry can run again");
+        assert!(retry.trouble(LiveTrouble::SignIn));
+        assert_eq!(retry.phase(), RetryPhase::Failed(Some(LiveTrouble::SignIn)));
+        assert!(!retry.timed_out(again));
+    }
+
+    #[test]
+    fn a_retry_without_an_answer_times_out_only_in_its_own_round() {
+        let mut retry = RetryFeedback::default();
+        let first = retry.start().unwrap();
+        assert!(retry.live(LiveState::Live));
+        retry.banner_gone();
+        let second = retry.start().unwrap();
+        assert!(!retry.timed_out(first));
+        assert_eq!(retry.phase(), RetryPhase::Retrying);
+        assert!(retry.timed_out(second));
+        assert_eq!(retry.phase(), RetryPhase::Failed(None));
+    }
+
+    #[test]
+    fn the_banner_shows_the_retry_and_its_outcome() {
+        let base = || banner_text(BannerKind::Reconnecting, None);
+        let mut retrying = base();
+        show_retry(
+            &mut retrying,
+            BannerKind::Reconnecting,
+            RetryPhase::Retrying,
+        );
+        assert!(retrying.busy);
+        assert!(retrying.action.is_some());
+        assert_ne!(retrying.action, base().action);
+
+        let mut failed = base();
+        show_retry(
+            &mut failed,
+            BannerKind::Reconnecting,
+            RetryPhase::Failed(Some(LiveTrouble::Token)),
+        );
+        assert!(!failed.busy);
+        assert_eq!(failed.action, base().action);
+        assert!(failed.detail.is_some());
+
+        let mut connected = base();
+        show_retry(
+            &mut connected,
+            BannerKind::Reconnecting,
+            RetryPhase::Connected,
+        );
+        assert_eq!(connected.action, None);
+        assert_ne!(connected.text, base().text);
+
+        // Other banners keep their own text and button.
+        let sign_in = banner_text(BannerKind::SignIn, None);
+        let mut shown = sign_in.clone();
+        show_retry(&mut shown, BannerKind::SignIn, RetryPhase::Retrying);
+        assert_eq!(shown, sign_in);
+    }
+
     #[test]
     fn a_short_bad_state_never_shows() {
         let mut timing = BannerTiming::default();

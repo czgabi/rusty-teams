@@ -1649,7 +1649,7 @@ impl Render for AppShell {
                 render_connection_banner(
                     banner,
                     cx.listener(|this, _, _, cx| {
-                        this.state.update(cx, |state, _| {
+                        this.state.update(cx, |state, cx| {
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             {
                                 let signing_in = matches!(
@@ -1669,7 +1669,15 @@ impl Render for AppShell {
                             if crate::windows_guest_sign_in::raise() {
                                 return;
                             }
-                            state.retry_live();
+                            // The home session needs a sign-in again: Teams web asks for it in
+                            // its own window.
+                            #[cfg(windows)]
+                            if state.connection == crate::backend::ConnectionState::LoginRequired
+                                && crate::windows_guest_sign_in::show_home_sign_in()
+                            {
+                                return;
+                            }
+                            state.retry_live(cx);
                         })
                     }),
                     cx.listener(|this, _, _, cx| {

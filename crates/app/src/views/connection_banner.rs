@@ -7,6 +7,7 @@ use super::widgets::icon;
 use crate::connection_banner::BannerText;
 use crate::theme;
 use app_ui_kit::layout::{ISLAND_GAP, RAIL_WIDTH};
+use app_ui_kit::spinner::spinner;
 
 const BANNER_HEIGHT: f32 = 32.;
 const BANNER_TEXT_SIZE: f32 = 12.;
@@ -52,12 +53,26 @@ pub fn render_connection_banner(
             )
         })
         .when_some(banner.action, |row, label| {
-            row.child(
-                banner_button("connection-banner-action", label)
-                    .when(!has_leave, |button| button.ml_auto())
-                    .on_click(on_retry),
-            )
+            let button = banner_button("connection-banner-action", label)
+                .when(!has_leave, |button| button.ml_auto());
+            // A running retry shows it is busy and takes no second click.
+            row.child(if banner.busy {
+                busy_button(button)
+            } else {
+                button.on_click(on_retry)
+            })
         })
+}
+
+fn busy_button(button: Stateful<Div>) -> Stateful<Div> {
+    button
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .cursor_default()
+        .text_color(theme::text_muted())
+        .hover(|button| button)
+        .child(spinner(BANNER_ICON_SIZE))
 }
 
 pub(crate) fn banner_button(id: &'static str, label: String) -> Stateful<Div> {

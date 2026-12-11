@@ -187,6 +187,7 @@ pub struct AppState {
     pub bot_apps_pending: HashSet<String>,
     pub notice: Option<Notice>,
     pub connection_banner: crate::connection_banner::BannerTiming,
+    pub retry_feedback: crate::connection_banner::RetryFeedback,
     pub live_retry: Option<Arc<tokio::sync::Notify>>,
     pub notice_count: u64,
     pub followed_presence: Vec<crate::presence_follow::FollowedPerson>,
@@ -425,6 +426,7 @@ impl AppState {
             bot_apps_pending: HashSet::new(),
             notice: None,
             connection_banner: Default::default(),
+            retry_feedback: Default::default(),
             live_retry: None,
             notice_count: 0,
             followed_presence: Vec::new(),
@@ -1889,8 +1891,16 @@ impl AppState {
                     return;
                 }
                 self.live = live;
+                if self.retry_feedback.live(live) {
+                    self.retry_feedback_changed(cx);
+                }
                 self.refresh_connection_banner(cx);
                 cx.emit(AppEvent::Status);
+            }
+            BackendEvent::LiveTrouble(trouble) => {
+                if self.retry_feedback.trouble(trouble) {
+                    self.retry_feedback_changed(cx);
+                }
             }
             BackendEvent::Orgs(list) => {
                 if !self.take_org_list(list) {

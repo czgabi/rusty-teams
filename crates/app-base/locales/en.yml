@@ -838,6 +838,16 @@ auth:
     personal_account_unsupported: Personal Microsoft accounts are not supported yet. Sign in with a work or school account. The app checks again once a minute.
     live_unavailable: Live updates unavailable
     last_synced: "Last synced %{time}"
+    sign_in_again: Sign-in needed. Teams can no longer renew your session.
+    retrying: Retrying…
+    connected: Connected
+    retry_failed: "Still not connected: %{reason}"
+    reason:
+      sign_in: sign-in needed
+      token: Teams did not renew the session
+      network: Teams cannot be reached
+      closed: the connection was closed
+      no_answer: no answer yet
   email_prompt:
     title: Sign in to Teams
     hint: Enter your email so the app can tell a work or school account from a personal one.

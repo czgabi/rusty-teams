@@ -39,15 +39,28 @@ pub fn install(host: Arc<WebViewTransport>) {
     }
     app_base::runtime::handle().spawn(async move {
         let mut last = (0, GuestSignIn::Idle, false);
+        let mut teams_on_login = false;
         while state.changed().await.is_ok() {
-            let now = {
+            let (now, teams_url) = {
                 let state = state.borrow_and_update();
                 (
-                    state.guest_sign_in_id,
-                    state.guest_sign_in,
-                    state.guest_other_account,
+                    (
+                        state.guest_sign_in_id,
+                        state.guest_sign_in,
+                        state.guest_other_account,
+                    ),
+                    state.urls.get(&session::App::Teams).cloned(),
                 )
             };
+            // Back from Microsoft's sign-in page to Teams: live updates waiting for a sign-in
+            // try again now instead of at their next look.
+            if let Some(url) = teams_url {
+                let on_login = session::is_login_url(&url);
+                if signed_in_again(teams_on_login, &url) {
+                    retry_live();
+                }
+                teams_on_login = on_login;
+            }
             // Every sign-in has its own id, so two ends in a row (e.g. two windows that could
             // not show) are both seen; other host changes repeat the last triple.
             if now != last {
@@ -133,6 +146,30 @@ pub fn note_backend_event(event: &BackendEvent) {
     }
 }
 
+/// Left the sign-in page for the Teams app, as the Teams window does after a sign-in.
+fn signed_in_again(was_on_login: bool, url: &str) -> bool {
+    was_on_login && !session::is_login_url(url) && session::App::Teams.is_app_url(url)
+}
+
+fn retry_live() {
+    if let Ok(slot) = LIVE_RETRY.lock()
+        && let Some(retry) = slot.as_ref()
+    {
+        retry.notify_one();
+    }
+}
+
+/// Shows the Teams window, where Teams web asks the home account to sign in again after it
+/// could no longer renew the session. `false` when the host is not running.
+pub fn show_home_sign_in() -> bool {
+    let Some(host) = HOST.get() else {
+        return false;
+    };
+    app_base::diagnostics::record("sign-in: Teams window shown for the home account".to_owned());
+    host.show_teams();
+    true
+}
+
 /// Brings the guest sign-in window to the front. `false` when none is open.
 pub fn raise() -> bool {
     match HOST.get() {
@@ -189,7 +226,17 @@ pub fn request_guest_sign_in(tenant_id: &str, scope: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{REQUESTING, follows_from};
+    use super::{REQUESTING, follows_from, signed_in_again};
+
+    #[test]
+    fn only_the_way_back_from_the_sign_in_page_retries_live_updates() {
+        let login = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
+        let teams = "https://teams.cloud.microsoft/";
+        assert!(signed_in_again(true, teams));
+        assert!(!signed_in_again(false, teams));
+        assert!(!signed_in_again(true, login));
+        assert!(!signed_in_again(true, "https://example.com/"));
+    }
 
     #[test]
     fn a_requested_window_ignores_ends_of_older_ones() {
