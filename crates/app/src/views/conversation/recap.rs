@@ -44,12 +44,47 @@ pub(super) fn search_input(
 /// (see [`store::Store::recording_events`]).
 type RecordingsKey = (u64, Option<DateTime<Utc>>, u64);
 
+/// Meeting chats whose listing is kept; the one listed longest ago goes first.
+const MAX_LISTED_CHATS: usize = 32;
+
+/// Values kept per conversation id, at most [`MAX_LISTED_CHATS`]: storing one more drops the entry
+/// stored longest ago.
+struct Listed<V> {
+    entries: std::collections::VecDeque<(String, V)>,
+}
+
+impl<V> Default for Listed<V> {
+    fn default() -> Self {
+        Listed {
+            entries: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+impl<V> Listed<V> {
+    fn get(&self, conversation_id: &str) -> Option<&V> {
+        self.entries
+            .iter()
+            .find(|(id, _)| id == conversation_id)
+            .map(|(_, value)| value)
+    }
+
+    fn insert(&mut self, conversation_id: String, value: V) {
+        self.entries.retain(|(id, _)| *id != conversation_id);
+        if self.entries.len() >= MAX_LISTED_CHATS {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((conversation_id, value));
+    }
+}
+
 pub(super) struct RecapState {
     listing: Load<Vec<Occurrence>>,
     /// The walk listing the occurrences; aborted when the view moves on.
     listing_task: Option<tokio::task::AbortHandle>,
-    /// Occurrences listed this session per meeting chat, kept until a recording event arrives.
-    listed: HashMap<String, (RecordingsKey, Vec<Occurrence>)>,
+    /// Occurrences listed this session per meeting chat, kept until a recording event arrives
+    /// (the last [`MAX_LISTED_CHATS`] chats listed).
+    listed: Listed<(RecordingsKey, Vec<Occurrence>)>,
     selected: usize,
     details: Load<RecordingDetails>,
     transcript: Load<Vec<TranscriptTurn>>,
@@ -65,7 +100,7 @@ impl Default for RecapState {
         RecapState {
             listing: Load::Loading,
             listing_task: None,
-            listed: HashMap::new(),
+            listed: Listed::default(),
             selected: 0,
             details: Load::Loading,
             transcript: Load::Loading,
@@ -760,4 +795,27 @@ fn expiry_days(
         .iter()
         .map(|(message_id, expires_at)| (message_id.clone(), days_until_expiry(*expires_at, now)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Listed, MAX_LISTED_CHATS};
+
+    #[test]
+    fn the_listing_cache_keeps_the_chats_listed_last() {
+        let mut listed = Listed::default();
+        for index in 0..=MAX_LISTED_CHATS {
+            listed.insert(format!("chat-{index}"), index);
+        }
+        assert_eq!(listed.entries.len(), MAX_LISTED_CHATS);
+        assert_eq!(listed.get("chat-0"), None);
+        assert_eq!(listed.get("chat-1"), Some(&1));
+
+        // Listing a chat again makes it the newest entry, so it outlives the ones listed before.
+        listed.insert("chat-1".to_owned(), 100);
+        listed.insert("another".to_owned(), 0);
+        assert_eq!(listed.entries.len(), MAX_LISTED_CHATS);
+        assert_eq!(listed.get("chat-1"), Some(&100));
+        assert_eq!(listed.get("chat-2"), None);
+    }
 }

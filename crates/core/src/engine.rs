@@ -167,6 +167,10 @@ pub struct SyncEngine<R: Remote = Graph> {
     pub(crate) chat_paging: Mutex<ChatPaging>,
     pub(crate) locally_hidden_lock: Mutex<()>,
     pub(crate) bot_partners: Mutex<crate::bot_partners::BotPartners>,
+    /// Per chat, the older-page links read since an older page last yielded a message, with the
+    /// link stored when the load ended: a link back to one is a cycle, also when it spans several
+    /// scrolls. Dropped on progress, and not used once another sync changed the stored link.
+    older_links_read: Mutex<HashMap<String, (Option<String>, HashSet<String>)>>,
 }
 
 impl<R: Remote> SyncEngine<R> {
@@ -209,6 +213,7 @@ impl<R: Remote> SyncEngine<R> {
             chat_paging,
             locally_hidden_lock: Mutex::new(()),
             bot_partners: Mutex::default(),
+            older_links_read: Mutex::default(),
         }
     }
 
@@ -297,8 +302,47 @@ impl<R: Remote> SyncEngine<R> {
         if self.store.sync_state(conversation_id)?.is_none() {
             self.fetch_newer(conversation_id).await?;
         }
+        // A cycle of pages without a message can be longer than one call walks: remember the links
+        // read until a page yields something, so a later scroll ends it instead of walking it again.
+        let cursor = |engine: &Self| -> Result<Option<String>> {
+            Ok(engine
+                .store
+                .sync_state(conversation_id)?
+                .and_then(|state| state.older_cursor))
+        };
+        let read = self
+            .older_links_read
+            .lock()
+            .unwrap()
+            .remove(conversation_id);
+        let current = cursor(self)?;
+        let mut seen_links = read
+            .filter(|(left_at, _)| *left_at == current)
+            .map(|(_, links)| links)
+            .unwrap_or_default();
+        let result = self
+            .load_older_rounds(conversation_id, &conversation, &mut seen_links)
+            .await;
+        let progressed = result.as_ref().is_ok_and(|records| !records.is_empty());
+        if !progressed
+            && !seen_links.is_empty()
+            && let Ok(left_at) = cursor(self)
+        {
+            self.older_links_read
+                .lock()
+                .unwrap()
+                .insert(conversation_id.to_owned(), (left_at, seen_links));
+        }
+        result
+    }
+
+    async fn load_older_rounds(
+        &self,
+        conversation_id: &str,
+        conversation: &Conversation,
+        seen_links: &mut HashSet<String>,
+    ) -> Result<Vec<MessageRecord>> {
         // A page can hold only events we do not show; walk on so one call yields something.
-        let mut seen_links = HashSet::new();
         for _ in 0..MAX_EMPTY_OLDER_PAGES {
             let state = self.store.sync_state(conversation_id)?.unwrap_or_default();
             if !state.has_more {
@@ -306,7 +350,7 @@ impl<R: Remote> SyncEngine<R> {
             }
             let records = match conversation {
                 Conversation::Chat => {
-                    self.load_older_chat(conversation_id, state.clone(), &mut seen_links)
+                    self.load_older_chat(conversation_id, state.clone(), seen_links)
                         .await?
                 }
                 Conversation::Channel { .. } => {
@@ -527,7 +571,18 @@ impl<R: Remote> SyncEngine<R> {
         state: SyncState,
         seen_links: &mut HashSet<String>,
     ) -> Result<Vec<MessageRecord>> {
-        let (walked, page) = self.older_chat_page(conversation_id, &state).await?;
+        let (walked, page) = match self
+            .older_chat_page(conversation_id, &state, seen_links)
+            .await
+        {
+            Ok(found) => found,
+            Err(error) if state.older_cursor.is_some() && is_stale_link(&error) => {
+                self.drop_older_link(conversation_id, &state, &error)?;
+                seen_links.clear();
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(link) = &state.older_cursor {
             seen_links.insert(link.clone());
         }
@@ -585,30 +640,61 @@ impl<R: Remote> SyncEngine<R> {
                 },
             )?;
         }
-        // Pages walked from the newest also hold messages loaded before: return what lies before
-        // the boundary, and at it only what this page added (two messages can share a time).
+        // The view already shows every stored message (it reads the cache before asking for a
+        // page): return only what this load added, at or before the boundary (two messages can
+        // share a time). Pages walked from the newest, rows kept as newer and rows a catch-up
+        // stored before are not new to it.
         let added: HashSet<&str> = delta
             .added
             .iter()
             .map(|record| record.message_id.as_str())
             .collect();
         records.retain(|record| {
-            state.oldest_loaded.is_none_or(|oldest| {
-                record.created_at < oldest
-                    || (record.created_at == oldest && added.contains(record.message_id.as_str()))
-            })
+            added.contains(record.message_id.as_str())
+                && state
+                    .oldest_loaded
+                    .is_none_or(|oldest| record.created_at <= oldest)
         });
         Ok(sorted(records))
+    }
+
+    /// The service no longer answers the stored older-page link (it expires): forget it and keep
+    /// the history open, so the next round walks from the newest page instead.
+    fn drop_older_link(
+        &self,
+        conversation_id: &str,
+        state: &SyncState,
+        error: &Error,
+    ) -> Result<()> {
+        log::debug!(
+            "chat history: stored older-page link refused, walking from the newest page ({})",
+            error_status(error).unwrap_or_default()
+        );
+        let latest = self.store.sync_state(conversation_id)?.unwrap_or_default();
+        if latest.older_cursor == state.older_cursor {
+            self.store.set_sync_state(
+                conversation_id,
+                &SyncState {
+                    older_cursor: None,
+                    has_more: true,
+                    ..latest
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// The page behind the stored older-page link. State stored before chats kept the link has
     /// none: walk from the newest page to the first page reaching past the oldest loaded message.
     /// Returns the items of the pages walked past (newest first; they can hold old messages
-    /// edited since, so they are stored too) and the page found.
+    /// edited since, so they are stored too) and the page found. A walk that reaches its page cap
+    /// first returns the last page read: its link is stored, so the next round goes on from there.
+    /// The links walked are added to `seen_links`, which starts afresh for a walk.
     async fn older_chat_page(
         &self,
         conversation_id: &str,
         state: &SyncState,
+        seen_links: &mut HashSet<String>,
     ) -> Result<(Vec<Message>, RemotePage)> {
         if let Some(link) = state.older_cursor.as_deref() {
             let page = self
@@ -618,7 +704,7 @@ impl<R: Remote> SyncEngine<R> {
             return Ok((Vec::new(), page));
         }
         let mut walked = Vec::new();
-        let mut seen_links = HashSet::new();
+        seen_links.clear();
         let mut page = self
             .remote
             .chat_messages(conversation_id, None, self.config.page_size)
@@ -777,6 +863,20 @@ impl<R: Remote> SyncEngine<R> {
 
     pub(crate) fn report(&self, message: String) {
         let _ = self.events.send(CoreEvent::Error { message });
+    }
+}
+
+/// A client error (4xx) for an older-page link: the service no longer answers it, so asking again
+/// cannot help. Not sign-in (401), throttling (429) or a timeout (408), nor a network failure.
+fn is_stale_link(error: &Error) -> bool {
+    error_status(error)
+        .is_some_and(|status| (400..500).contains(&status) && !matches!(status, 401 | 408 | 429))
+}
+
+fn error_status(error: &Error) -> Option<u16> {
+    match error {
+        Error::Graph(graph::Error::Session(session::Error::Api { status, .. })) => Some(*status),
+        _ => None,
     }
 }
 
