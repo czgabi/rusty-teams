@@ -51,7 +51,13 @@ pub(super) async fn on_stats(
         }
         control.send(CallUpdate::Speakers(speakers));
     }
-    let snapshot = collect_stats(&s.current.peer, &s.layout_plan.screen_share_mids).await;
+    let log_video_out = (s.ticks + 1).is_multiple_of(VIDEO_OUT_EVERY_TICKS);
+    let snapshot = collect_stats(
+        &s.current.peer,
+        &s.layout_plan.screen_share_mids,
+        log_video_out,
+    )
+    .await;
     s.ticks += 1;
     if s.caption_deadline
         .is_some_and(|deadline| Instant::now() >= deadline)
@@ -104,6 +110,11 @@ pub(super) async fn on_stats(
             ),
             Ok(None) => {}
             Err(error) => timeline.record("send limits failed", error.to_string()),
+        }
+    }
+    if log_video_out {
+        for line in s.outbound_video_log.lines(&snapshot.outbound_video) {
+            crate::diagnostics::record_line(&line);
         }
     }
     if s.ticks.is_multiple_of(BLUR_TIMING_EVERY_TICKS)

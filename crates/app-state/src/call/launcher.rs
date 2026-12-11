@@ -36,6 +36,8 @@ impl CallLauncher {
         ringable: bool,
         on_event: impl Fn(EngineEvent) + Send + 'static,
     ) -> Arc<CallLauncher> {
+        // Encoder and outbound video lines of the calling crate go to diagnostics.log.
+        calling::diagnostics::set_line_sink(|line| crate::diagnostics::record(line));
         let launcher = Arc::new(CallLauncher {
             engine: watch::channel(None).0,
             default_camera: Mutex::new(DeviceChoice::SystemDefault),

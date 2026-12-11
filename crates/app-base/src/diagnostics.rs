@@ -25,8 +25,13 @@ const OWN_CRATE_PREFIXES: [&str; 11] = [
     "teams", "browser",
 ];
 
-const WEBRTC_KEPT_MARKERS: [&str; 6] = [
+const WEBRTC_KEPT_MARKERS: [&str; 9] = [
     "MFH264",
+    // Encoder switches and reconfigurations: a hardware encoder that falls back
+    // to software, simulcast layers that are re-created, or a stream reconfigured.
+    "video_encoder_software_fallback_wrapper",
+    "simulcast_encoder_adapter",
+    "video_stream_encoder",
     "AdmProxy",
     "audio_device",
     "core_audio",
@@ -524,6 +529,18 @@ fn is_endpoint_dump(text: &str) -> bool {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn encoder_switch_lines_are_kept() {
+        assert!(keeps_webrtc_line(
+            log::Level::Warn,
+            "(video_encoder_software_fallback_wrapper.cc:300): Encoder falling back to software encoding."
+        ));
+        assert!(keeps_webrtc_line(
+            log::Level::Info,
+            "(video_stream_encoder.cc:1000): ReconfigureEncoder:"
+        ));
+    }
 
     #[test]
     fn hardware_encoder_lines_are_kept() {

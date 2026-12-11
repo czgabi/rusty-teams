@@ -22,6 +22,25 @@ pub struct SdpSummary {
     pub lines: Vec<SdpLine>,
 }
 
+/// Writes one line into the app's diagnostics log. The calling crate has no
+/// logger of its own; the app installs `app_base::diagnostics::record` here.
+type LineSink = fn(&str);
+
+static LINE_SINK: std::sync::OnceLock<LineSink> = std::sync::OnceLock::new();
+
+/// Installs where [`record_line`] writes. Only the first call counts.
+pub fn set_line_sink(sink: LineSink) {
+    let _ = LINE_SINK.set(sink);
+}
+
+/// One line for the diagnostics log. Callers keep user ids and names out of it.
+/// Without an installed sink (tests, examples) the line is dropped.
+pub fn record_line(line: &str) {
+    if let Some(sink) = LINE_SINK.get() {
+        sink(line);
+    }
+}
+
 /// Seconds between two [`StatsSample`]s. The interval levels cover this span, and the
 /// call report names it.
 pub const STATS_SAMPLE_SECONDS: u32 = 2;

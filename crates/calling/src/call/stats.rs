@@ -33,6 +33,94 @@ pub(super) struct StatsSnapshot {
     pub(super) inbound_audio_streams: Vec<u64>,
     /// All packets the transport received (RTP, RTCP, DTLS), before any stream demux.
     pub(super) transport_packets_received: u64,
+    /// One entry per outbound video RTP stream (one per simulcast rid).
+    pub(super) outbound_video: Vec<OutboundVideo>,
+}
+
+/// The counters of one outbound video stream that tell a stalling encoder apart
+/// from a starved uplink. Only mid, rid and codec facts: no user ids or names.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(super) struct OutboundVideo {
+    pub(super) share: bool,
+    pub(super) mid: String,
+    pub(super) rid: String,
+    pub(super) active: bool,
+    pub(super) encoder: String,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) fps: f64,
+    pub(super) frames_encoded: u32,
+    pub(super) frames_sent: u32,
+    pub(super) key_frames_encoded: u32,
+    pub(super) pli_count: u32,
+    pub(super) fir_count: u32,
+    /// Seconds, summed over all encoded frames.
+    pub(super) total_encode_time: f64,
+    pub(super) limitation: String,
+}
+
+/// Turns the outbound video counters of two samples into diagnostics lines.
+/// A stream seen for the first time counts from zero, so its first line shows
+/// the totals so far.
+#[derive(Debug, Default)]
+pub(super) struct OutboundVideoLog {
+    last: std::collections::HashMap<(String, String), OutboundVideo>,
+}
+
+impl OutboundVideoLog {
+    pub(super) fn lines(&mut self, now: &[OutboundVideo]) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut seen = std::collections::HashMap::new();
+        for stream in now {
+            let key = (stream.mid.clone(), stream.rid.clone());
+            let before = self.last.get(&key).cloned().unwrap_or_default();
+            // A restarted stream resets its counters: count from zero again.
+            let delta = |now: u32, before: u32| now.checked_sub(before).unwrap_or(now);
+            let encoded = delta(stream.frames_encoded, before.frames_encoded);
+            let sent = delta(stream.frames_sent, before.frames_sent);
+            let encode_seconds = if stream.frames_encoded >= before.frames_encoded {
+                stream.total_encode_time - before.total_encode_time
+            } else {
+                stream.total_encode_time
+            };
+            let key_frames = delta(stream.key_frames_encoded, before.key_frames_encoded);
+            let pli = delta(stream.pli_count, before.pli_count);
+            let fir = delta(stream.fir_count, before.fir_count);
+            seen.insert(key, stream.clone());
+            // An inactive layer where nothing moved says nothing new.
+            if !stream.active
+                && encoded == 0
+                && sent == 0
+                && key_frames == 0
+                && pli == 0
+                && fir == 0
+            {
+                continue;
+            }
+            let encode_ms = if encoded > 0 {
+                format!(
+                    "{:.1}",
+                    encode_seconds.max(0.0) * 1000.0 / f64::from(encoded)
+                )
+            } else {
+                "-".to_owned()
+            };
+            lines.push(format!(
+                "calls: video out {} mid={} rid={} active={} impl=\"{}\" {}x{} fps={:.0} encoded+{encoded} sent+{sent} key+{key_frames} pli+{pli} fir+{fir} limit={} encode_ms={encode_ms}",
+                if stream.share { "share" } else { "camera" },
+                stream.mid,
+                if stream.rid.is_empty() { "-" } else { &stream.rid },
+                stream.active,
+                stream.encoder,
+                stream.width,
+                stream.height,
+                stream.fps,
+                stream.limitation,
+            ));
+        }
+        self.last = seen;
+        lines
+    }
 }
 
 impl StatsSnapshot {
@@ -154,7 +242,13 @@ impl ShareReceive {
     }
 }
 
-pub(super) async fn collect_stats(peer: &PeerConnection, share_mids: &[String]) -> StatsSnapshot {
+/// `outbound_video` fills [`StatsSnapshot::outbound_video`]; only the tick that
+/// logs it asks, the others skip the per-stream copies.
+pub(super) async fn collect_stats(
+    peer: &PeerConnection,
+    share_mids: &[String],
+    outbound_video: bool,
+) -> StatsSnapshot {
     let Ok(stats) = peer.get_stats().await else {
         return StatsSnapshot::default();
     };
@@ -240,6 +334,25 @@ pub(super) async fn collect_stats(peer: &PeerConnection, share_mids: &[String]) 
                         .camera_target_bitrate
                         .max(outbound.outbound.target_bitrate as u64);
                 }
+                if outbound_video {
+                    snapshot.outbound_video.push(OutboundVideo {
+                        share: share_mids.contains(&outbound.outbound.mid),
+                        mid: outbound.outbound.mid.clone(),
+                        rid: outbound.outbound.rid.clone(),
+                        active: outbound.outbound.active,
+                        encoder: outbound.outbound.encoder_implementation.clone(),
+                        width: outbound.outbound.frame_width,
+                        height: outbound.outbound.frame_height,
+                        fps: outbound.outbound.frames_per_second,
+                        frames_encoded: outbound.outbound.frames_encoded,
+                        frames_sent: outbound.outbound.frames_sent,
+                        key_frames_encoded: outbound.outbound.key_frames_encoded,
+                        pli_count: outbound.outbound.pli_count,
+                        fir_count: outbound.outbound.fir_count,
+                        total_encode_time: outbound.outbound.total_encode_time,
+                        limitation: format!("{:?}", outbound.outbound.quality_limitation_reason),
+                    });
+                }
                 snapshot.video.outbound_frames_encoded +=
                     u64::from(outbound.outbound.frames_encoded);
                 snapshot.video_senders.push(format!(
@@ -319,7 +432,52 @@ pub(super) async fn collect_stats(peer: &PeerConnection, share_mids: &[String]) 
 
 #[cfg(test)]
 mod tests {
-    use super::{IntervalLevel, SourceEnergy, StatsSnapshot, StreamLevels};
+    use super::{
+        IntervalLevel, OutboundVideo, OutboundVideoLog, SourceEnergy, StatsSnapshot, StreamLevels,
+    };
+
+    #[test]
+    fn outbound_video_lines_show_deltas_per_rid_and_skip_idle_layers() {
+        let mut log = OutboundVideoLog::default();
+        let stream = |rid: &str, active: bool, encoded: u32, key: u32, time: f64| OutboundVideo {
+            mid: "1".into(),
+            rid: rid.into(),
+            active,
+            encoder: "MediaFoundation H264".into(),
+            width: 640,
+            height: 360,
+            fps: 30.0,
+            frames_encoded: encoded,
+            frames_sent: encoded,
+            key_frames_encoded: key,
+            total_encode_time: time,
+            limitation: "None".into(),
+            ..OutboundVideo::default()
+        };
+        log.lines(&[
+            stream("h", true, 100, 1, 0.2),
+            stream("l", false, 0, 0, 0.0),
+        ]);
+        let lines = log.lines(&[
+            stream("h", true, 250, 3, 0.5),
+            stream("l", false, 0, 0, 0.0),
+        ]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("camera mid=1 rid=h"), "{}", lines[0]);
+        assert!(
+            lines[0].contains("encoded+150 sent+150 key+2"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains("encode_ms=2.0"), "{}", lines[0]);
+        // A restarted stream counts from zero instead of underflowing.
+        let lines = log.lines(&[stream("h", true, 10, 1, 0.01)]);
+        assert!(
+            lines[0].contains("encoded+10 sent+10 key+1"),
+            "{}",
+            lines[0]
+        );
+    }
 
     fn reading(energy: f64, duration: f64) -> Option<SourceEnergy> {
         Some(SourceEnergy { energy, duration })
