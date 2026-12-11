@@ -82,7 +82,7 @@
       refreshError = 'interaction_required: Teams web asks to sign in again';
     }
     // An earlier refusal (e.g. MFA) is what the app acts on, so a later error does not replace it.
-    const refused = () => /invalid_grant|interaction_required/.test(refreshError || '');
+    const refused = () => /invalid_grant|interaction_required|login_required|consent_required/.test(refreshError || '');
     for (const refreshToken of token ? [] : refreshTokens) {
       const form = new URLSearchParams({
         client_id: refreshToken.clientId, grant_type: 'refresh_token', refresh_token: refreshToken.secret,

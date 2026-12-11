@@ -14,7 +14,10 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, client_async_tls_with_c
 
 use super::RealtimeConfig;
 use super::callback::{CallbackReply, decode_callback};
-use super::event::{RealtimeEvent, StatusEvent, StatusKind, decode_payload};
+use super::event::{
+    CONNECT_FAILED, RealtimeEvent, StatusEvent, StatusKind, TOKEN_FAILED, TOKEN_REFUSED,
+    decode_payload,
+};
 use super::host::ic3_scope;
 use super::liveness::Liveness;
 use super::runner::CallbackPipes;
@@ -34,6 +37,12 @@ const REREGISTER_AFTER: Duration = Duration::from_secs(40 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const ADDRESS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// After Microsoft refused the token's renewal and one reload did not help, the socket waits for
+/// the user's sign-in (the retry signal) and only looks again this rarely on its own.
+const REFUSED_RECHECK: Duration = Duration::from_secs(5 * 60);
+/// How long the quiet recovery (one reload of the app tabs) looks for a renewed token.
+const RECOVERY_WAIT: Duration = Duration::from_secs(60);
+const RECOVERY_POLL: Duration = Duration::from_secs(3);
 const ACTIVITY_DEBOUNCE: Duration = Duration::from_secs(1);
 const ACTIVITY_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 const CALLBACK_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -333,6 +342,8 @@ pub(super) struct NativeTrouter {
     force_refresh: bool,
     retry: u32,
     retry_signal: Option<Arc<Notify>>,
+    /// The last token lookup was refused for good: wait for a sign-in, not the backoff.
+    refused: bool,
     ack_counter: u64,
     surl: String,
     registered_at: Option<Instant>,
@@ -380,6 +391,7 @@ impl NativeTrouter {
             force_refresh: false,
             retry: 0,
             retry_signal,
+            refused: false,
             ack_counter: 0,
             surl: String::new(),
             registered_at: None,
@@ -403,6 +415,34 @@ impl NativeTrouter {
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| session::Error::Cdp("token lookup gave no text".into()))
+    }
+
+    /// [`NativeTrouter::token`], with one quiet recovery when Microsoft refused to renew the
+    /// home account's session: the app tabs reload once (Teams web may renew it on a fresh load,
+    /// e.g. after a long sleep), then the lookup repeats for a while. A refusal that outlives
+    /// that marks the trouter `refused` until a token comes back.
+    pub(super) async fn token_or_recover(&mut self) -> session::Result<String> {
+        let mut outcome = self.token().await;
+        if let Err(error) = &outcome
+            && error.refresh_refused()
+            && self.session.reload_for_refusal(&ic3_scope()).await
+        {
+            let deadline = tokio::time::Instant::now() + RECOVERY_WAIT;
+            while tokio::time::Instant::now() < deadline {
+                sleep(RECOVERY_POLL).await;
+                outcome = self.token().await;
+                if outcome.is_ok() {
+                    break;
+                }
+            }
+        }
+        // A guest tenant renews with the account's tokens: when the home session waits for a
+        // sign-in, the guest's lookups fail too, with or without a refusal of their own.
+        let home_refused = self.session.tenant().is_some() && self.session.needs_sign_in();
+        self.refused = outcome
+            .as_ref()
+            .is_err_and(|error| error.refresh_refused() || home_refused);
+        outcome
     }
 
     pub(super) async fn run(mut self, mut stop: oneshot::Receiver<oneshot::Sender<()>>) {
@@ -433,8 +473,11 @@ impl NativeTrouter {
                         self.forward(&status_payload("disconnected", reason));
                     }
                     // A caller waits for proof: the new socket gives it, so connect at once.
+                    let refused = self.refused;
                     let delay = if reason == NO_PROOF {
                         Duration::ZERO
+                    } else if refused {
+                        REFUSED_RECHECK
                     } else {
                         self.retry += 1;
                         Duration::from_secs(1u64 << self.retry.min(5)).min(MAX_BACKOFF)
@@ -454,8 +497,15 @@ impl NativeTrouter {
                                 None => std::future::pending().await,
                             }
                         } => self.retry = 0,
-                        // Someone waits for proof: reconnect now, the new socket gives it.
-                        _ = self.liveness.asked() => self.retry = 0,
+                        // Someone waits for proof: reconnect now, the new socket gives it. Not
+                        // while the session waits for a sign-in: the token would be refused again.
+                        _ = async {
+                            if refused {
+                                std::future::pending().await
+                            } else {
+                                self.liveness.asked().await
+                            }
+                        } => self.retry = 0,
                         _ = self.output.closed() => return,
                     }
                 }
@@ -464,12 +514,17 @@ impl NativeTrouter {
     }
 
     async fn connect(&mut self) -> Result<Connection, Option<oneshot::Sender<()>>> {
-        let token = match self.token().await {
+        let token = match self.token_or_recover().await {
             Ok(token) => token,
             Err(error) => {
+                let prefix = if self.refused {
+                    TOKEN_REFUSED
+                } else {
+                    TOKEN_FAILED
+                };
                 self.forward(&status_payload(
                     "disconnected",
-                    &format!("token_failed: {}", short(&error.to_string())),
+                    &format!("{prefix}: {}", short(&error.to_string())),
                 ));
                 return Err(None);
             }
@@ -486,12 +541,15 @@ impl NativeTrouter {
             Ok(Err(error)) => {
                 self.forward(&status_payload(
                     "disconnected",
-                    &format!("connect_failed: {}", short(&error.to_string())),
+                    &format!("{CONNECT_FAILED}: {}", short(&error.to_string())),
                 ));
                 return Err(None);
             }
             Err(_) => {
-                self.forward(&status_payload("disconnected", "connect_failed: timed out"));
+                self.forward(&status_payload(
+                    "disconnected",
+                    &format!("{CONNECT_FAILED}: timed out"),
+                ));
                 return Err(None);
             }
         };

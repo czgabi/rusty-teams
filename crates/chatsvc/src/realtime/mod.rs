@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 
 pub use callback::{CallbackReplier, TrouterCallback};
 pub use event::{
-    EventKind, MessageEvent, PresenceUpdate, RealtimeEvent, StatusEvent, StatusKind,
+    EventKind, LiveTrouble, MessageEvent, PresenceUpdate, RealtimeEvent, StatusEvent, StatusKind,
     TrouterEndpoint, TypingEvent, decode_payload,
 };
 pub use host::{DEFAULT_TROUTER_HOST, PERSONAL_TROUTER_HOST, is_trouter_host};
@@ -153,7 +153,7 @@ impl Realtime {
                 resend.clone(),
                 liveness.clone(),
             );
-            trouter.token().await?;
+            trouter.token_or_recover().await?;
             tokio::spawn(trouter.run(stop_receiver))
         } else {
             let script = runner::PageScript::new(&config);

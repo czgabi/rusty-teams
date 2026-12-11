@@ -53,8 +53,25 @@ impl Error {
     }
 }
 
+/// Error codes of Microsoft's token endpoint (and MSAL) that only a sign-in by the user can
+/// answer: MFA or Conditional Access (`interaction_required`, e.g. AADSTS50076/50079), an ended
+/// session (`login_required`, e.g. AADSTS50058), consent (`consent_required`), and a refresh
+/// token that is expired or revoked (`invalid_grant`, e.g. AADSTS70043/700082).
+const SIGN_IN_CODES: [&str; 4] = [
+    "invalid_grant",
+    "interaction_required",
+    "login_required",
+    "consent_required",
+];
+
+/// Whether a token refresh failure, as the page or Microsoft words it, needs the user to sign in
+/// again: no reload or retry can renew the session.
+pub fn needs_sign_in(reason: &str) -> bool {
+    SIGN_IN_CODES.iter().any(|code| reason.contains(code))
+}
+
 pub(crate) fn is_refusal(reason: &str) -> bool {
-    reason.contains("invalid_grant") || reason.contains("interaction_required")
+    needs_sign_in(reason)
 }
 
 #[cfg(test)]
@@ -93,6 +110,41 @@ mod tests {
         ));
         assert!(!refused(" [teams: https://teams.cloud.microsoft/]"));
         assert!(!Error::LoginRequired("x".into()).refresh_refused());
+    }
+
+    #[test]
+    fn every_code_that_wants_the_user_counts_as_needing_sign_in() {
+        for reason in [
+            "teams: interaction_required: AADSTS50076: multi-factor authentication",
+            "teams: interaction_required: Teams web asks to sign in again",
+            "teams: login_required: AADSTS50058: no session",
+            "teams: consent_required: AADSTS65001",
+            "teams: invalid_grant: AADSTS70043: the refresh token has expired",
+            "teams: invalid_grant: AADSTS700082",
+        ] {
+            assert!(needs_sign_in(reason), "{reason}");
+        }
+        for reason in [
+            "teams: timeout",
+            "teams: TypeError: Failed to fetch",
+            "teams: the app is not granted https://ic3.teams.office.com/.default",
+            "teams: HTTP 503: temporarily_unavailable",
+            "",
+        ] {
+            assert!(!needs_sign_in(reason), "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_logged_ic3_refusal_needs_a_sign_in() {
+        let error = Error::NoFreshToken {
+            scope: "https://ic3.teams.office.com/Teams.AccessAsUser.All".into(),
+            detail: " (token refresh failed in teams: interaction_required: Teams web asks to \
+                     sign in again) [teams: page visible]"
+                .into(),
+        };
+        assert!(error.refresh_refused());
+        assert!(error.to_string().starts_with("no fresh token for "));
     }
 
     #[test]

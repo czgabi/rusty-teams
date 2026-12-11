@@ -130,9 +130,9 @@ pub use reactions::{
 };
 pub use read_horizon::ReadHorizon;
 pub use realtime::{
-    CallbackReplier, Confirmed, EventKind, InstanceNames, Liveness, MessageEvent, PresenceUpdate,
-    Realtime, RealtimeConfig, RealtimeEvent, StatusEvent, StatusKind, TrouterCallback,
-    TrouterEndpoint, TypingEvent,
+    CallbackReplier, Confirmed, EventKind, InstanceNames, LiveTrouble, Liveness, MessageEvent,
+    PresenceUpdate, Realtime, RealtimeConfig, RealtimeEvent, StatusEvent, StatusKind,
+    TrouterCallback, TrouterEndpoint, TypingEvent,
 };
 pub use recap::{
     Attendance, AttendanceRecord, Occurrence, Recap, RecordingDetails, TranscriptFormat,

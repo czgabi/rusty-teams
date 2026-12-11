@@ -60,6 +60,47 @@ pub struct StatusEvent {
     pub detail: String,
 }
 
+/// The detail prefix of a lost connection whose token Microsoft refused to renew: only a
+/// sign-in helps, so the socket waits for one instead of retrying.
+pub const TOKEN_REFUSED: &str = "token_refused";
+pub(crate) const TOKEN_FAILED: &str = "token_failed";
+pub(crate) const CONNECT_FAILED: &str = "connect_failed";
+
+/// What stands between the app and live updates, as a status says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveTrouble {
+    /// The session needs the user to sign in again.
+    SignIn,
+    /// The page gave no token, for a reason a later try may not have.
+    Token,
+    /// The Trouter host could not be reached.
+    Network,
+    /// The connection was closed or broke off.
+    Closed,
+}
+
+impl StatusEvent {
+    /// Why live updates stopped; `None` for a status that is not a loss.
+    pub fn trouble(&self) -> Option<LiveTrouble> {
+        match self.kind {
+            StatusKind::Connected | StatusKind::MessageLoss => None,
+            StatusKind::Disconnected | StatusKind::Error => Some(trouble_of(&self.detail)),
+        }
+    }
+}
+
+fn trouble_of(detail: &str) -> LiveTrouble {
+    if detail.starts_with(TOKEN_REFUSED) {
+        LiveTrouble::SignIn
+    } else if detail.starts_with(TOKEN_FAILED) {
+        LiveTrouble::Token
+    } else if detail.starts_with(CONNECT_FAILED) {
+        LiveTrouble::Network
+    } else {
+        LiveTrouble::Closed
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresenceUpdate {
     pub user_id: String,
@@ -269,6 +310,32 @@ fn bounded(value: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_connection_names_what_stands_in_the_way() {
+        let status = |kind, detail: &str| StatusEvent {
+            kind,
+            detail: detail.into(),
+        };
+        let lost = |detail: &str| status(StatusKind::Disconnected, detail).trouble();
+        assert_eq!(
+            lost(
+                "token_refused: no fresh token for s (token refresh failed in teams: interaction_required)"
+            ),
+            Some(LiveTrouble::SignIn)
+        );
+        assert_eq!(
+            lost("token_failed: no fresh token for s"),
+            Some(LiveTrouble::Token)
+        );
+        assert_eq!(
+            lost("connect_failed: timed out"),
+            Some(LiveTrouble::Network)
+        );
+        assert_eq!(lost("closed_by_server"), Some(LiveTrouble::Closed));
+        assert_eq!(status(StatusKind::Connected, "").trouble(), None);
+        assert_eq!(status(StatusKind::MessageLoss, "").trouble(), None);
+    }
 
     #[test]
     fn decodes_message_event() {

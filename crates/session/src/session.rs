@@ -104,6 +104,11 @@ pub struct Session {
     /// lookups that were already waiting for the tab then take that answer instead of asking the
     /// page again: they queue on one tab, and each answer costs the page a refused token request.
     refusals: Arc<std::sync::Mutex<HashMap<String, (Instant, String)>>>,
+    /// Scopes whose refresh Microsoft refused for the home account and for which the app tabs
+    /// were already reloaded once. Until that scope finds a token again only a sign-in helps, so
+    /// nothing reloads again for it. Shared with the account's guest-tenant sessions, which use
+    /// the same account tokens and only read it.
+    refusal_reloads: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 impl Session {
@@ -139,6 +144,7 @@ impl Session {
             no_token_until: Arc::default(),
             token_waits: Arc::default(),
             refusals: Arc::default(),
+            refusal_reloads: Arc::default(),
         })
     }
 
@@ -341,6 +347,7 @@ impl Session {
         scope: &Scope,
     ) -> Result<(Vec<ApiResponse>, Path)> {
         let results = self.find_token_and_run(requests, scope).await?;
+        self.forget_refusal(scope);
         self.no_token_until
             .lock()
             .unwrap()
@@ -393,7 +400,15 @@ impl Session {
         }
         // A guest tenant's refusal does not heal by waiting, and a reload would reload the home org's tabs.
         let refused_guest = self.refused_in_tenant(&search);
-        if !refused_guest {
+        // A home refusal gets one reload (Teams web may renew the session itself on a fresh
+        // load); after that only a sign-in helps, and reloading again would loop.
+        let home_refused = self.tenant.is_none()
+            && search
+                .refresh_error
+                .as_deref()
+                .is_some_and(crate::error::is_refusal);
+        let reload_spent = home_refused && self.refusal_reloaded(scope);
+        if !refused_guest && !reload_spent {
             // One caller per scope reloads and waits; the rest queue here, then see its result or the cooldown.
             let turn = self
                 .token_waits
@@ -431,6 +446,9 @@ impl Session {
             if !cooling_down {
                 if let Some(trace) = trace::current() {
                     trace.set_phase(Phase::TokenReload);
+                }
+                if home_refused {
+                    self.note_refusal_reload(scope);
                 }
                 self.reload_all().await;
                 let deadline = Instant::now() + self.config.token_wait;
@@ -673,10 +691,59 @@ impl Session {
         }
     }
 
+    /// `scope` found a token: earlier refusals of it no longer count.
     pub(crate) fn forget_refusal(&self, scope: &Scope) {
         if self.tenant.is_some() {
             self.refusals.lock().unwrap().remove(&scope.to_string());
+        } else {
+            self.refusal_reloads
+                .lock()
+                .unwrap()
+                .remove(&scope.to_string());
         }
+    }
+
+    fn refusal_reloaded(&self, scope: &Scope) -> bool {
+        self.refusal_reloads
+            .lock()
+            .unwrap()
+            .contains(&scope.to_string())
+    }
+
+    fn note_refusal_reload(&self, scope: &Scope) {
+        self.refusal_reloads
+            .lock()
+            .unwrap()
+            .insert(scope.to_string());
+    }
+
+    /// The quiet recovery after Microsoft refused the home account's refresh of `scope`: reloads
+    /// the app tabs once, so Teams web can renew the session itself on a fresh load (as it does
+    /// after a long sleep). `false` without reloading when this is a guest tenant's session (its
+    /// refusal has its own sign-in) or the tabs were already reloaded for this refusal: then
+    /// only a sign-in helps. Lookups that find a token for `scope` again re-arm it.
+    pub async fn reload_for_refusal(&self, scope: &Scope) -> bool {
+        if self.tenant.is_some() {
+            return false;
+        }
+        if !self
+            .refusal_reloads
+            .lock()
+            .unwrap()
+            .insert(scope.to_string())
+        {
+            return false;
+        }
+        self.drop_all().await;
+        self.reload_all().await;
+        true
+    }
+
+    /// Whether Microsoft refused the account's home session and a reload did not bring it back:
+    /// the user has to sign in again. Guest-tenant sessions of the account see the same answer,
+    /// as they renew with the same account tokens.
+    pub fn needs_sign_in(&self) -> bool {
+        !self.refusal_reloads.lock().unwrap().is_empty()
     }
 
     /// The refusal of `scope` noted at or after `asked`. Keyed by the whole scope: another scope
@@ -882,6 +949,29 @@ mod tests {
         assert_eq!(tenant_of(&home), Value::Null);
         assert_eq!(tenant_of(&guest), json!("aaaa-guest"));
         assert_eq!(home.tenant(), None);
+    }
+
+    #[tokio::test]
+    async fn a_home_refusal_reloads_once_until_its_scope_finds_a_token_again() {
+        let home =
+            Session::with_transport(ScriptedTab::answering(vec![]), SessionConfig::default())
+                .await
+                .unwrap();
+        let guest = home.in_tenant("aaaa-01");
+        let scope = Scope::new(crate::IC3, "Teams.AccessAsUser.All");
+        assert!(!home.needs_sign_in());
+        // The guest session's refusal has its own sign-in: it never reloads the home tabs.
+        assert!(!guest.reload_for_refusal(&scope).await);
+        assert!(home.reload_for_refusal(&scope).await);
+        // No second reload for the same refusal: only a sign-in helps now.
+        assert!(!home.reload_for_refusal(&scope).await);
+        assert!(home.needs_sign_in());
+        assert!(guest.needs_sign_in());
+        // The scope found a token again (the user signed in): the next refusal may reload.
+        home.forget_refusal(&scope);
+        assert!(!home.needs_sign_in());
+        assert!(!guest.needs_sign_in());
+        assert!(home.reload_for_refusal(&scope).await);
     }
 
     #[tokio::test]
