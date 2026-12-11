@@ -44,6 +44,12 @@ impl Error {
         self.refused_scope().is_some()
     }
 
+    /// Microsoft refused the account's session as a whole (MFA, ended session, expired refresh
+    /// token): only the user signing in again helps. A scope's missing consent is not that.
+    pub fn needs_sign_in(&self) -> bool {
+        matches!(self, Error::NoFreshToken { detail, .. } if needs_sign_in(detail))
+    }
+
     /// The scope (`<resource>/<name>`) whose refresh token Microsoft refused.
     pub fn refused_scope(&self) -> Option<&str> {
         match self {
@@ -54,15 +60,12 @@ impl Error {
 }
 
 /// Error codes of Microsoft's token endpoint (and MSAL) that only a sign-in by the user can
-/// answer: MFA or Conditional Access (`interaction_required`, e.g. AADSTS50076/50079), an ended
-/// session (`login_required`, e.g. AADSTS50058), consent (`consent_required`), and a refresh
-/// token that is expired or revoked (`invalid_grant`, e.g. AADSTS70043/700082).
-const SIGN_IN_CODES: [&str; 4] = [
-    "invalid_grant",
-    "interaction_required",
-    "login_required",
-    "consent_required",
-];
+/// answer, for the whole account: MFA or Conditional Access (`interaction_required`, e.g.
+/// AADSTS50076/50079), an ended session (`login_required`, e.g. AADSTS50058), and a refresh token
+/// that is expired or revoked (`invalid_grant`, e.g. AADSTS70043/700082).
+const SIGN_IN_CODES: [&str; 3] = ["invalid_grant", "interaction_required", "login_required"];
+/// Missing consent refuses one scope; the account's other scopes still renew.
+const SCOPE_REFUSAL: &str = "consent_required";
 
 /// Whether a token refresh failure, as the page or Microsoft words it, needs the user to sign in
 /// again: no reload or retry can renew the session.
@@ -70,8 +73,9 @@ pub fn needs_sign_in(reason: &str) -> bool {
     SIGN_IN_CODES.iter().any(|code| reason.contains(code))
 }
 
+/// Microsoft refused the refresh for this scope: the account's sign-in or the scope's consent.
 pub(crate) fn is_refusal(reason: &str) -> bool {
-    needs_sign_in(reason)
+    needs_sign_in(reason) || reason.contains(SCOPE_REFUSAL)
 }
 
 #[cfg(test)]
@@ -118,7 +122,6 @@ mod tests {
             "teams: interaction_required: AADSTS50076: multi-factor authentication",
             "teams: interaction_required: Teams web asks to sign in again",
             "teams: login_required: AADSTS50058: no session",
-            "teams: consent_required: AADSTS65001",
             "teams: invalid_grant: AADSTS70043: the refresh token has expired",
             "teams: invalid_grant: AADSTS700082",
         ] {
@@ -133,6 +136,22 @@ mod tests {
         ] {
             assert!(!needs_sign_in(reason), "{reason}");
         }
+    }
+
+    #[test]
+    fn missing_consent_refuses_the_scope_but_not_the_account() {
+        let consent = Error::NoFreshToken {
+            scope: "s".into(),
+            detail: " (token refresh failed in teams: consent_required: AADSTS65001)".into(),
+        };
+        assert!(consent.refresh_refused());
+        assert!(!consent.needs_sign_in());
+        let mfa = Error::NoFreshToken {
+            scope: "s".into(),
+            detail: " (token refresh failed in teams: interaction_required: AADSTS50076)".into(),
+        };
+        assert!(mfa.refresh_refused());
+        assert!(mfa.needs_sign_in());
     }
 
     #[test]

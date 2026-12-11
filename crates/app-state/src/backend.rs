@@ -249,10 +249,16 @@ pub(crate) fn live_start_refused(error: &chatsvc::Error) -> bool {
     matches!(error, chatsvc::Error::Session(inner) if inner.refresh_refused())
 }
 
+/// Live updates could not start because the account needs a sign-in again; the start already
+/// ran the quiet reload. Missing consent for one scope is not that.
+fn live_start_needs_sign_in(error: &chatsvc::Error) -> bool {
+    matches!(error, chatsvc::Error::Session(inner) if inner.needs_sign_in())
+}
+
 /// What a failed start of live updates points at.
 fn start_trouble(error: &chatsvc::Error) -> LiveTrouble {
     match error {
-        _ if live_start_refused(error) => LiveTrouble::SignIn,
+        _ if live_start_needs_sign_in(error) => LiveTrouble::SignIn,
         chatsvc::Error::Session(session::Error::NoFreshToken { .. }) => LiveTrouble::Token,
         _ => LiveTrouble::Network,
     }
@@ -801,7 +807,7 @@ async fn realtime_loop(
                 // Microsoft refused the session's renewal: retrying every few seconds cannot heal
                 // it, a sign-in can, so the app asks for one (#297). A guest org's refusal has its
                 // own path in the sync loop. Any other failure clears the mark.
-                let refused = home && live_start_refused(&error);
+                let refused = home && live_start_needs_sign_in(&error);
                 live_refused.store(refused, Ordering::SeqCst);
                 if refused {
                     let _ = events.send(BackendEvent::Connection(ConnectionState::LoginRequired));
@@ -1137,6 +1143,10 @@ mod tests {
             start_trouble(&token(" [teams: page visible]")),
             LiveTrouble::Token
         );
+        // Missing consent fails the scope; signing in again would not change it.
+        let consent = token(" (token refresh failed in teams: consent_required: AADSTS65001)");
+        assert_eq!(start_trouble(&consent), LiveTrouble::Token);
+        assert!(!live_start_needs_sign_in(&consent));
         assert_eq!(
             start_trouble(&chatsvc::Error::Session(session::Error::Cdp("x".into()))),
             LiveTrouble::Network

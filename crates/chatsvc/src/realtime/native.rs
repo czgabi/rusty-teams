@@ -417,32 +417,44 @@ impl NativeTrouter {
             .ok_or_else(|| session::Error::Cdp("token lookup gave no text".into()))
     }
 
-    /// [`NativeTrouter::token`], with one quiet recovery when Microsoft refused to renew the
-    /// home account's session: the app tabs reload once (Teams web may renew it on a fresh load,
-    /// e.g. after a long sleep), then the lookup repeats for a while. A refusal that outlives
-    /// that marks the trouter `refused` until a token comes back.
+    /// [`NativeTrouter::token`], with the quiet recovery when Microsoft refused the home
+    /// account's session: the app tabs reload once per refusal (Teams web may renew it on a fresh
+    /// load, e.g. after a long sleep), then the lookup repeats for a while. When another lookup
+    /// runs that reload, this one waits for it and looks once more. A refusal that outlives it
+    /// marks the trouter `refused` until a token comes back.
     pub(super) async fn token_or_recover(&mut self) -> session::Result<String> {
         let mut outcome = self.token().await;
         if let Err(error) = &outcome
-            && error.refresh_refused()
-            && self.session.reload_for_refusal(&ic3_scope()).await
+            && error.needs_sign_in()
         {
-            let deadline = tokio::time::Instant::now() + RECOVERY_WAIT;
-            while tokio::time::Instant::now() < deadline {
-                sleep(RECOVERY_POLL).await;
-                outcome = self.token().await;
-                if outcome.is_ok() {
-                    break;
+            if self.session.reload_for_refusal(&ic3_scope()).await {
+                let deadline = tokio::time::Instant::now() + RECOVERY_WAIT;
+                while tokio::time::Instant::now() < deadline {
+                    sleep(RECOVERY_POLL).await;
+                    outcome = self.token().await;
+                    if outcome.is_ok() {
+                        break;
+                    }
                 }
+                if outcome.is_err() {
+                    self.session.refusal_recovery_failed();
+                }
+            } else {
+                // Another lookup's reload ended meanwhile, or the account already waits for a
+                // sign-in: one more look either way.
+                outcome = self.token().await;
             }
         }
-        // A guest tenant renews with the account's tokens: when the home session waits for a
-        // sign-in, the guest's lookups fail too, with or without a refusal of their own.
-        let home_refused = self.session.tenant().is_some() && self.session.needs_sign_in();
-        self.refused = outcome
-            .as_ref()
-            .is_err_and(|error| error.refresh_refused() || home_refused);
+        self.refused = outcome.as_ref().is_err_and(|error| {
+            // Missing consent fails this scope for good, as a sign-in would not change it.
+            error.refresh_refused() || self.session.needs_sign_in()
+        });
         outcome
+    }
+
+    /// Whether the account waits for the user to sign in again, so the loss says so.
+    fn waits_for_sign_in(&self) -> bool {
+        self.refused && self.session.needs_sign_in()
     }
 
     pub(super) async fn run(mut self, mut stop: oneshot::Receiver<oneshot::Sender<()>>) {
@@ -517,7 +529,7 @@ impl NativeTrouter {
         let token = match self.token_or_recover().await {
             Ok(token) => token,
             Err(error) => {
-                let prefix = if self.refused {
+                let prefix = if self.waits_for_sign_in() {
                     TOKEN_REFUSED
                 } else {
                     TOKEN_FAILED
