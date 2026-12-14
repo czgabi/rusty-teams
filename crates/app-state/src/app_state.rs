@@ -1317,6 +1317,7 @@ impl AppState {
     }
 
     pub fn mark_chat_read(&mut self, conversation_id: &str, cx: &mut Context<Self>) {
+        let _span = app_base::diagnostics::slow_span("mark_chat_read");
         if self.keeps_unread(conversation_id) {
             self.keep_unread = None;
         }
@@ -1344,8 +1345,10 @@ impl AppState {
         let chat = self.store.chat(conversation_id).ok().flatten();
         let was_unread = Self::writes_read_horizon(chat.as_ref());
         let last_message_at = chat.and_then(|chat| chat.last_message_at).unwrap_or(now);
-        let _ = self.store.mark_chat_read(conversation_id, now);
-        self.reload_sidebar(cx);
+        match self.store.mark_chat_read(conversation_id, now) {
+            Ok(()) => self.show_chat_read(conversation_id, now, cx),
+            Err(error) => log::warn!("chat read state not saved: {error}"),
+        }
         if let Some(session) = self.personal_session.clone() {
             // A chat that already looked read has no new receipt, but a receipt that failed on
             // an earlier open is still pending. Keep the server value untouched otherwise.
@@ -1399,6 +1402,34 @@ impl AppState {
         }));
     }
 
+    /// Shows a chat read that is already written to the store, without reloading the whole
+    /// sidebar. A background sidebar load that read the store before the write is dropped and
+    /// runs again.
+    fn show_chat_read(
+        &mut self,
+        conversation_id: &str,
+        read_at: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_load.local_change();
+        crate::sidebar_load::mark_chat_read_in(
+            &mut self.sidebar,
+            &mut self.directory,
+            conversation_id,
+            read_at,
+        );
+        cx.emit(AppEvent::Sidebar);
+        cx.notify();
+    }
+
+    /// The channel counterpart of [`Self::show_chat_read`].
+    fn show_channel_read(&mut self, channel_id: &str, cx: &mut Context<Self>) {
+        self.sidebar_load.local_change();
+        crate::sidebar_load::mark_channel_read_in(&mut self.sidebar, channel_id);
+        cx.emit(AppEvent::Sidebar);
+        cx.notify();
+    }
+
     /// Retry receipts that failed while the personal session was unavailable.
     fn resend_pending_receipts(&self, session: &session::Session) {
         let pending: Vec<(String, String)> = self
@@ -1439,8 +1470,10 @@ impl AppState {
         if self.mode.read_only {
             return;
         }
-        let _ = self.store.mark_channel_read(channel_id);
-        self.reload_sidebar(cx);
+        match self.store.mark_channel_read(channel_id) {
+            Ok(()) => self.show_channel_read(channel_id, cx),
+            Err(error) => log::warn!("channel read state not saved: {error}"),
+        }
         if self.mode.demo {
             return;
         }

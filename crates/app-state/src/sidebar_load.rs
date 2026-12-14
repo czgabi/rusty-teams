@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use gpui_kit::*;
 use store::{ChatRecord, MessageImportance, Sidebar, Store};
 
 use crate::app_state::{AppState, Selection};
 use crate::backend::Engine;
-use crate::data;
+use crate::data::{self, Directory};
 
 #[derive(Default)]
 pub struct SidebarLoad {
@@ -38,6 +39,37 @@ pub fn unread_of(engine: Option<&Engine>, chats: &[ChatRecord]) -> Unread {
             importance: data::unread_importance(engine, chats),
         },
         None => Unread::default(),
+    }
+}
+
+/// Clears a chat's unread state in the loaded sidebar, as a reload after the store write would.
+pub(crate) fn mark_chat_read_in(
+    sidebar: &mut Sidebar,
+    directory: &mut Directory,
+    conversation_id: &str,
+    read_at: DateTime<Utc>,
+) {
+    if let Some(chat) = sidebar
+        .chats
+        .iter_mut()
+        .find(|chat| chat.id == conversation_id)
+    {
+        chat.unread = false;
+        chat.last_read_at = Some(read_at);
+    }
+    directory.unread_counts.remove(conversation_id);
+    directory.unread_importance.remove(conversation_id);
+}
+
+/// Clears a channel's unread state in the loaded sidebar, as a reload after the store write would.
+pub(crate) fn mark_channel_read_in(sidebar: &mut Sidebar, channel_id: &str) {
+    if let Some(channel) = sidebar
+        .teams
+        .iter_mut()
+        .flat_map(|team| team.channels.iter_mut())
+        .find(|channel| channel.id == channel_id)
+    {
+        channel.unread = false;
     }
 }
 
@@ -165,6 +197,70 @@ mod tests {
         let mut chats = listed(&app, cx);
         chats.sort();
         assert_eq!(chats, vec!["first".to_owned(), "second".to_owned()]);
+    }
+
+    #[test]
+    fn marking_a_chat_read_in_memory_clears_only_that_chat() {
+        let read_at = chrono::Utc::now();
+        let mut sidebar = store::Sidebar {
+            chats: vec![
+                ChatRecord {
+                    unread: true,
+                    ..chat("opened")
+                },
+                ChatRecord {
+                    unread: true,
+                    ..chat("other")
+                },
+            ],
+            teams: Vec::new(),
+        };
+        let mut directory = crate::data::Directory::default();
+        directory.unread_counts.insert("opened".into(), 3);
+        directory.unread_counts.insert("other".into(), 1);
+        super::mark_chat_read_in(&mut sidebar, &mut directory, "opened", read_at);
+        assert!(!sidebar.chats[0].unread);
+        assert_eq!(sidebar.chats[0].last_read_at, Some(read_at));
+        assert!(sidebar.chats[1].unread);
+        assert!(!directory.unread_counts.contains_key("opened"));
+        assert_eq!(directory.unread_counts.get("other"), Some(&1));
+    }
+
+    #[gpui_kit::test]
+    fn opening_an_unread_chat_clears_it_in_memory_and_in_the_store(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store
+            .upsert_chats(&[
+                ChatRecord {
+                    unread: true,
+                    ..chat("opened")
+                },
+                ChatRecord {
+                    unread: true,
+                    ..chat("other")
+                },
+            ])
+            .unwrap();
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store.clone(), Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.reload_sidebar(cx);
+                state.mark_chat_read("opened", cx);
+            })
+        });
+        let unread = |chats: &[ChatRecord], id: &str| {
+            chats
+                .iter()
+                .find(|chat| chat.id == id)
+                .map(|chat| chat.unread)
+        };
+        let shown = cx.update(|cx| app.read(cx).sidebar.chats.clone());
+        assert_eq!(unread(&shown, "opened"), Some(false));
+        assert_eq!(unread(&shown, "other"), Some(true));
+        let stored = store.sidebar().unwrap().chats;
+        assert_eq!(unread(&stored, "opened"), Some(false));
+        assert_eq!(unread(&stored, "other"), Some(true));
     }
 
     #[gpui_kit::test]
