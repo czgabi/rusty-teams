@@ -492,7 +492,14 @@ impl NotificationCenter {
             .map(|selection| selection.conversation_id().to_owned());
         if let Some(conversation_id) = selected {
             self.unread_mentions.remove(&conversation_id);
-            self.stack.remove_conversation(&conversation_id);
+            let removed = self.stack.remove_conversation(&conversation_id);
+            // Linux desktop notifications close only when asked to.
+            #[cfg(target_os = "linux")]
+            for id in removed {
+                self.queue_desktop_close(DesktopKey::Message(id));
+            }
+            #[cfg(not(target_os = "linux"))]
+            drop(removed);
             self.urgent_repeats.stop_conversation(&conversation_id);
         }
         self.refresh_badge(cx);
@@ -1293,19 +1300,21 @@ impl NotificationCenter {
     fn drop_seen_toasts(&mut self, cx: &mut Context<Self>) {
         let active = self.main_window_active(cx);
         let state = self.app.read(cx);
-        let foreground = state
+        let selected = state
             .selection
             .as_ref()
-            .filter(|_| active)
             .map(|selection| selection.conversation_id());
         let sidebar = &state.sidebar;
-        self.stack.remove_seen(foreground, |conversation_id| {
+        let seen = self.stack.seen(selected, active, |conversation_id| {
             sidebar
                 .chats
                 .iter()
                 .find(|chat| chat.id == conversation_id)
                 .and_then(|chat| chat.last_read_at.filter(|_| !chat.unread))
         });
+        for id in seen {
+            self.drop_toast(id, cx);
+        }
     }
 
     fn repeat_urgent(&mut self, cx: &mut Context<Self>) {

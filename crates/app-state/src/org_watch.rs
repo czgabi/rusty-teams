@@ -140,12 +140,16 @@ pub(crate) async fn watch(
             }
         }
         if waits_for_home {
+            // Also stops when the app no longer listens (sign-out, backend restart).
             sleep_until_signed_in(failures.wait(), HOME_SIGN_IN_POLL, || {
-                !session.needs_sign_in()
+                !session.needs_sign_in() || events.is_closed()
             })
             .await;
         } else {
             tokio::time::sleep(failures.wait()).await;
+        }
+        if events.is_closed() {
+            return;
         }
     }
 }
