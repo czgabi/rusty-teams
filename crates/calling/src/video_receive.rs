@@ -64,17 +64,20 @@ struct QueuedRequest {
 }
 
 /// Only the newest request of each slot is worth sending: an older one would be replaced at once.
+/// Each slot keeps the place of its first request, so a slot that gives up a source is still
+/// sent before a later slot that takes it.
 fn latest_per_slot(batch: Vec<QueuedRequest>) -> Vec<QueuedRequest> {
-    let mids: Vec<String> = batch
-        .iter()
-        .map(|queued| queued.request.mid.clone())
-        .collect();
-    batch
-        .into_iter()
-        .enumerate()
-        .filter(|(index, queued)| !mids[index + 1..].contains(&queued.request.mid))
-        .map(|(_, queued)| queued)
-        .collect()
+    let mut latest: Vec<QueuedRequest> = Vec::with_capacity(batch.len());
+    for queued in batch {
+        match latest
+            .iter_mut()
+            .find(|held| held.request.mid == queued.request.mid)
+        {
+            Some(held) => *held = queued,
+            None => latest.push(queued),
+        }
+    }
+    latest
 }
 
 /// Sends source requests one at a time so their sequence numbers stay in order.
@@ -367,11 +370,22 @@ mod tests {
         assert_eq!(
             sent,
             vec![
+                ("2".into(), Some(5)),
                 ("3".into(), Some(2)),
-                ("4".into(), Some(4)),
-                ("2".into(), Some(5))
+                ("4".into(), Some(4))
             ]
         );
+    }
+
+    #[test]
+    fn a_slot_that_releases_a_source_is_sent_before_the_slot_that_takes_it() {
+        // Slot 2 gives up source 7 (to 8, then 9); slot 3 takes 7 in between.
+        let sent: Vec<(String, Option<u32>)> =
+            latest_per_slot(vec![queued("2", 8), queued("3", 7), queued("2", 9)])
+                .into_iter()
+                .map(|queued| (queued.request.mid, queued.request.source))
+                .collect();
+        assert_eq!(sent, vec![("2".into(), Some(9)), ("3".into(), Some(7))]);
     }
 
     #[test]

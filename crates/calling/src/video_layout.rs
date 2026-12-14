@@ -127,24 +127,18 @@ impl TileDetail {
         }
     }
 
-    fn limits(self, quality: VideoQuality) -> ReceiveLimits {
+    fn limits(self) -> ReceiveLimits {
         match self {
-            TileDetail::Stage => match quality {
-                VideoQuality::P720 => STAGE_720_REQUEST,
-                VideoQuality::Auto | VideoQuality::P1080 => STAGE_1080_REQUEST,
-            },
+            TileDetail::Stage => STAGE_1080_REQUEST,
             TileDetail::Medium => STAGE_720_REQUEST,
             TileDetail::Small => SMALL_REQUEST,
         }
     }
 
     /// Widest picture this request can carry.
-    fn picture_width(self, quality: VideoQuality) -> u32 {
+    fn picture_width(self) -> u32 {
         match self {
-            TileDetail::Stage => match quality {
-                VideoQuality::P720 => MEDIUM_WIDTH,
-                VideoQuality::Auto | VideoQuality::P1080 => STAGE_1080_WIDTH,
-            },
+            TileDetail::Stage => STAGE_1080_WIDTH,
             TileDetail::Medium => MEDIUM_WIDTH,
             TileDetail::Small => SMALL_WIDTH,
         }
@@ -166,7 +160,7 @@ impl VideoWant {
         if self.width == 0 {
             return PERSON_MAX_WIDTH;
         }
-        let request = self.detail.capped(quality).picture_width(quality);
+        let request = self.detail.capped(quality).picture_width();
         self.width.min(request).max(2)
     }
 }
@@ -535,7 +529,7 @@ impl SourceRequest {
         let limits = if self.screen {
             SCREEN_REQUEST
         } else {
-            self.detail.limits(self.quality)
+            self.detail.capped(self.quality).limits()
         };
         let control = json!({
             "controlVideoStreaming": {
