@@ -83,6 +83,26 @@ pub fn record_if_slow(label: &str, elapsed: std::time::Duration) {
     }
 }
 
+/// Times a UI-thread section: logs `slow ui handler: <label> took N ms` when dropped after the
+/// slow threshold.
+pub struct SlowSpan {
+    label: &'static str,
+    started: std::time::Instant,
+}
+
+pub fn slow_span(label: &'static str) -> SlowSpan {
+    SlowSpan {
+        label,
+        started: std::time::Instant::now(),
+    }
+}
+
+impl Drop for SlowSpan {
+    fn drop(&mut self) {
+        record_if_slow(self.label, self.started.elapsed());
+    }
+}
+
 pub fn record(message: impl AsRef<str>) {
     let message = message.as_ref();
     eprintln!("{message}");
