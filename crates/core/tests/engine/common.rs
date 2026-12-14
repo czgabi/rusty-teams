@@ -149,8 +149,6 @@ pub(crate) struct Fake {
     pub(crate) allow_paste_internet_image: Mutex<Option<bool>>,
     /// Held by the next first chat page until the test releases it.
     pub(crate) chats_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    /// The first chat page fails, so a whole chat list sync does.
-    pub(crate) first_chats_page_fails: Mutex<bool>,
 }
 impl Fake {
     pub(crate) fn set_chat_messages(&self, messages: Vec<Message>) {
@@ -233,9 +231,6 @@ impl Remote for Handle {
         let gate = self.chats_gate.lock().unwrap().take();
         if let Some(gate) = gate {
             let _ = gate.await;
-        }
-        if *self.first_chats_page_fails.lock().unwrap() {
-            return Err(Error::Unsupported("forced failure"));
         }
         Ok(self.chats_from(0, top))
     }
