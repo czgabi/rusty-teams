@@ -85,7 +85,7 @@ fn photo_disc(photo: &Arc<AvatarPhoto>, size: f32, radius: f32) -> AnyElement {
                 scale_factor,
             );
             let Some(texture) = photo.cached_texture(side) else {
-                photo.schedule_texture(side, cx);
+                photo.schedule_texture(side, window, cx);
                 return;
             };
             if let Some(evicted) = texture.evicted {

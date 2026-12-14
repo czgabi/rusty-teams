@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{App, RenderImage};
+use gpui_kit::{AnyWindowHandle, App, RenderImage, Window};
 use image::imageops::FilterType;
 use image::{Frame, ImageFormat, ImageReader, RgbaImage};
 
@@ -16,6 +16,8 @@ pub struct AvatarPhoto {
     textures: Mutex<Vec<(u32, Arc<RenderImage>)>>,
     decoding: Mutex<HashSet<u32>>,
     failed: Mutex<HashSet<u32>>,
+    /// Windows that drew this photo while a texture was decoding: redrawn when it is ready.
+    waiting: Mutex<Vec<AnyWindowHandle>>,
 }
 
 pub struct Texture {
@@ -47,6 +49,7 @@ impl AvatarPhoto {
             textures: Mutex::new(Vec::new()),
             decoding: Mutex::new(HashSet::new()),
             failed: Mutex::new(HashSet::new()),
+            waiting: Mutex::new(Vec::new()),
         })
     }
 
@@ -77,7 +80,8 @@ impl AvatarPhoto {
         })
     }
 
-    pub fn schedule_texture(self: &Arc<Self>, side: u32, cx: &mut App) {
+    /// Decodes the texture off the UI thread, then redraws the windows that wait for it.
+    pub fn schedule_texture(self: &Arc<Self>, side: u32, window: &Window, cx: &mut App) {
         if self
             .textures
             .lock()
@@ -93,6 +97,12 @@ impl AvatarPhoto {
             .is_some_and(|failed| failed.contains(&side))
         {
             return;
+        }
+        if let Ok(mut waiting) = self.waiting.lock() {
+            let handle = window.window_handle();
+            if !waiting.contains(&handle) {
+                waiting.push(handle);
+            }
         }
         if self
             .decoding
@@ -113,7 +123,16 @@ impl AvatarPhoto {
                 })
                 .await;
             photo.store(side, built);
-            let _ = cx.update(|cx| cx.refresh_windows());
+            let waiting = photo
+                .waiting
+                .lock()
+                .map(|mut waiting| std::mem::take(&mut *waiting))
+                .unwrap_or_default();
+            let _ = cx.update(|cx| {
+                for handle in waiting {
+                    let _ = handle.update(cx, |_, window, _| window.refresh());
+                }
+            });
         })
         .detach();
     }
