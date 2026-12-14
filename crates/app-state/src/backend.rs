@@ -793,7 +793,7 @@ async fn refresh_loop(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut forwards_healing = false;
     let mut clock = SyncClock::default();
-    // Nudges that ended a wait for the sign-in, run at the next tick.
+    // Nudges heard while a failed read waits, run at the next tick.
     let mut pending = NudgeBatch::default();
     loop {
         let mut batch = tokio::select! {
@@ -811,7 +811,7 @@ async fn refresh_loop(
                 let Some(nudge) = nudge else {
                     return;
                 };
-                let mut batch = NudgeBatch::default();
+                let mut batch = std::mem::take(&mut pending);
                 batch.add(nudge);
                 if !batch.refresh {
                     tokio::time::sleep(REFRESH_SETTLE).await;
@@ -924,16 +924,27 @@ async fn refresh_loop(
                 if switch {
                     refuse_consumer_token(&refusal, &events).await;
                 }
-                tokio::select! {
-                    _ = tokio::time::sleep(wait) => {}
-                    nudge = nudges.recv(), if waits_for_sign_in => {
-                        let Some(nudge) = nudge else {
-                            return;
-                        };
-                        // Signed in again: sync now, not at the next tick.
-                        pending.add(nudge);
-                        interval.reset_immediately();
+                // A refresh (F5, a wake) ends the wait and reads at once, so it hears what the
+                // read does now instead of the app's timeout. While the session waits for the
+                // sign-in, any nudge ends it. Other nudges are kept for the read after the wait.
+                let deadline = tokio::time::Instant::now() + wait;
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => break,
+                        nudge = nudges.recv() => {
+                            let Some(nudge) = nudge else {
+                                return;
+                            };
+                            let wakes = nudge.done.is_some() || waits_for_sign_in;
+                            pending.add(nudge);
+                            if wakes {
+                                break;
+                            }
+                        }
                     }
+                }
+                if pending.resync.is_some() {
+                    interval.reset_immediately();
                 }
             }
         }
