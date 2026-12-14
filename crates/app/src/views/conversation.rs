@@ -226,6 +226,10 @@ struct Current {
     sync: SyncProgress,
     detached: Option<DetachedWindow>,
     window_request: Option<String>,
+    /// Rows for this conversation are still being built off the UI thread; the rows on screen
+    /// belong to the previous one. The first rebuild that lands resets the feed and finishes
+    /// the open.
+    opening: bool,
 }
 
 struct ReactionDetails {
@@ -2483,6 +2487,7 @@ mod tests {
             .unwrap()
             .1
         });
+        cx.run_until_parked();
         (view, chat_id, total)
     }
 

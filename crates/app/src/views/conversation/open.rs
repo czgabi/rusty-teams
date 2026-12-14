@@ -7,7 +7,7 @@ use crate::app_state::{Selection, selection_title};
 use crate::chat_settings_actions::shown_receipt;
 use crate::data::{existing_one_on_one, is_one_on_one, others};
 use crate::notice::short_error;
-use crate::people::{local_names, resolve_names};
+use crate::people::{local_names, stored_names};
 use crate::read_state::{ReadTrigger, late_divider, plan_read};
 use crate::rows::{
     Delivery, MessageRow, Receipt, Row, RowContext, StartInfo, assign_series, changed_indices,
@@ -29,6 +29,7 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let _span = app_base::diagnostics::slow_span("conversation open");
         if self
             .find_panel
             .as_ref()
@@ -84,6 +85,7 @@ impl ConversationView {
             sync: SyncProgress::default(),
             detached: None,
             window_request: None,
+            opening: true,
         });
         let state = self.app.read(cx);
         self.opened_offline = state.engine.is_none() && !state.mode.demo;
@@ -96,9 +98,9 @@ impl ConversationView {
         self.notice = None;
         self.scheduled_failure = None;
         self.app.update(cx, |state, cx| state.refresh_scheduled(cx));
-        self.rebuild(true, cx);
-        self.start_fetch(cx);
-        self.mark_read(ReadTrigger::Open, cx);
+        // A channel parses up to 300 posts: build them off the UI thread. `finish_open` runs
+        // once they land.
+        self.rebuild_in_background(cx);
         self.refresh_pin_previews(cx);
         self.pinned_posts_expanded = false;
         self.details_people_expanded = false;
@@ -123,7 +125,15 @@ impl ConversationView {
         }
         self.hovered_message = None;
         self.pointer_on = PointerOn::default();
+    }
+    /// The part of `open` that needs the conversation's rows on screen.
+    fn finish_open(&mut self, cx: &mut Context<Self>) {
+        self.start_fetch(cx);
+        self.mark_read(ReadTrigger::Open, cx);
         self.apply_pending_jump(cx);
+    }
+    fn is_opening(&self) -> bool {
+        self.current.as_ref().is_some_and(|current| current.opening)
     }
     pub(super) fn enter_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.draft_active {
@@ -298,6 +308,9 @@ impl ConversationView {
         cx.notify();
     }
     pub(super) fn apply_pending_jump(&mut self, cx: &mut Context<Self>) {
+        if self.is_opening() {
+            return;
+        }
         let Some(conversation_id) = self
             .current
             .as_ref()
@@ -721,7 +734,7 @@ impl ConversationView {
     }
     pub(super) fn rebuild_plan(&self, reset: bool, cx: &App) -> Option<RebuildPlan> {
         let current = self.current.as_ref()?;
-        let limit = if reset {
+        let limit = if reset || current.opening {
             current.loaded_limit
         } else {
             current
@@ -762,7 +775,8 @@ impl ConversationView {
             .chain(forward_sender_ids(records))
             .filter(|user_id| !context.names.contains_key(user_id))
             .collect();
-        for (user_id, name) in resolve_names(self.app.read(cx), &unnamed_ids) {
+        // `context.names` already holds every name the sidebar knows, so only the cache is left.
+        for (user_id, name) in stored_names(&self.app.read(cx).store, &unnamed_ids) {
             context.names.entry(user_id).or_insert(name);
         }
         for record in records {
@@ -786,6 +800,8 @@ impl ConversationView {
     ) {
         let records = loaded.records;
         let current = self.current.as_mut().expect("checked by the plan");
+        let opening = std::mem::take(&mut current.opening);
+        let reset = reset || opening;
         let first_unread = current.first_unread.clone();
         let posts_new_after = current.posts_new_after;
         current.loaded_limit = plan.limit;
@@ -854,6 +870,9 @@ impl ConversationView {
         if self.is_detached() {
             self.scroller
                 .update(cx, |scroller, _| scroller.stop_following());
+        }
+        if opening {
+            self.finish_open(cx);
         }
     }
     pub(super) fn apply_rows(
@@ -942,7 +961,8 @@ impl ConversationView {
         let Some(current) = self.current.as_mut() else {
             return;
         };
-        if current.fetched {
+        // An opening conversation fetches once its rows land (`finish_open`).
+        if current.fetched || current.opening {
             return;
         }
         current.fetched = true;
