@@ -662,6 +662,8 @@ calls:
     details: Details
     details_placeholder: Add details
     teams_link_added: Teams meeting link is added
+    ends_at: "Ends at %{clock}"
+    ended_at: "Ended at %{clock}"
 calendar:
   peek:
     all_day: All day

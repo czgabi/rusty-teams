@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use calling::{DeviceEntry, MicSettings, Reaction, ShareKind, ShareSource, VideoKey};
+use chrono::{DateTime, Local, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -46,7 +47,7 @@ use crate::call::side_panel::{
 };
 use crate::call::{ActiveCall, CallKind, CallModel, Tile, TileState};
 use crate::emoticons::emoji_presentation;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::rows::reaction_glyph as chat_reaction_glyph;
 use crate::theme;
 use app_ui_kit::layout::ISLAND_GAP;
@@ -229,9 +230,24 @@ fn timer_box_width(text_size: f32) -> f32 {
         * text_size
 }
 
-fn header_status(status: String, color: Hsla) -> Div {
+/// "Ends at 15:30" in the user's clock format; "Ended at" once a meeting runs over.
+fn planned_end_label(end: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let clock = end
+        .with_timezone(&Local)
+        .format(crate::format::clock_format())
+        .to_string();
+    let key = if now <= end {
+        "calls.meeting.ends_at"
+    } else {
+        "calls.meeting.ended_at"
+    };
+    tr_with(key, &[("clock", &clock)])
+}
+
+fn header_status(status: String, color: Hsla, planned_end: Option<String>) -> Stateful<Div> {
     let timer = is_timer_text(&status);
     div()
+        .id("call-header-timer")
         .flex_none()
         .text_size(px(TIMER_TEXT_SIZE))
         .text_color(color)
@@ -239,6 +255,9 @@ fn header_status(status: String, color: Hsla) -> Div {
             status
                 .min_w(px(timer_box_width(TIMER_TEXT_SIZE)))
                 .font_features(FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])))
+        })
+        .when_some(planned_end.filter(|_| timer), |status, label| {
+            status.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
         })
         .child(status)
 }
@@ -1476,6 +1495,10 @@ pub fn render_call_view(
     let model = &call.model;
     let now = Instant::now();
     let (status, status_color) = status_line(model, now);
+    let wall_clock = Utc::now();
+    let planned_end = state
+        .call_planned_end(wall_clock)
+        .map(|end| planned_end_label(end, wall_clock));
     let folded = folded_controls(state, call, fullscreen, call_width);
     let header = h_flex()
         .w_full()
@@ -1501,7 +1524,7 @@ pub fn render_call_view(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(model.title.clone()),
         )
-        .child(header_status(status, status_color))
+        .child(header_status(status, status_color, planned_end))
         .children(health_indicator(model))
         .children(recording_chip(model))
         .children(lock_chip(model))

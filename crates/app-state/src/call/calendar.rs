@@ -10,12 +10,58 @@ use crate::app_state::{AppEvent, AppState, Selection, selection_for};
 
 const NO_MEETING_CHAT_NOTICE: &str = "This meeting chat is not available";
 static DEMO_ANCHOR: OnceLock<DateTime<Utc>> = OnceLock::new();
+/// How far before its start or after its planned end a joined meeting still counts
+/// as that occurrence: people join early and meetings run over.
+const OCCURRENCE_SLACK_MINUTES: i64 = 30;
 
 pub(crate) fn demo_anchor() -> DateTime<Utc> {
     *DEMO_ANCHOR.get_or_init(Utc::now)
 }
 
+/// The planned end of the scheduled meeting on `thread_id` that is running at `now`:
+/// the occurrence whose slot holds `now` (with some slack), the nearest one when a
+/// series has several. `None` for ad-hoc calls, which have no calendar event.
+pub fn planned_meeting_end<'a>(
+    events: impl IntoIterator<Item = &'a CalendarEvent>,
+    thread_id: &str,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let slack = chrono::Duration::minutes(OCCURRENCE_SLACK_MINUTES);
+    let distance = |event: &CalendarEvent| {
+        if now < event.start {
+            event.start - now
+        } else if now > event.end {
+            now - event.end
+        } else {
+            chrono::Duration::zero()
+        }
+    };
+    events
+        .into_iter()
+        .filter(|event| event.thread_id.as_deref() == Some(thread_id))
+        .filter(|event| !event.cancelled && !event.all_day && event.end > event.start)
+        .filter(|event| distance(event) <= slack)
+        .min_by_key(|event| distance(event))
+        .map(|event| event.end)
+}
+
 impl AppState {
+    /// When the scheduled meeting in the running call is planned to end.
+    pub fn call_planned_end(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let call = self.call.as_ref()?;
+        if call.model.kind != crate::call::CallKind::Meeting {
+            return None;
+        }
+        let thread_id = &call.meeting_target.as_ref()?.thread_id;
+        planned_meeting_end(
+            self.calendar_events
+                .iter()
+                .chain(self.calendar_week.events.iter()),
+            thread_id,
+            now,
+        )
+    }
+
     pub fn apply_calendar(&mut self, events: Vec<CalendarEvent>, cx: &mut Context<Self>) {
         // Agenda / reminders poll — must not replace calendar_week.events.
         // That window is only ~today+7d; overwriting wiped earlier days in the
@@ -97,5 +143,84 @@ impl AppState {
             Some(selection @ Selection::Chat(_)) => self.select(selection, cx),
             _ => self.raise_notice(NO_MEETING_CHAT_NOTICE.to_owned(), None, cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    const THREAD: &str = "19:meeting_abc@thread.v2";
+
+    fn at(hour: u32, minute: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 14, hour, minute, 0).unwrap()
+    }
+
+    fn slot(start: DateTime<Utc>, end: DateTime<Utc>) -> CalendarEvent {
+        CalendarEvent {
+            object_id: format!("{start}"),
+            start,
+            end,
+            thread_id: Some(THREAD.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_running_meeting_shows_its_planned_end() {
+        let events = [slot(at(15, 0), at(15, 30))];
+        assert_eq!(
+            planned_meeting_end(&events, THREAD, at(15, 10)),
+            Some(at(15, 30))
+        );
+        // Joined early, and running over.
+        assert_eq!(
+            planned_meeting_end(&events, THREAD, at(14, 45)),
+            Some(at(15, 30))
+        );
+        assert_eq!(
+            planned_meeting_end(&events, THREAD, at(15, 50)),
+            Some(at(15, 30))
+        );
+    }
+
+    #[test]
+    fn calls_without_a_matching_slot_have_no_planned_end() {
+        let events = [slot(at(15, 0), at(15, 30))];
+        assert_eq!(
+            planned_meeting_end(&events, "19:other@thread.v2", at(15, 10)),
+            None
+        );
+        assert_eq!(planned_meeting_end(&events, THREAD, at(17, 0)), None);
+        assert_eq!(planned_meeting_end(&events, THREAD, at(13, 0)), None);
+        let cancelled = [CalendarEvent {
+            cancelled: true,
+            ..slot(at(15, 0), at(15, 30))
+        }];
+        assert_eq!(planned_meeting_end(&cancelled, THREAD, at(15, 10)), None);
+        let all_day = [CalendarEvent {
+            all_day: true,
+            ..slot(at(0, 0), at(23, 59))
+        }];
+        assert_eq!(planned_meeting_end(&all_day, THREAD, at(15, 10)), None);
+    }
+
+    #[test]
+    fn a_series_picks_the_occurrence_that_is_running() {
+        let events = [
+            slot(at(9, 0), at(9, 30)),
+            slot(at(15, 0), at(16, 0)),
+            slot(at(16, 0), at(16, 30)),
+        ];
+        assert_eq!(
+            planned_meeting_end(&events, THREAD, at(15, 40)),
+            Some(at(16, 0))
+        );
+        assert_eq!(
+            planned_meeting_end(&events, THREAD, at(16, 10)),
+            Some(at(16, 30))
+        );
     }
 }

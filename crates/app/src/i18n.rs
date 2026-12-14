@@ -9,7 +9,7 @@ pub(crate) fn locale_test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests {
-    use app_base::ui_locale::{apply_locale, tr};
+    use app_base::ui_locale::{apply_locale, tr, tr_with};
 
     use super::locale_test_lock;
 
@@ -111,6 +111,19 @@ mod tests {
         );
         apply_locale("de");
         assert!(tr("auth.splash.awaiting_browser").contains("Browser"));
+    }
+
+    #[test]
+    fn ui_locale_meeting_end_tooltip_en_de() {
+        let _guard = locale_test_lock();
+        let clock = [("clock", "15:30")];
+        apply_locale("en");
+        assert_eq!(tr_with("calls.meeting.ends_at", &clock), "Ends at 15:30");
+        assert_eq!(tr_with("calls.meeting.ended_at", &clock), "Ended at 15:30");
+        apply_locale("de");
+        assert_eq!(tr_with("calls.meeting.ends_at", &clock), "Endet um 15:30");
+        assert_eq!(tr_with("calls.meeting.ended_at", &clock), "Endete um 15:30");
+        apply_locale("en");
     }
 
     #[test]

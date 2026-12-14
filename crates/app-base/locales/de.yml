@@ -662,6 +662,8 @@ calls:
     details: Details
     details_placeholder: Details hinzufügen
     teams_link_added: Teams-Besprechungslink wird hinzugefügt
+    ends_at: "Endet um %{clock}"
+    ended_at: "Endete um %{clock}"
 calendar:
   peek:
     all_day: Ganztägig
