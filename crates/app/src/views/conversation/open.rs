@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 use store::{ChatRecord, MessageRecord, ReadHorizonRecord};
 use teams_core::{AdaptiveCard, JumpPlan, LinkPreview, WindowDirection, is_notes_chat};
 
+/// How long an opened conversation may take to build its rows before the skeleton shows.
+const SKELETON_AFTER: Duration = Duration::from_millis(150);
+
 impl ConversationView {
     pub(super) fn open(
         &mut self,
@@ -30,6 +33,7 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let started = Instant::now();
         if self
             .find_panel
             .as_ref()
@@ -86,6 +90,7 @@ impl ConversationView {
             sync: SyncProgress::default(),
             detached: None,
             window_request: None,
+            opening: true,
         });
         let state = self.app.read(cx);
         self.opened_offline = state.engine.is_none() && !state.mode.demo;
@@ -98,11 +103,27 @@ impl ConversationView {
         self.notice = None;
         self.scheduled_failure = None;
         self.app.update(cx, |state, cx| state.refresh_scheduled(cx));
-        // The sync state is set before the one reset build, so it already shows the loading rows.
-        let fetch = self.begin_fetch(cx);
-        self.rebuild(true, cx);
-        if let Some(generation) = fetch {
-            self.launch_fetch(generation, cx);
+        if self.app.read(cx).pending_thread.is_some() {
+            // A thread opens over the feed right away: build the feed now, so the thread view
+            // stashes the real rows.
+            if let Some(current) = self.current.as_mut() {
+                current.opening = false;
+            }
+            // The sync state is set before the one reset build, so it already shows the loading
+            // rows.
+            let fetch = self.begin_fetch(cx);
+            self.rebuild(true, cx);
+            if let Some(generation) = fetch {
+                self.launch_fetch(generation, cx);
+            }
+        } else {
+            // A channel parses up to 300 posts: build them off the UI thread. Until they land
+            // the timeline stays empty, so nothing of the previous conversation shows or can be
+            // acted on, and shows the skeleton only when the build is slow. `finish_open` runs
+            // once they land and starts the fetch, which counts the cached rows.
+            self.apply_rows(Vec::new(), true, cx);
+            self.rebuild_in_background(cx);
+            self.skeleton_if_slow(cx);
         }
         self.mark_read(ReadTrigger::Open, cx);
         self.refresh_pin_previews(cx);
@@ -132,6 +153,39 @@ impl ConversationView {
         self.note_shown_thread(cx);
         self.apply_pending_jump(cx);
         self.apply_pending_thread(window, cx);
+        app_base::diagnostics::record_if_slow("conversation open", started.elapsed());
+    }
+    /// The part of `open` that needs the conversation's rows on screen.
+    fn finish_open(&mut self, cx: &mut Context<Self>) {
+        self.start_fetch(cx);
+        self.apply_pending_jump(cx);
+    }
+    /// Shows the loading skeleton when the opened conversation's rows take longer than
+    /// [`SKELETON_AFTER`], so fast opens do not flash it.
+    fn skeleton_if_slow(&mut self, cx: &mut Context<Self>) {
+        let Some(conversation_id) = self
+            .current
+            .as_ref()
+            .map(|current| current.selection.conversation_id().to_owned())
+        else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SKELETON_AFTER).await;
+            this.update(cx, |view, cx| {
+                let still_opening = view.current.as_ref().is_some_and(|current| {
+                    current.opening && current.selection.conversation_id() == conversation_id
+                });
+                if still_opening {
+                    view.apply_rows(placeholder_rows(), true, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+    pub(super) fn is_opening(&self) -> bool {
+        self.current.as_ref().is_some_and(|current| current.opening)
     }
     pub(super) fn enter_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.draft_active {
@@ -306,6 +360,9 @@ impl ConversationView {
         cx.notify();
     }
     pub(super) fn apply_pending_jump(&mut self, cx: &mut Context<Self>) {
+        if self.is_opening() {
+            return;
+        }
         let Some(conversation_id) = self
             .current
             .as_ref()
@@ -793,7 +850,7 @@ impl ConversationView {
         // The window grows only when older rows are asked for (`loaded_limit`) or new ones arrive
         // (`keep_from`), never by itself on each rebuild.
         let limit = current.loaded_limit;
-        let keep_from = current.oldest_loaded.filter(|_| !reset);
+        let keep_from = current.oldest_loaded.filter(|_| !reset && !current.opening);
         let scrolled_up = keep_from.is_some() && self.scroller.read(cx).is_scrolled_up();
         let thread_root = match &current.mode {
             ViewMode::Thread(root_id) => Some(root_id.clone()),
@@ -858,6 +915,8 @@ impl ConversationView {
             app_base::diagnostics::switch_built(records.len(), built.placeholders);
         }
         let current = self.current.as_mut().expect("checked by the plan");
+        let opening = std::mem::take(&mut current.opening);
+        let reset = reset || opening;
         let first_unread = current.first_unread.clone();
         let posts_new_after = current.posts_new_after;
         current.loaded_limit = plan.limit;
@@ -932,6 +991,9 @@ impl ConversationView {
         if self.is_detached() {
             self.scroller
                 .update(cx, |scroller, _| scroller.stop_following());
+        }
+        if opening {
+            self.finish_open(cx);
         }
     }
     pub(super) fn apply_rows(
@@ -1034,7 +1096,8 @@ impl ConversationView {
             return None;
         }
         let current = self.current.as_mut()?;
-        if current.fetched {
+        // An opening conversation fetches once its rows land (`finish_open`).
+        if current.fetched || current.opening {
             return None;
         }
         current.fetched = true;

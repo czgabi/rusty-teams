@@ -43,8 +43,8 @@ use crate::local_previews::LocalPreview;
 use crate::notice::truncated;
 use crate::sidebar_model::{
     AvatarSpec, ChannelOrderInput, ChatItem, MentionBadge, NameStyle, NameWeight, Preview, Section,
-    SectionKind, Step, build_sections, channel_badge, channel_name_style,
-    channel_shown, channel_shows_unread, chat_name_style, deleted_chat_preview, empty_folder_hint,
+    SectionKind, Step, build_sections, channel_badge, channel_name_style, channel_shown,
+    channel_shows_unread, chat_name_style, deleted_chat_preview, empty_folder_hint,
     older_chats_trigger_resets, step_id, team_badge, team_channel_rows, team_hoisted,
     team_name_style, visible_channel_ids, wants_older_chats,
 };

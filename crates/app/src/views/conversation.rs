@@ -236,6 +236,9 @@ struct Current {
     sync: SyncProgress,
     detached: Option<DetachedWindow>,
     window_request: Option<String>,
+    /// Rows for this conversation are still being built off the UI thread, and the timeline is
+    /// empty until then. The first rebuild that lands resets the feed and finishes the open.
+    opening: bool,
 }
 
 /// Read once instead of on every rebuild, send and reaction. `my_user_id` and the skin tone are
@@ -1080,7 +1083,7 @@ impl ConversationView {
             .any(|row| matches!(row, Row::Skeleton(_)));
         self.current
             .as_ref()
-            .filter(|_| loading)
+            .filter(|current| loading || current.opening)
             .map(|current| current.title.clone())
     }
 
@@ -2275,7 +2278,7 @@ impl Render for ConversationView {
             );
         }
         let recap_active = self.recap_active();
-        let empty_channel = in_feed && self.rows.borrow().is_empty();
+        let empty_channel = in_feed && self.rows.borrow().is_empty() && !self.is_opening();
         let new_post = self.render_new_post(cx);
         self.watch_feed_scroll(cx);
         let feed_scrolled = new_post.is_some() && self.scroller.read(cx).is_scrolled_from_top();
@@ -2767,6 +2770,7 @@ mod tests {
             .unwrap()
             .1
         });
+        cx.run_until_parked();
         (view, chat_id, total)
     }
 
