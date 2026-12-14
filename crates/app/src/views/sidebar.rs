@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use chrono::{Local, Utc};
 use gpui_kit::assets::IconName;
@@ -392,6 +393,11 @@ pub struct SidebarView {
     older_chats_trigger_top: Cell<Option<f32>>,
     older_chats_seen: Cell<(bool, bool)>,
     section_ids: RefCell<Vec<String>>,
+    /// The unfiltered chat sections, kept until `AppState` changes or a [`SectionsKey`] input
+    /// does. Avatar decodes, hover and scrolling redraw the sidebar without changing them.
+    sections: RefCell<Option<(SectionsKey, Rc<Vec<Section>>)>>,
+    /// Redraws that reused the cached sections since the last rebuild, for the diagnostics line.
+    sections_reused: Cell<u64>,
     channels_scroll: ScrollHandle,
     chat_filter: ChatFilter,
     filter_box_open: bool,
@@ -404,6 +410,7 @@ pub struct SidebarView {
     last_views: LastViews,
     _activity_observation: Subscription,
     _subscription: Subscription,
+    _state_observation: Subscription,
     _agent_observation: Option<Subscription>,
     _runs_observation: Option<Subscription>,
 }
@@ -449,6 +456,28 @@ fn local_preview_row(preview: &LocalPreview, color: Hsla) -> Div {
     }
 }
 
+/// Inputs of the chat sections that live outside `AppState`: the local day and UTC offset for
+/// the time labels, the UI language and the regional date format.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SectionsKey {
+    day: chrono::NaiveDate,
+    utc_offset: chrono::FixedOffset,
+    locale: u64,
+    date_style: Option<app_base::format::DateStyle>,
+}
+
+impl SectionsKey {
+    fn now(offset: app_base::format::Zone, now: chrono::DateTime<Utc>) -> Self {
+        let local = offset.at(now);
+        SectionsKey {
+            day: local.date_naive(),
+            utc_offset: *local.offset(),
+            locale: app_base::ui_locale::locale_generation(),
+            date_style: app_base::format::current_date_style(),
+        }
+    }
+}
+
 impl SidebarView {
     pub fn new(
         state: Entity<AppState>,
@@ -457,6 +486,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe(&state, |this, state, event: &AppEvent, cx| {
+            this.sections.take();
             if matches!(event, AppEvent::Selection) {
                 if let Some(selection) = &state.read(cx).selection {
                     this.last_views.remember(selection);
@@ -481,6 +511,9 @@ impl SidebarView {
             ) {
                 cx.notify();
             }
+        });
+        let state_observation = cx.observe(&state, |this, _, _| {
+            this.sections.take();
         });
         let agent_observation =
             crate::agent_api::handle(cx).map(|api| cx.observe(&api, |_, _, cx| cx.notify()));
@@ -520,6 +553,8 @@ impl SidebarView {
             older_chats_trigger_top: Cell::new(None),
             older_chats_seen: Cell::new((false, false)),
             section_ids: RefCell::new(Vec::new()),
+            sections: RefCell::new(None),
+            sections_reused: Cell::new(0),
             channels_scroll: ScrollHandle::new(),
             chat_filter: ChatFilter::default(),
             filter_box_open: false,
@@ -532,6 +567,7 @@ impl SidebarView {
             last_views: LastViews::default(),
             _activity_observation: activity_observation,
             _subscription: subscription,
+            _state_observation: state_observation,
             _agent_observation: agent_observation,
             _runs_observation: runs_observation,
         }
@@ -1315,6 +1351,7 @@ impl SidebarView {
     }
 
     fn chats_body(&self, window_height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let render_started = std::time::Instant::now();
         let proposal_agents = crate::agent_api::pending_agents(cx);
         let (sections, section_menus, menu, local_previews) = {
             let state = self.state.read(cx);
@@ -1332,14 +1369,32 @@ impl SidebarView {
             let sections = if self.chat_filter.is_active() {
                 let mentioned = self.mentioned_chats(cx);
                 let selected_id = self.selected_chat_id(cx);
-                filtered_sections(
+                Rc::new(filtered_sections(
                     &input,
                     &self.chat_filter,
                     &mentioned,
                     selected_id.as_deref(),
-                )
+                ))
             } else {
-                build_sections(&input)
+                let key = SectionsKey::now(offset, now);
+                let mut cached = self.sections.borrow_mut();
+                match cached.as_ref() {
+                    Some((built_for, sections)) if *built_for == key => {
+                        self.sections_reused.set(self.sections_reused.get() + 1);
+                        sections.clone()
+                    }
+                    _ => {
+                        let started = std::time::Instant::now();
+                        let sections = Rc::new(build_sections(&input));
+                        let reused = self.sections_reused.replace(0);
+                        app_base::diagnostics::record_if_slow(
+                            &format!("sidebar sections ({reused} redraws reused the last build)"),
+                            started.elapsed(),
+                        );
+                        *cached = Some((key, sections.clone()));
+                        sections
+                    }
+                }
             };
             let menu = MenuContext::new(&self.state, cx);
             let section_menus =
@@ -1493,7 +1548,10 @@ impl SidebarView {
             .overflow_y_scrollbar()
             .track_scroll(&self.chats_scroll)
             .child(list);
-        with_top_edge(scroll_area, &self.chats_scroll, SIDEBAR_SCROLL_DIVIDER).into_any_element()
+        let body = with_top_edge(scroll_area, &self.chats_scroll, SIDEBAR_SCROLL_DIVIDER)
+            .into_any_element();
+        app_base::diagnostics::record_if_slow("sidebar chats render", render_started.elapsed());
+        body
     }
 
     fn request_lazy_data(
@@ -2431,6 +2489,21 @@ mod tests {
     };
     use crate::data::PENDING_FOLDER_PREFIX;
     use crate::sidebar_model::{Section, SectionKind};
+
+    #[test]
+    fn cached_sections_are_rebuilt_when_the_day_or_the_offset_changes() {
+        use super::SectionsKey;
+        use chrono::{FixedOffset, TimeZone, Utc};
+        let zone = |hours: i32| {
+            app_base::format::Zone::Fixed(FixedOffset::east_opt(hours * 3600).unwrap())
+        };
+        let evening = Utc.with_ymd_and_hms(2026, 10, 7, 21, 0, 0).unwrap();
+        let later = Utc.with_ymd_and_hms(2026, 10, 7, 21, 30, 0).unwrap();
+        let next_day = Utc.with_ymd_and_hms(2026, 10, 7, 23, 30, 0).unwrap();
+        assert!(SectionsKey::now(zone(1), evening) == SectionsKey::now(zone(1), later));
+        assert!(SectionsKey::now(zone(1), evening) != SectionsKey::now(zone(1), next_day));
+        assert!(SectionsKey::now(zone(1), evening) != SectionsKey::now(zone(2), evening));
+    }
 
     fn section(id: &str, kind: SectionKind) -> Section {
         Section {
