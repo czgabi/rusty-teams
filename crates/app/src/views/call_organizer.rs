@@ -15,6 +15,7 @@ use super::avatar::person_avatar;
 use super::call_control_fold::{Foldable, FoldedControls, folded_items};
 use super::call_extras::{CameraMenu, background_items, effect_items, open_transfer_picker};
 use super::call_record::{record_items, transcript_and_settings_items};
+use super::call_stage::placeholder_fill;
 use super::call_toolbar::{split_chevron, tool_face, tool_trigger};
 use super::call_view::{BANNER_HEIGHT, MENU_WIDTH};
 use super::widgets::{Corner, corner_badge, count_badge, icon};
@@ -789,7 +790,7 @@ pub fn render_focus_stage(
         .flex_none()
         .overflow_hidden()
         .rounded(theme::radius(FOCUS_RADIUS))
-        .when(avatar_only, |stage| stage.bg(hsla(0., 0., 0.04, 1.)))
+        .when(avatar_only, |stage| stage.bg(placeholder_fill()))
         .border(px(FOCUS_BORDER))
         .border_color(if speaking {
             theme::green()

@@ -35,8 +35,16 @@ pub enum StageMode {
     PopOut,
 }
 
+/// Behind shared video only: letterboxing stays black in every theme, like a video player.
 fn stage_black() -> Hsla {
     hsla(0., 0., STAGE_BACKGROUND, 1.)
+}
+
+/// A stage area that shows no video (popped-out share, whiteboard, a focused person
+/// without camera): the same theme fill as an avatar tile, so it follows the chosen
+/// colour scheme and dark or light.
+pub(super) fn placeholder_fill() -> Hsla {
+    theme::row_hover()
 }
 
 fn fitted_picture_size(stage_size: (f32, f32), image_size: (f32, f32)) -> (f32, f32) {
@@ -181,7 +189,7 @@ pub fn popped_placeholder(app: &Entity<AppState>) -> AnyElement {
         .justify_center()
         .gap(px(12.))
         .rounded(theme::radius(STAGE_RADIUS))
-        .bg(stage_black())
+        .bg(placeholder_fill())
         .text_size(px(14.))
         .text_color(theme::text_muted())
         .child(POPPED_TEXT)
@@ -347,7 +355,8 @@ pub fn render_stage_overlay(
 
 #[cfg(test)]
 mod tests {
-    use super::{fitted_picture_size, share_stage_size_changed};
+    use super::{fitted_picture_size, placeholder_fill, share_stage_size_changed};
+    use crate::theme::{self, Shade};
 
     #[test]
     fn fitted_picture_uses_measured_stage_size_for_wide_and_tall_frames() {
@@ -373,5 +382,22 @@ mod tests {
             Some((800., 600.)),
             Some((1200., 900.)),
         ));
+    }
+
+    /// Stage areas without video take the active theme, dark and light alike, so a
+    /// call window opened after a theme change paints like the main window.
+    #[test]
+    fn placeholder_stage_follows_the_theme() {
+        let mut fills = Vec::new();
+        for shade in [Shade::Dark, Shade::Light] {
+            theme::set_thread_scheme(Some("teams"));
+            theme::set_thread_shade(Some(shade));
+            let expected = theme::color(theme::palette().row_hover);
+            fills.push(placeholder_fill());
+            theme::set_thread_scheme(None);
+            theme::set_thread_shade(None);
+            assert_eq!(fills.last().copied(), Some(expected));
+        }
+        assert_ne!(fills[0], fills[1]);
     }
 }

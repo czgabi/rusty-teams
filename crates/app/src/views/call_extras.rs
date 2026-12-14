@@ -12,6 +12,7 @@ use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::call_organizer::pill;
+use super::call_stage::placeholder_fill;
 use super::call_view::{BANNER_HEIGHT, MENU_WIDTH};
 use super::call_view_menu::switch_item;
 use super::transfer_picker::{PickerMode, TransferPicker};
@@ -162,9 +163,9 @@ pub fn whiteboard_stage(app: &Entity<AppState>, model: &CallModel) -> Option<Any
             .justify_center()
             .gap(px(12.))
             .rounded(theme::radius(STAGE_RADIUS))
-            .bg(hsla(0., 0., 0.04, 1.))
-            .text_color(theme::white())
-            .child(icon(IconName::Pencil, 56., theme::white()))
+            .bg(placeholder_fill())
+            .text_color(theme::text())
+            .child(icon(IconName::Pencil, 56., theme::text()))
             .child(
                 div()
                     .text_size(px(18.))
