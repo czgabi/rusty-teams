@@ -382,6 +382,7 @@ async fn supervise(
     let live_retry = Arc::new(Notify::new());
     let _ = events.send(BackendEvent::LiveRetry(live_retry.clone()));
     let live_refused = Arc::new(AtomicBool::new(false));
+    let network_back = Arc::new(Notify::new());
     tokio::spawn(realtime_loop(
         session.clone(),
         engine.clone(),
@@ -392,13 +393,22 @@ async fn supervise(
         link,
         live_retry,
         live_refused.clone(),
+        network_back.clone(),
     ));
     // A guest has no mailbox in the org it visits, so Outlook is read from the home tenant.
     let open_guest = guest_tenant.map(|tenant| (tenant, home.clone()));
     tokio::spawn(calendar_loop(home, store.clone(), events.clone()));
     tokio::spawn(pins_loop(session, events.clone()));
     tokio::spawn(presence_resubscribe_loop(engine.clone()));
-    refresh_loop(engine, events, nudges, open_guest, live_refused).await;
+    refresh_loop(
+        engine,
+        events,
+        nudges,
+        open_guest,
+        live_refused,
+        network_back,
+    )
+    .await;
 }
 
 /// Gives the MSAL cache key an expiry once the page is signed in, so the next start can read the
@@ -505,8 +515,10 @@ async fn refresh_loop(
     mut nudges: mpsc::UnboundedReceiver<()>,
     open_guest: Option<(String, Session)>,
     live_refused: Arc<AtomicBool>,
+    network_back: Arc<Notify>,
 ) {
     let mut interval = tokio::time::interval(REFRESH_INTERVAL);
+    let mut sync_failing = false;
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut forwards_healing = false;
     loop {
@@ -522,6 +534,10 @@ async fn refresh_loop(
         }
         match engine.refresh_sidebar().await {
             Ok(_) => {
+                // Only a live start waiting out its backoff hears this; nothing is kept for later.
+                if std::mem::take(&mut sync_failing) {
+                    network_back.notify_waiters();
+                }
                 if !std::mem::replace(&mut forwards_healing, true) {
                     let engine = engine.clone();
                     tokio::spawn(async move { engine.heal_all_forwards(FORWARD_HEAL_PAUSE).await });
@@ -541,6 +557,7 @@ async fn refresh_loop(
                 }
             }
             Err(error) => {
+                sync_failing = true;
                 // The plain sign-in window shows the home org's Teams and closes again, so the guest org needs its own.
                 if let Some((tenant, home)) = &open_guest
                     && refresh_refused(&error)
@@ -574,6 +591,7 @@ async fn realtime_loop(
     link: mpsc::UnboundedSender<LinkSignal>,
     live_retry: Arc<Notify>,
     live_refused: Arc<AtomicBool>,
+    network_back: Arc<Notify>,
 ) {
     let mut failed_starts = 0u32;
     loop {
@@ -691,9 +709,16 @@ async fn realtime_loop(
                 let _ = link.send(LinkSignal::Disconnected);
             }
         }
+        let wait = crate::live_backoff::jittered(realtime_retry(failed_starts));
         tokio::select! {
-            _ = tokio::time::sleep(crate::live_backoff::jittered(realtime_retry(failed_starts))) => {}
-            _ = live_retry.notified() => {}
+            resumed = crate::live_backoff::sleep_noticing_resume(wait) => {
+                if resumed {
+                    failed_starts = 0;
+                }
+            }
+            // A Retry press, or a sync that works again after failing: the network is back.
+            _ = live_retry.notified() => failed_starts = 0,
+            _ = network_back.notified() => failed_starts = 0,
         }
     }
 }

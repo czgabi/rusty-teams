@@ -132,7 +132,13 @@ pub(crate) async fn watch(
                 }
             }
         }
-        tokio::time::sleep(crate::live_backoff::jittered(failures.wait())).await;
+        if crate::live_backoff::sleep_noticing_resume(crate::live_backoff::jittered(
+            failures.wait(),
+        ))
+        .await
+        {
+            failures.resumed();
+        }
     }
 }
 
@@ -156,6 +162,13 @@ impl Failures {
             self.other += 1;
             (self.other == 1 || self.other % LOG_EVERY == 0).then_some(self.other)
         }
+    }
+
+    /// After a resume from system sleep: the next failure waits the base wait again, and the
+    /// try count for the log starts over from one.
+    fn resumed(&mut self) {
+        self.other = self.other.min(1);
+        self.refused = self.refused.min(1);
     }
 
     /// The failed tries before a start that works, if there were any.
@@ -273,6 +286,19 @@ mod tests {
         assert_eq!(failures.wait(), OTHER_RETRY_MAX);
         assert_eq!(failures.recovered(), Some(9));
         assert_eq!(failures.wait(), RETRY, "a start that works starts over");
+    }
+
+    #[test]
+    fn a_resume_from_sleep_starts_the_wait_over() {
+        let mut failures = Failures::default();
+        for _ in 0..6 {
+            failures.failed(false);
+        }
+        assert_eq!(failures.wait(), OTHER_RETRY_MAX);
+        failures.resumed();
+        assert_eq!(failures.wait(), RETRY);
+        failures.failed(false);
+        assert_eq!(failures.wait(), RETRY * 2);
     }
 
     #[test]

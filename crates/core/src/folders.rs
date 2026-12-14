@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -164,12 +164,21 @@ pub struct ChatsvcFolderSource {
     properties: Mutex<Option<Value>>,
     /// User properties read for the sidebar's horizon, kept for the folder refresh right after.
     recent_properties: Mutex<Option<(Instant, Value)>>,
+    /// Bumped by every settings write, so a read that was in flight during one is not kept.
+    properties_writes: AtomicU64,
     skin_tone: Mutex<Option<u8>>,
     default_reactions: Mutex<Option<Vec<String>>>,
     group_ids: Mutex<HashMap<String, String>>,
 }
 
 impl ChatsvcFolderSource {
+    /// A settings write is on its way: neither the kept properties nor a read in flight are current.
+    fn forget_recent_properties(&self) {
+        let mut recent = self.recent_properties.lock().unwrap();
+        self.properties_writes.fetch_add(1, Ordering::SeqCst);
+        recent.take();
+    }
+
     pub fn new(session: &Session) -> Self {
         ChatsvcFolderSource {
             pins: Pins::new(session),
@@ -179,6 +188,7 @@ impl ChatsvcFolderSource {
             channel_settings: ChannelSettings::new(session),
             properties: Mutex::new(None),
             recent_properties: Mutex::new(None),
+            properties_writes: AtomicU64::new(0),
             skin_tone: Mutex::new(None),
             default_reactions: Mutex::new(None),
             group_ids: Mutex::new(HashMap::new()),
@@ -314,15 +324,19 @@ impl FolderSource for ChatsvcFolderSource {
 
     fn app_consumption_horizon(&self) -> Option<BoxFuture<'_, Result<AppConsumptionHorizon>>> {
         Some(Box::pin(async {
+            let writes = self.properties_writes.load(Ordering::SeqCst);
             let properties = self.settings.properties().await?;
             let horizon = chatsvc::parse_app_consumption_horizon(&properties);
-            *self.recent_properties.lock().unwrap() = Some((Instant::now(), properties));
+            let mut recent = self.recent_properties.lock().unwrap();
+            if self.properties_writes.load(Ordering::SeqCst) == writes {
+                *recent = Some((Instant::now(), properties));
+            }
             Ok(horizon)
         }))
     }
 
     fn set_skin_tone(&self, tone: u8) -> BoxFuture<'_, Result<()>> {
-        self.recent_properties.lock().unwrap().take();
+        self.forget_recent_properties();
         Box::pin(async move { Ok(self.settings.set_skin_tone(tone).await?) })
     }
 
@@ -334,7 +348,7 @@ impl FolderSource for ChatsvcFolderSource {
         &'a self,
         reaction_ids: &'a [String],
     ) -> BoxFuture<'a, Result<()>> {
-        self.recent_properties.lock().unwrap().take();
+        self.forget_recent_properties();
         Box::pin(async move { Ok(self.settings.set_default_reactions(reaction_ids).await?) })
     }
 
@@ -363,7 +377,7 @@ impl FolderSource for ChatsvcFolderSource {
         section: ChatSection,
         enabled: bool,
     ) -> BoxFuture<'_, Result<()>> {
-        self.recent_properties.lock().unwrap().take();
+        self.forget_recent_properties();
         Box::pin(async move { Ok(self.settings.set_chat_section(section, enabled).await?) })
     }
 
