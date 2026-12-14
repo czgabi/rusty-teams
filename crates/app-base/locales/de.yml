@@ -1060,6 +1060,12 @@ conversation:
     position: "%{position} von %{total}"
   deleted_tombstone: Diese Nachricht wurde gelöscht.
   undo_delete: Rückgängig
+  beginning: Dies ist der Anfang der Unterhaltung
+  select_chat: Chat oder Kanal auswählen
+  loading_older: Ältere Nachrichten werden geladen
+  loading_newer: Neuere Nachrichten werden geladen
+  no_posts: In diesem Kanal gibt es noch keine Beiträge
+  add_people: Personen hinzufügen
 proposal:
   send_and_allow: Senden und erlauben für
   free_writing: "%{agent} schreibt hier bis %{time} ohne Prüfung"

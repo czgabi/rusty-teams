@@ -502,7 +502,14 @@ impl NotificationCenter {
             .map(|selection| selection.conversation_id().to_owned());
         if let Some(conversation_id) = selected {
             self.unread_mentions.remove(&conversation_id);
-            self.stack.remove_conversation(&conversation_id);
+            let removed = self.stack.remove_conversation(&conversation_id);
+            // Linux desktop notifications close only when asked to.
+            #[cfg(target_os = "linux")]
+            for id in removed {
+                self.queue_desktop_close(DesktopKey::Message(id));
+            }
+            #[cfg(not(target_os = "linux"))]
+            drop(removed);
             self.urgent_repeats.stop_conversation(&conversation_id);
         }
         self.refresh_badge(cx);
@@ -1258,6 +1265,9 @@ impl NotificationCenter {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let (fade_in, slow) = (self.animated(FADE_IN), self.animated(SLOW_FADE));
+        if !self.stack.is_empty() {
+            self.drop_seen_toasts(cx);
+        }
         for id in self.stack.expired(now) {
             self.stack.fade_out(id, now, slow);
         }
@@ -1321,6 +1331,28 @@ impl NotificationCenter {
         for command in single_instance::take_commands() {
             self.app
                 .update(cx, |state, cx| state.run_remote_command(&command, cx));
+        }
+    }
+
+    /// Teams takes a chat's popups away once the chat is read: open in the focused window (also
+    /// after Alt+Tab back to it, not only through the popup) or marked read elsewhere.
+    fn drop_seen_toasts(&mut self, cx: &mut Context<Self>) {
+        let active = self.main_window_active(cx);
+        let state = self.app.read(cx);
+        let selected = state
+            .selection
+            .as_ref()
+            .map(|selection| selection.conversation_id());
+        let sidebar = &state.sidebar;
+        let seen = self.stack.seen(selected, active, |conversation_id| {
+            sidebar
+                .chats
+                .iter()
+                .find(|chat| chat.id == conversation_id)
+                .and_then(|chat| chat.last_read_at.filter(|_| !chat.unread))
+        });
+        for id in seen {
+            self.drop_toast(id, cx);
         }
     }
 

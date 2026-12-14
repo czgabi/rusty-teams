@@ -1966,7 +1966,7 @@ impl Render for ConversationView {
                 .items_center()
                 .justify_center()
                 .text_color(theme::text_muted())
-                .child("Select a chat or channel")
+                .child(crate::i18n::tr("conversation.select_chat"))
                 .into_any_element();
         }
         let in_feed = self.in_feed();
@@ -2049,7 +2049,7 @@ impl Render for ConversationView {
                             .text_size(px(12.))
                             .text_color(theme::text_muted())
                             .child(icon(IconName::Loader, 12., theme::text_muted()))
-                            .child("Loading older messages")
+                            .child(crate::i18n::tr("conversation.loading_older"))
                             .into_any_element()
                     }
                     Some(Row::LoadNewer) => {
@@ -2068,7 +2068,7 @@ impl Render for ConversationView {
                             .text_size(px(12.))
                             .text_color(theme::text_muted())
                             .child(icon(IconName::Loader, 12., theme::text_muted()))
-                            .child("Loading newer messages")
+                            .child(crate::i18n::tr("conversation.loading_newer"))
                             .into_any_element()
                     }
                     Some(Row::Start(start)) => {
@@ -2106,7 +2106,7 @@ impl Render for ConversationView {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(theme::text_muted())
-                                    .child("This is the beginning of the conversation"),
+                                    .child(crate::i18n::tr("conversation.beginning")),
                             )
                             .into_any_element()
                     }
@@ -2214,7 +2214,7 @@ impl Render for ConversationView {
                 .justify_center()
                 .text_size(px(13.))
                 .text_color(theme::text_muted())
-                .child("No posts in this channel yet")
+                .child(crate::i18n::tr("conversation.no_posts"))
                 .into_any_element()
         } else {
             scroller.into_any_element()
@@ -2573,7 +2573,7 @@ fn add_people_button(app: &Entity<AppState>, chat_id: &str) -> AnyElement {
         .ghost()
         .compact()
         .icon(IconName::UserPlus)
-        .tooltip("Add people")
+        .tooltip(crate::i18n::tr("conversation.add_people"))
         .on_click(move |_, window, cx| open_add_people(&app, &chat_id, true, window, cx))
         .into_any_element()
 }

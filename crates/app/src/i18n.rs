@@ -149,4 +149,20 @@ mod tests {
         );
         assert!(tr("settings.calendar.google_client_guide_5").contains("«Google verbinden»"));
     }
+
+    #[test]
+    fn ui_locale_conversation_start_in_de() {
+        let _guard = locale_test_lock();
+        apply_locale("de");
+        assert_eq!(
+            tr("conversation.beginning"),
+            "Dies ist der Anfang der Unterhaltung"
+        );
+        assert_eq!(tr("conversation.add_people"), "Personen hinzufügen");
+        apply_locale("en");
+        assert_eq!(
+            tr("conversation.beginning"),
+            "This is the beginning of the conversation"
+        );
+    }
 }
