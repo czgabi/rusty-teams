@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use store::Store;
 
@@ -131,9 +132,17 @@ fn match_os_locale(os_tag: &str, locales: &[&'static str]) -> &'static str {
         .unwrap_or("en")
 }
 
+static LOCALE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 pub fn apply_locale(locale: &str) {
     rust_i18n::set_locale(locale);
     gpui_kit::component::set_locale(locale);
+    LOCALE_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Changes whenever [`apply_locale`] runs, so views can drop text built in the old language.
+pub fn locale_generation() -> u64 {
+    LOCALE_GENERATION.load(Ordering::Relaxed)
 }
 
 pub fn load(store: &Store) -> LocalePreference {
