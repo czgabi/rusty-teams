@@ -299,6 +299,9 @@ pub struct ConversationView {
     pointer_on: PointerOn,
     toolbar_hovered: Option<String>,
     context_menu: Option<OpenContextMenu>,
+    /// The focus of a keyboard-opened message menu that just closed: render puts focus back on
+    /// the messages while it is still there, unless a menu item moved it.
+    menu_focus_to_return: Option<FocusHandle>,
     context_serial: u64,
     timeline_bounds: TimelineBounds,
     typing_offset: Cell<f32>,
@@ -998,6 +1001,7 @@ impl ConversationView {
             pointer_on: PointerOn::default(),
             toolbar_hovered: None,
             context_menu: None,
+            menu_focus_to_return: None,
             context_serial: 0,
             timeline_bounds: TimelineBounds::default(),
             typing_offset: Cell::new(TYPING_BOTTOM_GAP),
@@ -1529,6 +1533,28 @@ impl ConversationView {
         cx.notify();
     }
 
+    /// Shift+F10 or the Menu key in the messages: the newest message's menu, at its row.
+    pub fn open_context_menu_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        if self.draft_active {
+            return;
+        }
+        let key = newest_menu_key(&self.rows.borrow());
+        if let Some(key) = key {
+            self.context_serial += 1;
+            self.context_menu = Some(OpenContextMenu::from_keyboard(&key, self.context_serial));
+            cx.notify();
+        }
+    }
+
+    pub fn messages_focused(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.is_focused(window)
+            || self
+                .context_menu
+                .as_ref()
+                .and_then(|open| open.menu_focus(cx))
+                .is_some_and(|menu| menu.is_focused(window))
+    }
+
     fn close_context_menu(&mut self, from_outside: bool, cx: &mut Context<Self>) {
         let Some(open) = &self.context_menu else {
             return;
@@ -1536,8 +1562,21 @@ impl ConversationView {
         if from_outside && self.toolbar_pinned.as_deref() == Some(open.key.as_str()) {
             return;
         }
+        if open.from_keyboard {
+            self.menu_focus_to_return = open.menu_focus(cx);
+        }
         self.context_menu = None;
         cx.notify();
+    }
+
+    fn return_focus_after_menu(&mut self, window: &mut Window, cx: &mut App) {
+        let Some(menu_focus) = self.menu_focus_to_return.take() else {
+            return;
+        };
+        let focused = window.focused(cx);
+        if focused.is_none() || focused.as_ref() == Some(&menu_focus) {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     fn copy_text(&self, message_id: &str, cx: &mut Context<Self>) {
@@ -1923,12 +1962,27 @@ impl ConversationView {
     }
 }
 
+/// The newest message a context menu can open on: sent, not deleted, not a call notice.
+fn newest_menu_key(rows: &[Row]) -> Option<String> {
+    rows.iter()
+        .rev()
+        .flat_map(Row::messages)
+        .find(|message| {
+            !message.deleted
+                && message.call.is_none()
+                && !message.key.starts_with(PENDING_KEY_PREFIX)
+                && !message.key.starts_with(SCHEDULED_KEY_PREFIX)
+        })
+        .map(|message| message.key.clone())
+}
+
 const GROUP_KIND: &str = "group";
 const HEADER_DIVIDER_HEIGHT: f32 = 20.;
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span = app_base::diagnostics::slow_span("conversation render");
+        self.return_focus_after_menu(window, cx);
         let background = theme::surface();
         let mut root = v_flex()
             .when(!self.pinned, |root| {
@@ -2679,6 +2733,24 @@ mod tests {
             let loader = matches!(this.rows.borrow().first(), Some(Row::LoadOlder));
             (loaded, loader)
         })
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_opens_the_newest_message_menu(cx: &mut TestAppContext) {
+        let (view, _, _) = long_cached_chat(cx);
+        cx.update(|cx| view.update(cx, |this, cx| this.open_context_menu_from_keyboard(cx)));
+        cx.update(|cx| {
+            let this = view.read(cx);
+            let open = this.context_menu.as_ref().expect("the keys open a menu");
+            assert!(open.from_keyboard);
+            let rows = this.rows.borrow();
+            let newest = super::newest_menu_key(&rows);
+            assert_eq!(Some(open.key.as_str()), newest.as_deref());
+            let last_message = rows.iter().rev().flat_map(Row::messages).next().unwrap();
+            assert!(!last_message.key.starts_with("older-"), "not an older page");
+        });
+        cx.update(|cx| view.update(cx, |this, cx| this.close_context_menu(true, cx)));
+        assert!(cx.update(|cx| view.read(cx).context_menu.is_none()));
     }
 
     #[gpui_kit::test]

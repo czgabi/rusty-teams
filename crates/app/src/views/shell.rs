@@ -5,7 +5,9 @@ use std::sync::Arc;
 use gpui_kit::component::{WindowExt as _, elevation, h_flex, v_flex};
 use gpui_kit::*;
 
-use super::actions::{NewChat, OpenSwitcher, ReplyToHovered, ToggleCallMute};
+use super::actions::{
+    CONTEXT_MENU_KEYS, NewChat, OpenSwitcher, ReplyToHovered, ShowContextMenu, ToggleCallMute,
+};
 use super::activity_panel::{ActivityPanel, ActivityPanelEvent};
 use super::calendar_event_dialog::{EventPeek, EventPeekEvent};
 use super::calendar_view::CalendarView;
@@ -82,6 +84,10 @@ pub fn bind_keys(cx: &mut App) {
             Scope::GlobalOverTextFields,
             Scope::OutsideTextFields,
         ],
+    );
+    cx.bind_keys(
+        CONTEXT_MENU_KEYS
+            .map(|keys| KeyBinding::new(keys, ShowContextMenu, Some("!Input && !Composer"))),
     );
 }
 
@@ -1761,6 +1767,16 @@ impl Render for AppShell {
             },
         ));
         self.team_keys(shell, cx)
+            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                if this.conversation.read(cx).messages_focused(window, cx) {
+                    this.conversation.update(cx, |conversation, cx| {
+                        conversation.open_context_menu_from_keyboard(cx)
+                    });
+                } else {
+                    this.sidebar
+                        .update(cx, |sidebar, cx| sidebar.open_selected_menu(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenSwitcher, window, cx| {
                 this.toggle_switcher("", window, cx);
             }))
