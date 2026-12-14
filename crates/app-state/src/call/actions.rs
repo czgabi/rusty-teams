@@ -611,7 +611,7 @@ impl AppState {
         else {
             return;
         };
-        call.video_pace.timer_fired(Instant::now());
+        call.video_pace.timer_fired();
         call.pictures.apply(&call.video, cx);
         CallMedia::changed(&media, cx);
     }
@@ -640,7 +640,9 @@ impl AppState {
         };
         match update {
             CallUpdate::VideoReady => {
-                match call.video_pace.frames_ready(Instant::now()) {
+                // The executor's clock, so tests can drive it with fake time.
+                let now = cx.background_executor().now();
+                match call.video_pace.frames_ready(now) {
                     PaceStep::Now => {
                         call.pictures.apply(&call.video, cx);
                         CallMedia::changed(&media, cx);

@@ -4,13 +4,16 @@ use calling::video_frame::PERSON_FPS;
 
 /// Video redraws are paced to the fastest stream rate: streams out of phase
 /// would otherwise each trigger their own redraw of the whole call window.
-pub const VIDEO_REDRAW_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / PERSON_FPS as u64);
+/// The slack, as in the engine's `FrameGate`, keeps a jittery 30 fps stream
+/// from losing frames to the pace.
+pub const VIDEO_REDRAW_INTERVAL: Duration =
+    Duration::from_nanos(1_000_000_000 * 4 / 5 / PERSON_FPS as u64);
 
 /// When the call window may take the next batch of video frames.
 #[derive(Debug, Default)]
 pub struct VideoPace {
     last: Option<Instant>,
-    waiting: bool,
+    due: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,14 +28,13 @@ pub enum PaceStep {
 
 impl VideoPace {
     pub fn frames_ready(&mut self, now: Instant) -> PaceStep {
-        if self.waiting {
+        if self.due.is_some() {
             return PaceStep::Waiting;
         }
-        let since = self.last.map(|last| now.saturating_duration_since(last));
-        match since {
-            Some(since) if since < VIDEO_REDRAW_INTERVAL => {
-                self.waiting = true;
-                PaceStep::After(VIDEO_REDRAW_INTERVAL - since)
+        match self.last.map(|last| last + VIDEO_REDRAW_INTERVAL) {
+            Some(due) if now < due => {
+                self.due = Some(due);
+                PaceStep::After(due - now)
             }
             _ => {
                 self.last = Some(now);
@@ -41,9 +43,12 @@ impl VideoPace {
         }
     }
 
-    pub fn timer_fired(&mut self, now: Instant) {
-        self.waiting = false;
-        self.last = Some(now);
+    /// Counts the redraw at the time it was due, not when the timer fired:
+    /// a late timer must not push every later redraw back.
+    pub fn timer_fired(&mut self) {
+        if let Some(due) = self.due.take() {
+            self.last = Some(due);
+        }
     }
 }
 
@@ -108,8 +113,8 @@ mod tests {
             .collect();
         arrivals.sort();
         for at in arrivals {
-            if let Some(due) = timer_at.filter(|due| *due <= at) {
-                pace.timer_fired(due);
+            if timer_at.is_some_and(|due| due <= at) {
+                pace.timer_fired();
                 redraws += 1;
                 timer_at = None;
             }
@@ -119,7 +124,63 @@ mod tests {
                 PaceStep::Waiting => {}
             }
         }
-        assert!((28..=31).contains(&redraws), "{redraws} redraws");
+        assert!((30..=38).contains(&redraws), "{redraws} redraws");
+    }
+
+    /// Two 30 fps streams 16 ms apart through a hub that keeps the newest
+    /// frame per stream, with every timer firing `late`. Returns the redraws
+    /// and the frames of each stream that reached the screen.
+    fn shown_with_late_timers(late: Duration) -> (u32, [u32; 2]) {
+        let start = Instant::now();
+        let period = Duration::from_secs(1) / 30;
+        let mut arrivals: Vec<(Instant, usize)> = (0..30)
+            .flat_map(|frame| {
+                let at = start + period * frame;
+                [(at, 0), (at + ms(16), 1)]
+            })
+            .collect();
+        arrivals.sort();
+        let mut pace = VideoPace::default();
+        let (mut hub, mut pending, mut timer) = ([false; 2], false, None::<Instant>);
+        let (mut redraws, mut shown) = (0, [0; 2]);
+        let mut drain = |hub: &mut [bool; 2], pending: &mut bool| {
+            *pending = false;
+            redraws += 1;
+            for (stream, waiting) in hub.iter_mut().enumerate() {
+                if std::mem::take(waiting) {
+                    shown[stream] += 1;
+                }
+            }
+        };
+        for (at, stream) in arrivals {
+            if timer.is_some_and(|fires| fires <= at) {
+                timer = None;
+                pace.timer_fired();
+                drain(&mut hub, &mut pending);
+            }
+            hub[stream] = true;
+            if std::mem::replace(&mut pending, true) {
+                continue;
+            }
+            match pace.frames_ready(at) {
+                PaceStep::Now => drain(&mut hub, &mut pending),
+                PaceStep::After(wait) => timer = Some(at + wait + late),
+                PaceStep::Waiting => {}
+            }
+        }
+        (redraws, shown)
+    }
+
+    #[test]
+    fn late_timers_do_not_slow_the_streams_down() {
+        for late in [ms(0), ms(5), ms(15)] {
+            let (redraws, shown) = shown_with_late_timers(late);
+            assert!(redraws <= 38, "{redraws} redraws with {late:?} late");
+            assert!(
+                shown.iter().all(|frames| *frames >= 28),
+                "{shown:?} with {late:?} late"
+            );
+        }
     }
 
     #[test]
@@ -140,11 +201,8 @@ mod tests {
         };
         assert_eq!(wait, VIDEO_REDRAW_INTERVAL - ms(10));
         assert_eq!(pace.frames_ready(start + ms(20)), PaceStep::Waiting);
-        pace.timer_fired(start + ms(10) + wait);
-        assert!(matches!(
-            pace.frames_ready(start + ms(40)),
-            PaceStep::After(_)
-        ));
+        pace.timer_fired();
+        assert_eq!(pace.frames_ready(start + ms(40)), PaceStep::Now);
     }
 
     #[test]
