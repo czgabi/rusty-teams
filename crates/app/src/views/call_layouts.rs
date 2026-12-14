@@ -46,10 +46,12 @@ const PAGER_ICON: f32 = 16.;
 fn measure_stage(call: &ActiveCall) -> impl IntoElement {
     let stage_size = call.stage_size.clone();
     let stage_scale = call.stage_scale.clone();
+    let stage_drawn = call.stage_drawn.clone();
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             stage_scale.set(window.scale_factor());
+            stage_drawn.set(Some(Instant::now()));
             let measured = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             let known = stage_size.get();
             if (known.0 - measured.0).abs() > MEASURE_TOLERANCE

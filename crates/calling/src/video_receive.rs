@@ -63,6 +63,20 @@ struct QueuedRequest {
     route_after: Option<VideoKey>,
 }
 
+/// Only the newest request of each slot is worth sending: an older one would be replaced at once.
+fn latest_per_slot(batch: Vec<QueuedRequest>) -> Vec<QueuedRequest> {
+    let mids: Vec<String> = batch
+        .iter()
+        .map(|queued| queued.request.mid.clone())
+        .collect();
+    batch
+        .into_iter()
+        .enumerate()
+        .filter(|(index, queued)| !mids[index + 1..].contains(&queued.request.mid))
+        .map(|(_, queued)| queued)
+        .collect()
+}
+
 /// Sends source requests one at a time so their sequence numbers stay in order.
 pub struct SourceRequester {
     queue: mpsc::UnboundedSender<QueuedRequest>,
@@ -80,31 +94,33 @@ impl SourceRequester {
         let (queue, mut requests) = mpsc::unbounded_channel::<QueuedRequest>();
         let task = tokio::spawn(async move {
             let mut sequence_number = 0u64;
-            while let Some(queued) = requests.recv().await {
-                sequence_number += 1;
-                let body = queued.request.body(sequence_number);
-                match signaling.post_json(REQUEST_LABEL, &url, body).await {
-                    Ok(()) => timeline.record(
-                        "video source",
-                        format!(
-                            "mid {} source {:?} accepted",
-                            queued.request.mid, queued.request.source
+            while let Some(first) = requests.recv().await {
+                let mut batch = vec![first];
+                while let Ok(more) = requests.try_recv() {
+                    batch.push(more);
+                }
+                for queued in latest_per_slot(batch) {
+                    sequence_number += 1;
+                    let body = queued.request.body(sequence_number);
+                    match signaling.post_json(REQUEST_LABEL, &url, body).await {
+                        Ok(()) => timeline.record(
+                            "video source",
+                            format!(
+                                "mid {} source {:?} accepted",
+                                queued.request.mid, queued.request.source
+                            ),
                         ),
-                    ),
-                    Err(error) => timeline.record("video source failed", error.to_string()),
+                        Err(error) => timeline.record("video source failed", error.to_string()),
+                    }
+                    if let Some(key) = queued
+                        .route_after
+                        .as_ref()
+                        .filter(|key| router.key_for(&queued.request.mid).as_ref() != Some(key))
+                    {
+                        hub.forget(key);
+                    }
+                    router.set(&queued.request.mid, queued.route_after);
                 }
-                if let Some(key) = queued
-                    .route_after
-                    .as_ref()
-                    .filter(|key| router.key_for(&queued.request.mid).as_ref() != Some(key))
-                {
-                    hub.forget(key);
-                }
-                router.set_sized(
-                    &queued.request.mid,
-                    queued.route_after,
-                    queued.request.display_width(),
-                );
             }
         });
         SourceRequester { queue, task }
@@ -170,13 +186,31 @@ impl VideoReceive {
         }
         self.quality = quality;
         self.refresh_limits = true;
+        self.publish_widths();
         true
     }
 
     pub fn set_wants(&mut self, wants: Vec<VideoWant>) -> bool {
         let changed = self.wants.as_ref() != Some(&wants);
         self.wants = Some(wants);
+        self.publish_widths();
         changed
+    }
+
+    /// Each person's picture is scaled to the drawn tile before it reaches the UI.
+    fn publish_widths(&self) {
+        let widths = self
+            .wants
+            .iter()
+            .flatten()
+            .map(|want| {
+                (
+                    VideoKey::Person(want.mri.clone()),
+                    want.ui_width(self.quality),
+                )
+            })
+            .collect();
+        self.router.set_widths(widths);
     }
 
     pub fn router(&self) -> &VideoRouter {
@@ -252,7 +286,7 @@ impl VideoReceive {
         let Some(requester) = requester else {
             return change;
         };
-        let candidates = if self.incoming_enabled {
+        let mut candidates = if self.incoming_enabled {
             prioritize(
                 roster.video_candidates(&self.own_mri),
                 &self.history,
@@ -261,6 +295,9 @@ impl VideoReceive {
         } else {
             Vec::new()
         };
+        for candidate in &mut candidates {
+            candidate.detail = candidate.detail.capped(self.quality);
+        }
         let next = plan_receive(&self.held, &candidates);
         let current = if self.refresh_limits {
             vec![None; self.held.len()]
@@ -300,6 +337,58 @@ mod tests {
     use super::*;
     use crate::roster::Roster;
     use crate::video_layout::ReceiveSlot;
+
+    fn queued(mid: &str, source: u32) -> QueuedRequest {
+        QueuedRequest {
+            request: SourceRequest {
+                mid: mid.into(),
+                stream_id: 200,
+                source: Some(source),
+                screen: false,
+                detail: TileDetail::Small,
+                quality: VideoQuality::Auto,
+            },
+            route_after: None,
+        }
+    }
+
+    #[test]
+    fn a_burst_of_requests_sends_only_the_newest_per_slot() {
+        let sent: Vec<(String, Option<u32>)> = latest_per_slot(vec![
+            queued("2", 1),
+            queued("3", 2),
+            queued("2", 3),
+            queued("4", 4),
+            queued("2", 5),
+        ])
+        .into_iter()
+        .map(|queued| (queued.request.mid, queued.request.source))
+        .collect();
+        assert_eq!(
+            sent,
+            vec![
+                ("3".into(), Some(2)),
+                ("4".into(), Some(4)),
+                ("2".into(), Some(5))
+            ]
+        );
+    }
+
+    #[test]
+    fn wanted_tiles_set_the_width_of_their_pictures() {
+        let mut receive = VideoReceive::new("8:orgid:me".into(), VideoRouter::default());
+        let person = VideoKey::Person("8:orgid:a".into());
+        receive.set_wants(vec![VideoWant {
+            mri: "8:orgid:a".into(),
+            detail: TileDetail::Stage,
+            width: 1600,
+        }]);
+        assert_eq!(receive.router().width_for(&person), 1280);
+        receive.set_video_quality(VideoQuality::P1080);
+        assert_eq!(receive.router().width_for(&person), 1600);
+        receive.set_wants(Vec::new());
+        assert_eq!(receive.router().width_for(&person), 640);
+    }
 
     #[test]
     fn a_remote_share_is_visible_without_a_subscription_link() {
