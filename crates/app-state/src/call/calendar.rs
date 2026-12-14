@@ -18,47 +18,70 @@ pub(crate) fn demo_anchor() -> DateTime<Utc> {
     *DEMO_ANCHOR.get_or_init(Utc::now)
 }
 
-/// The planned end of the scheduled meeting on `thread_id` that is running at `now`:
-/// the occurrence whose slot holds `now` (with some slack), the nearest one when a
-/// series has several. `None` for ad-hoc calls, which have no calendar event.
+/// Scheduled meetings outside a channel get their own meeting thread; a group chat or a
+/// channel thread also hosts Meet now calls, which have no planned end.
+const MEETING_THREAD_PREFIX: &str = "19:meeting_";
+
+/// The planned end of the scheduled meeting joined on `thread_id` at `joined_at`: the
+/// occurrence whose slot holds the join time, with slack for joining early or late.
+/// Matching on the join time keeps one answer for the whole call, so a meeting that
+/// runs over keeps showing when it was planned to end. `None` for calls on a chat or
+/// channel thread (Meet now there has no calendar slot of its own), for ad-hoc
+/// meetings, and when two occurrences fit equally well with different ends.
 pub fn planned_meeting_end<'a>(
     events: impl IntoIterator<Item = &'a CalendarEvent>,
     thread_id: &str,
-    now: DateTime<Utc>,
+    joined_at: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
+    if !thread_id.starts_with(MEETING_THREAD_PREFIX) {
+        return None;
+    }
     let slack = chrono::Duration::minutes(OCCURRENCE_SLACK_MINUTES);
     let distance = |event: &CalendarEvent| {
-        if now < event.start {
-            event.start - now
-        } else if now > event.end {
-            now - event.end
+        if joined_at < event.start {
+            event.start - joined_at
+        } else if joined_at > event.end {
+            joined_at - event.end
         } else {
             chrono::Duration::zero()
         }
     };
-    events
+    let candidates: Vec<(chrono::Duration, DateTime<Utc>)> = events
         .into_iter()
         .filter(|event| event.thread_id.as_deref() == Some(thread_id))
         .filter(|event| !event.cancelled && !event.all_day && event.end > event.start)
-        .filter(|event| distance(event) <= slack)
-        .min_by_key(|event| distance(event))
-        .map(|event| event.end)
+        .map(|event| (distance(event), event.end))
+        .filter(|(distance, _)| *distance <= slack)
+        .collect();
+    let nearest = candidates.iter().map(|(distance, _)| *distance).min()?;
+    let mut ends = candidates
+        .iter()
+        .filter(|(distance, _)| *distance == nearest)
+        .map(|(_, end)| *end);
+    let end = ends.next()?;
+    ends.all(|other| other == end).then_some(end)
 }
 
 impl AppState {
-    /// When the scheduled meeting in the running call is planned to end.
+    /// When the scheduled meeting in the running call is planned to end. The occurrence
+    /// is the one the call joined, found by the time the call connected.
     pub fn call_planned_end(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let call = self.call.as_ref()?;
         if call.model.kind != crate::call::CallKind::Meeting {
             return None;
         }
         let thread_id = &call.meeting_target.as_ref()?.thread_id;
+        let in_call = call
+            .model
+            .elapsed(std::time::Instant::now())
+            .and_then(|elapsed| chrono::Duration::from_std(elapsed).ok())
+            .unwrap_or_else(chrono::Duration::zero);
         planned_meeting_end(
             self.calendar_events
                 .iter()
                 .chain(self.calendar_week.events.iter()),
             thread_id,
-            now,
+            now - in_call,
         )
     }
 
@@ -169,13 +192,13 @@ mod tests {
     }
 
     #[test]
-    fn a_running_meeting_shows_its_planned_end() {
+    fn a_joined_meeting_shows_its_planned_end() {
         let events = [slot(at(15, 0), at(15, 30))];
         assert_eq!(
             planned_meeting_end(&events, THREAD, at(15, 10)),
             Some(at(15, 30))
         );
-        // Joined early, and running over.
+        // Joined early, and joined while it ran over.
         assert_eq!(
             planned_meeting_end(&events, THREAD, at(14, 45)),
             Some(at(15, 30))
@@ -190,7 +213,7 @@ mod tests {
     fn calls_without_a_matching_slot_have_no_planned_end() {
         let events = [slot(at(15, 0), at(15, 30))];
         assert_eq!(
-            planned_meeting_end(&events, "19:other@thread.v2", at(15, 10)),
+            planned_meeting_end(&events, "19:meeting_other@thread.v2", at(15, 10)),
             None
         );
         assert_eq!(planned_meeting_end(&events, THREAD, at(17, 0)), None);
@@ -207,8 +230,21 @@ mod tests {
         assert_eq!(planned_meeting_end(&all_day, THREAD, at(15, 10)), None);
     }
 
+    /// Meet now in a channel or group chat runs on that thread, which can also carry a
+    /// scheduled meeting; it has no planned end of its own.
     #[test]
-    fn a_series_picks_the_occurrence_that_is_running() {
+    fn meet_now_on_a_chat_or_channel_thread_has_no_planned_end() {
+        for thread in ["19:abc@thread.tacv2", "19:group@thread.v2"] {
+            let events = [CalendarEvent {
+                thread_id: Some(thread.into()),
+                ..slot(at(15, 0), at(15, 30))
+            }];
+            assert_eq!(planned_meeting_end(&events, thread, at(15, 10)), None);
+        }
+    }
+
+    #[test]
+    fn a_series_picks_the_occurrence_that_was_joined() {
         let events = [
             slot(at(9, 0), at(9, 30)),
             slot(at(15, 0), at(16, 0)),
@@ -221,6 +257,19 @@ mod tests {
         assert_eq!(
             planned_meeting_end(&events, THREAD, at(16, 10)),
             Some(at(16, 30))
+        );
+    }
+
+    /// Two slots that fit the join time equally well but end differently give no
+    /// answer rather than a guess; duplicates with the same end still give one.
+    #[test]
+    fn a_tie_with_different_ends_shows_nothing() {
+        let tie = [slot(at(15, 0), at(15, 30)), slot(at(15, 0), at(16, 0))];
+        assert_eq!(planned_meeting_end(&tie, THREAD, at(15, 10)), None);
+        let duplicates = [slot(at(15, 0), at(15, 30)), slot(at(15, 0), at(15, 30))];
+        assert_eq!(
+            planned_meeting_end(&duplicates, THREAD, at(15, 10)),
+            Some(at(15, 30))
         );
     }
 }

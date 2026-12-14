@@ -80,11 +80,9 @@ const WINDOW_THUMBNAIL: (f32, f32) = (96., 54.);
 const THUMBNAIL_RADIUS: f32 = 6.;
 const THUMBNAIL_ICON: f32 = 22.;
 const TIMER_TEXT_SIZE: f32 = 13.;
-/// Advance of a tabular digit and of a colon in ems, rounded up for the UI font.
-const TIMER_DIGIT_EM: f32 = 0.6;
-const TIMER_COLON_EM: f32 = 0.3;
-/// The widest value the timer shows in a usual meeting (under ten hours).
-const TIMER_WIDEST: &str = "0:00:00";
+/// The longest value the timer shows in a usual meeting (under ten hours), with a
+/// placeholder for each digit.
+const TIMER_PATTERN: &str = "0:00:00";
 pub const LOBBY_TEXT: &str = "Waiting in the lobby...";
 pub const SIDE_PANEL_HANDLE_TAG: &str = "shell/islands/main/call-side-panel-handle";
 const HEADER_END_PADDING: f32 = 8.;
@@ -215,19 +213,38 @@ fn is_timer_text(text: &str) -> bool {
 }
 
 /// The width the header keeps for the timer, so the icons beside it stay put as it
-/// counts from 9:59 to 10:00 and from 59:59 to 1:00:00.
-fn timer_box_width(text_size: f32) -> f32 {
-    TIMER_WIDEST
-        .chars()
-        .map(|c| {
-            if c == ':' {
-                TIMER_COLON_EM
-            } else {
-                TIMER_DIGIT_EM
-            }
-        })
-        .sum::<f32>()
-        * text_size
+/// counts from 9:59 to 10:00 and from 59:59 to 1:00:00: the widest of
+/// [`TIMER_PATTERN`] spelled with each digit, as `measure` shapes it. Tabular digits
+/// make these equal in the UI font; a fallback font may not have them.
+fn timer_box_width(mut measure: impl FnMut(&str) -> f32) -> f32 {
+    ('0'..='9')
+        .map(|digit| measure(&TIMER_PATTERN.replace('0', &digit.to_string())))
+        .fold(0., f32::max)
+        .ceil()
+}
+
+fn tabular_digits() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)]))
+}
+
+/// [`timer_box_width`] as the header timer's font shapes it in `window`.
+pub fn measured_timer_width(window: &Window) -> f32 {
+    timer_box_width(|text| {
+        let mut run = window.text_style().to_run(text.len());
+        run.font.family = theme::font_family();
+        run.font.features = tabular_digits();
+        f32::from(
+            window
+                .text_system()
+                .shape_line(
+                    SharedString::from(text.to_owned()),
+                    px(TIMER_TEXT_SIZE),
+                    &[run],
+                    None,
+                )
+                .width,
+        )
+    })
 }
 
 /// "Ends at 15:30" in the user's clock format; "Ended at" once a meeting runs over.
@@ -244,7 +261,12 @@ fn planned_end_label(end: DateTime<Utc>, now: DateTime<Utc>) -> String {
     tr_with(key, &[("clock", &clock)])
 }
 
-fn header_status(status: String, color: Hsla, planned_end: Option<String>) -> Stateful<Div> {
+fn header_status(
+    status: String,
+    color: Hsla,
+    timer_width: f32,
+    planned_end: Option<String>,
+) -> Stateful<Div> {
     let timer = is_timer_text(&status);
     div()
         .id("call-header-timer")
@@ -253,8 +275,8 @@ fn header_status(status: String, color: Hsla, planned_end: Option<String>) -> St
         .text_color(color)
         .when(timer, |status| {
             status
-                .min_w(px(timer_box_width(TIMER_TEXT_SIZE)))
-                .font_features(FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])))
+                .min_w(px(timer_width))
+                .font_features(tabular_digits())
         })
         .when_some(planned_end.filter(|_| timer), |status, label| {
             status.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
@@ -1490,6 +1512,7 @@ pub fn render_call_view(
     chat: Option<AnyElement>,
     fullscreen: bool,
     call_width: f32,
+    timer_width: f32,
 ) -> Option<AnyElement> {
     let call = state.call.as_ref()?;
     let model = &call.model;
@@ -1524,7 +1547,12 @@ pub fn render_call_view(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(model.title.clone()),
         )
-        .child(header_status(status, status_color, planned_end))
+        .child(header_status(
+            status,
+            status_color,
+            timer_width,
+            planned_end,
+        ))
         .children(health_indicator(model))
         .children(recording_chip(model))
         .children(lock_chip(model))
@@ -1893,8 +1921,8 @@ mod tests {
     use store::Store;
 
     use super::{
-        TIMER_TEXT_SIZE, TileSize, is_timer_text, mic_processing_items, music_mode_item,
-        name_plate_metrics, share_switch_items, timer_box_width,
+        TileSize, is_timer_text, mic_processing_items, music_mode_item, name_plate_metrics,
+        share_switch_items, timer_box_width,
     };
     use crate::app_state::{AppState, Mode};
 
@@ -1984,14 +2012,31 @@ mod tests {
         assert!(!is_timer_text("Reconnecting..."));
     }
 
-    /// The box fits an hour-long timer at the header size, so going from 59:59 to
-    /// 1:00:00 does not push the icons beside it.
+    /// The box is as wide as the widest digit spelling of an hour-long timer, so a
+    /// font without even digits does not push the icons when the timer counts on.
     #[test]
-    fn the_timer_box_fits_hours() {
-        let width = timer_box_width(TIMER_TEXT_SIZE);
-        // Five tabular digits and two colons of the 13 px UI font need about 42 px.
-        assert!(width >= 42., "{width}");
-        assert!(width < 56., "{width}");
-        assert!((timer_box_width(2. * TIMER_TEXT_SIZE) - 2. * width).abs() < 0.01);
+    fn the_timer_box_fits_the_widest_digits() {
+        // A proportional font: "1" narrow, "8" wide, colons narrower still.
+        let measure = |text: &str| {
+            text.chars()
+                .map(|c| match c {
+                    ':' => 3.,
+                    '1' => 5.,
+                    '8' => 8.,
+                    _ => 7.,
+                })
+                .sum::<f32>()
+        };
+        let mut shaped = Vec::new();
+        let width = timer_box_width(|text| {
+            shaped.push(text.to_owned());
+            measure(text)
+        });
+        assert_eq!(width, measure("8:88:88"));
+        assert!(width >= measure("1:00:00") && width >= measure("59:59"));
+        assert_eq!(shaped.len(), 10);
+        assert!(shaped.iter().all(|text| text.len() == "0:00:00".len()));
+        // Fractional widths round up, so the last pixel column is never clipped.
+        assert_eq!(timer_box_width(|_| 41.2), 42.);
     }
 }

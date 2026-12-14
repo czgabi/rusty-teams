@@ -14,7 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use super::widgets::icon;
 use crate::app_state::AppState;
 use crate::call::{ShareStage, ZoomStep};
-use crate::theme;
+use crate::theme::{self, Palette, Shade};
 
 const STAGE_RADIUS: f32 = 12.;
 const LABEL_OFFSET: f32 = 14.;
@@ -40,11 +40,22 @@ fn stage_black() -> Hsla {
     hsla(0., 0., STAGE_BACKGROUND, 1.)
 }
 
-/// A stage area that shows no video (popped-out share, whiteboard, a focused person
-/// without camera): the same theme fill as an avatar tile, so it follows the chosen
-/// colour scheme and dark or light.
+/// The fill of a stage area that shows no video (popped-out share, whiteboard, a
+/// focused person without camera): the theme's border tone, which stands out from the
+/// call surface in dark and light alike. High contrast draws white borders, so it takes
+/// its hover tint there instead.
+fn placeholder_hex(palette: &Palette) -> u32 {
+    if palette.shade == Shade::HighContrast {
+        palette.row_hover
+    } else {
+        palette.border
+    }
+}
+
+/// [`placeholder_hex`] of the active theme, so it follows the chosen colour scheme and
+/// dark or light.
 pub(super) fn placeholder_fill() -> Hsla {
-    theme::row_hover()
+    theme::color(theme::with_active_palette(placeholder_hex))
 }
 
 fn fitted_picture_size(stage_size: (f32, f32), image_size: (f32, f32)) -> (f32, f32) {
@@ -355,7 +366,7 @@ pub fn render_stage_overlay(
 
 #[cfg(test)]
 mod tests {
-    use super::{fitted_picture_size, placeholder_fill, share_stage_size_changed};
+    use super::{fitted_picture_size, placeholder_fill, placeholder_hex, share_stage_size_changed};
     use crate::theme::{self, Shade};
 
     #[test]
@@ -392,12 +403,29 @@ mod tests {
         for shade in [Shade::Dark, Shade::Light] {
             theme::set_thread_scheme(Some("teams"));
             theme::set_thread_shade(Some(shade));
-            let expected = theme::color(theme::palette().row_hover);
+            let expected = theme::color(placeholder_hex(&theme::palette()));
             fills.push(placeholder_fill());
             theme::set_thread_scheme(None);
             theme::set_thread_shade(None);
             assert_eq!(fills.last().copied(), Some(expected));
         }
         assert_ne!(fills[0], fills[1]);
+    }
+
+    /// The placeholder stays visible on the call surface in every built-in shade.
+    #[test]
+    fn placeholder_stage_stands_out_from_the_surface() {
+        let schemes = [
+            theme::default_scheme(),
+            theme::scheme_by_id("teams").unwrap(),
+        ];
+        let palettes = schemes
+            .iter()
+            .flat_map(|scheme| [scheme.palette(Shade::Dark), scheme.palette(Shade::Light)])
+            .chain([&theme::HIGH_CONTRAST]);
+        for palette in palettes {
+            let ratio = theme::contrast_ratio(placeholder_hex(palette), palette.surface);
+            assert!(ratio >= 1.15, "{:?}: {ratio}", palette.shade);
+        }
     }
 }
