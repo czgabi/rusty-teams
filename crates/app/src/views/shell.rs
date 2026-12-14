@@ -1206,6 +1206,16 @@ impl AppShell {
             || self.state.read(cx).task_dialog.is_some()
     }
 
+    /// Shift+F10 and the Menu key open nothing behind a dialog, the image viewer or an open menu:
+    /// their keys bubble up to the shell, but the chat list and messages are covered.
+    fn context_menu_blocked(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.lightbox.is_some()
+            || self.navigation_blocked(cx)
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || menu_open(window)
+    }
+
     /// Closes the quick view, manage team page or new-chat draft shown over the conversation.
     fn close_covering_view(&mut self, cx: &mut Context<Self>) -> bool {
         let tab = self.sidebar.read(cx).tab();
@@ -1768,6 +1778,9 @@ impl Render for AppShell {
         ));
         self.team_keys(shell, cx)
             .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                if this.context_menu_blocked(window, cx) {
+                    return;
+                }
                 if this.conversation.read(cx).messages_focused(window, cx) {
                     this.conversation.update(cx, |conversation, cx| {
                         conversation.open_context_menu_from_keyboard(cx)

@@ -1533,12 +1533,19 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Shift+F10 or the Menu key in the messages: the newest message's menu, at its row.
+    /// Shift+F10 or the Menu key in the messages: the menu of the newest message in view, at its
+    /// row. Scrolled up, that is the last message on screen, not the newest of the chat.
     pub fn open_context_menu_from_keyboard(&mut self, cx: &mut Context<Self>) {
         if self.draft_active {
             return;
         }
-        let key = newest_menu_key(&self.rows.borrow());
+        let Some(timeline) = self.timeline_bounds.get() else {
+            return;
+        };
+        let scroller = self.scroller.read(cx);
+        let key = keyboard_menu_key(&self.rows.borrow(), timeline, |index| {
+            scroller.item_bounds(index)
+        });
         if let Some(key) = key {
             self.context_serial += 1;
             self.context_menu = Some(OpenContextMenu::from_keyboard(&key, self.context_serial));
@@ -1962,18 +1969,40 @@ impl ConversationView {
     }
 }
 
-/// The newest message a context menu can open on: sent, not deleted, not a call notice.
-fn newest_menu_key(rows: &[Row]) -> Option<String> {
-    rows.iter()
-        .rev()
-        .flat_map(Row::messages)
-        .find(|message| {
+/// The newest message a context menu can open on in `row`: sent, not deleted, not a call notice.
+fn menu_key_in(row: &Row) -> Option<String> {
+    row.messages()
+        .filter(|message| {
             !message.deleted
                 && message.call.is_none()
                 && !message.key.starts_with(PENDING_KEY_PREFIX)
                 && !message.key.starts_with(SCHEDULED_KEY_PREFIX)
         })
+        .last()
         .map(|message| message.key.clone())
+}
+
+/// The message the keyboard opens a menu on: in the last row wholly inside `timeline` that has
+/// one, else in the last row partly inside it (a message taller than the view). Rows the list did
+/// not draw (`item_bounds` is `None`) are never chosen, so the menu always opens on screen.
+fn keyboard_menu_key(
+    rows: &[Row],
+    timeline: Bounds<Pixels>,
+    item_bounds: impl Fn(usize) -> Option<Bounds<Pixels>>,
+) -> Option<String> {
+    let on_screen: Vec<(usize, Bounds<Pixels>)> = (0..rows.len())
+        .rev()
+        .filter_map(|index| Some((index, item_bounds(index)?)))
+        .filter(|(_, bounds)| bounds.intersects(&timeline))
+        .collect();
+    let whole = |bounds: &Bounds<Pixels>| {
+        bounds.top() >= timeline.top() && bounds.bottom() <= timeline.bottom()
+    };
+    on_screen
+        .iter()
+        .filter(|(_, bounds)| whole(bounds))
+        .chain(on_screen.iter().filter(|(_, bounds)| !whole(bounds)))
+        .find_map(|(index, _)| menu_key_in(&rows[*index]))
 }
 
 const GROUP_KIND: &str = "group";
@@ -2735,22 +2764,74 @@ mod tests {
         })
     }
 
+    /// Rows stacked 100px high from the top of a 300px timeline scrolled to `first_drawn`: the
+    /// list draws `drawn` rows from there.
+    fn stacked_bounds(
+        first_drawn: usize,
+        drawn: usize,
+        top: f32,
+    ) -> impl Fn(usize) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        use gpui_kit::{point, px, size};
+        move |index| {
+            (first_drawn..first_drawn + drawn)
+                .contains(&index)
+                .then(|| {
+                    let y = top + 100. * (index - first_drawn) as f32;
+                    gpui_kit::Bounds::new(point(px(0.), px(y)), size(px(400.), px(100.)))
+                })
+        }
+    }
+
+    fn timeline() -> gpui_kit::Bounds<gpui_kit::Pixels> {
+        use gpui_kit::{point, px, size};
+        gpui_kit::Bounds::new(point(px(0.), px(0.)), size(px(400.), px(300.)))
+    }
+
     #[gpui_kit::test]
-    fn keyboard_opens_the_newest_message_menu(cx: &mut TestAppContext) {
+    fn keyboard_menu_takes_the_last_message_in_view(cx: &mut TestAppContext) {
         let (view, _, _) = long_cached_chat(cx);
-        cx.update(|cx| view.update(cx, |this, cx| this.open_context_menu_from_keyboard(cx)));
         cx.update(|cx| {
-            let this = view.read(cx);
-            let open = this.context_menu.as_ref().expect("the keys open a menu");
-            assert!(open.from_keyboard);
-            let rows = this.rows.borrow();
-            let newest = super::newest_menu_key(&rows);
-            assert_eq!(Some(open.key.as_str()), newest.as_deref());
-            let last_message = rows.iter().rev().flat_map(Row::messages).next().unwrap();
-            assert!(!last_message.key.starts_with("older-"), "not an older page");
+            let rows = view.read(cx).rows.borrow().clone();
+            let keyed: Vec<usize> = (0..rows.len())
+                .filter(|index| super::menu_key_in(&rows[*index]).is_some())
+                .collect();
+            assert!(keyed.len() > 10, "the demo chat has messages");
+            let key_of = |index: usize| super::menu_key_in(&rows[index]);
+
+            // At the bottom: the newest message's row.
+            let newest = *keyed.last().unwrap();
+            let at_bottom =
+                super::keyboard_menu_key(&rows, timeline(), stacked_bounds(newest - 2, 3, 0.));
+            assert_eq!(at_bottom, key_of(newest));
+
+            // Scrolled up: rows past the view are not drawn, the last whole row in view opens.
+            let middle = keyed[keyed.len() / 2];
+            let scrolled =
+                super::keyboard_menu_key(&rows, timeline(), stacked_bounds(middle - 2, 3, 0.));
+            assert_eq!(scrolled, key_of(middle));
+            assert_ne!(scrolled, key_of(newest));
+
+            // A row cut off at the bottom loses to the whole one above it.
+            let cut =
+                super::keyboard_menu_key(&rows, timeline(), stacked_bounds(middle - 2, 3, 50.));
+            assert_eq!(cut, key_of(middle - 1).or(key_of(middle - 2)));
+
+            // Nothing drawn: no menu, rather than one that pops up later.
+            assert_eq!(super::keyboard_menu_key(&rows, timeline(), |_| None), None);
         });
-        cx.update(|cx| view.update(cx, |this, cx| this.close_context_menu(true, cx)));
-        assert!(cx.update(|cx| view.read(cx).context_menu.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_menu_opens_nothing_when_no_message_is_drawn(cx: &mut TestAppContext) {
+        let (view, _, _) = long_cached_chat(cx);
+        cx.update(|cx| {
+            view.update(cx, |this, cx| {
+                // No layout ran: the list reports no row drawn, as for a scrolled-away newest row.
+                this.timeline_bounds.set(Some(timeline()));
+                this.open_context_menu_from_keyboard(cx);
+                assert!(this.context_menu.is_none(), "no menu waits to pop up later");
+            })
+        });
     }
 
     #[gpui_kit::test]

@@ -48,45 +48,72 @@ fn menu_id(trigger: &ElementId) -> ElementId {
 
 /// Opens the context menu of the trigger with the element ID `trigger` from
 /// the keyboard (Shift+F10, the Menu key), at the trigger rather than the
-/// pointer. The first of `triggers` drawn on the next frame opens; a trigger
-/// that is not drawn then (scrolled out, another page) opens nothing, and the
-/// request is dropped. Only triggers with their own `ElementId` can be named.
+/// pointer. The first of `triggers` visible on the next frame opens, at the
+/// visible part of the trigger; a trigger that is not drawn or is clipped out
+/// of view (scrolled away, another page) opens nothing, and the request is
+/// dropped. Only triggers with their own `ElementId` can be named.
 pub fn open_context_menu_from_keyboard(
     triggers: impl IntoIterator<Item = ElementId>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    cx.set_global(KeyboardMenuRequest(Some((
-        window.window_handle(),
-        triggers.into_iter().map(|id| menu_id(&id)).collect(),
-    ))));
+    let generation = {
+        let request = cx.default_global::<KeyboardMenuRequest>();
+        request.generation += 1;
+        request.pending = Some((
+            window.window_handle(),
+            triggers.into_iter().map(|id| menu_id(&id)).collect(),
+        ));
+        request.generation
+    };
     // On-next-frame callbacks run before that frame draws: the nested one
-    // drops a request no trigger took, before the frame after.
-    window.on_next_frame(|window, _| {
-        window.on_next_frame(|_, cx| cx.set_global(KeyboardMenuRequest(None)));
+    // drops this request if no trigger took it, before the frame after. A
+    // later request has its own generation and is left alone.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, cx| drop_keyboard_request(generation, cx));
     });
     window.refresh();
 }
 
 #[derive(Default)]
-struct KeyboardMenuRequest(Option<(AnyWindowHandle, Vec<ElementId>)>);
+struct KeyboardMenuRequest {
+    generation: u64,
+    pending: Option<(AnyWindowHandle, Vec<ElementId>)>,
+}
 
 impl Global for KeyboardMenuRequest {}
 
-/// Takes a pending keyboard request naming `id` in this window.
-fn take_keyboard_request(id: &ElementId, window: &Window, cx: &mut App) -> bool {
+/// Drops the pending request if it is still the one of `generation`.
+fn drop_keyboard_request(generation: u64, cx: &mut App) {
+    if let Some(request) = cx.try_global::<KeyboardMenuRequest>()
+        && request.generation == generation
+    {
+        cx.global_mut::<KeyboardMenuRequest>().pending = None;
+    }
+}
+
+/// Takes a pending keyboard request naming `id` in this window and returns
+/// where its menu opens: inside the part of `bounds` that `visible` shows.
+/// A trigger clipped out of view leaves the request to another trigger.
+fn take_keyboard_request(
+    id: &ElementId,
+    bounds: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Point<Pixels>> {
     let handle = window.window_handle();
-    let Some(request) = cx.try_global::<KeyboardMenuRequest>() else {
-        return false;
-    };
-    let matches = request
-        .0
+    let request = cx.try_global::<KeyboardMenuRequest>()?;
+    let named = request
+        .pending
         .as_ref()
         .is_some_and(|(window, ids)| *window == handle && ids.contains(id));
-    if matches {
-        cx.set_global(KeyboardMenuRequest(None));
+    let shown = bounds.intersect(&visible);
+    if !named || shown.size.width <= px(0.) || shown.size.height <= px(0.) {
+        return None;
     }
-    matches
+    cx.global_mut::<KeyboardMenuRequest>().pending = None;
+    Some(keyboard_position(shown))
 }
 
 /// Where a menu opened from the keyboard sits: inside the trigger near its
@@ -440,7 +467,8 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
         // Take the builder before setting up element state to avoid borrow issues
         let builder = self.menu.clone();
-        let keyboard_open = take_keyboard_request(&self.id, window, cx);
+        let visible = window.content_mask().bounds;
+        let keyboard_open = take_keyboard_request(&self.id, hitbox.bounds, visible, window, cx);
 
         self.with_element_state(
             id.unwrap(),
@@ -448,8 +476,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
             cx,
             |_view, state: &mut ContextMenuState, window, cx| {
                 let shared_state = state.shared_state.clone();
-                if keyboard_open {
-                    let position = keyboard_position(hitbox.bounds);
+                if let Some(position) = keyboard_open {
                     open_menu(&shared_state, builder.clone(), position, window, cx);
                 }
                 // A window left with the button held never sees the release.
@@ -795,6 +822,119 @@ mod tests {
         draw(cx);
         cx.update(|window, cx| {
             assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
+        });
+    }
+
+    /// Rows in a 40px viewport: the second row shows its top 10px, the third
+    /// none.
+    struct ClippedRoot {
+        content_focus: FocusHandle,
+        clicked: Rc<Cell<usize>>,
+    }
+
+    impl Render for ClippedRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("content")
+                        .h(px(10.))
+                        .track_focus(&self.content_focus),
+                )
+                .child(
+                    div()
+                        .id("viewport")
+                        .h(px(40.))
+                        .overflow_hidden()
+                        .children((0..3usize).map(|row| {
+                            let clicked = self.clicked.clone();
+                            div()
+                                .id(("row", row))
+                                .flex_none()
+                                .w(px(100.))
+                                .h(px(30.))
+                                .context_menu(move |menu, _, _| {
+                                    let clicked = clicked.clone();
+                                    menu.item(
+                                        PopupMenuItem::new("Favorite").on_click(move |_, _, _| {
+                                            clicked.set(clicked.get() + row)
+                                        }),
+                                    )
+                                })
+                        })),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_skips_a_clipped_trigger_and_opens_in_the_visible_part(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let clicked = Rc::new(Cell::new(0));
+        let (root, cx) = cx.add_window_view({
+            let clicked = clicked.clone();
+            move |window, cx| {
+                let content_focus = cx.focus_handle();
+                content_focus.focus(window, cx);
+                ClippedRoot {
+                    content_focus,
+                    clicked,
+                }
+            }
+        });
+        let content_focus = root.read_with(cx, |root, _| root.content_focus.clone());
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(cx);
+
+        // The third row is clipped out of view: its menu does not open.
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 2usize))], window, cx)
+        });
+        draw(cx);
+        draw(cx);
+        cx.update(|window, cx| {
+            assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
+        });
+
+        // The second shows 10px: its menu opens there, not 15px down its row.
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 1usize))], window, cx)
+        });
+        draw(cx);
+        draw(cx);
+        let item = point(px(24.) + px(30.), px(45.) + px(17.));
+        cx.simulate_mouse_move(item, None, Default::default());
+        cx.simulate_click(item, Default::default());
+        draw(cx);
+        assert_eq!(
+            clicked.get(),
+            1,
+            "the second row's menu opened at its visible top"
+        );
+    }
+
+    #[gpui::test]
+    fn a_newer_request_outlives_the_cleanup_of_an_older_one(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (_, cx) = cx.add_window_view(|_, _| RowsRoot {
+            clicked: Rc::new(Cell::new(0)),
+        });
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 0usize))], window, cx);
+            open_context_menu_from_keyboard([ElementId::from(("row", 1usize))], window, cx);
+            let newest = cx.global::<KeyboardMenuRequest>().generation;
+            drop_keyboard_request(newest - 1, cx);
+            assert!(
+                cx.global::<KeyboardMenuRequest>().pending.is_some(),
+                "the first request's cleanup leaves the second"
+            );
+            drop_keyboard_request(newest, cx);
+            assert!(cx.global::<KeyboardMenuRequest>().pending.is_none());
         });
     }
 
