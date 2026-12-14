@@ -176,10 +176,9 @@ pub struct SyncEngine<R: Remote = Graph> {
     /// link stored when the load ended: a link back to one is a cycle, also when it spans several
     /// scrolls. Dropped on progress, and not used once another sync changed the stored link.
     older_links_read: Mutex<HashMap<String, (Option<String>, HashSet<String>)>>,
-    /// Chats whose unknown list line is being looked up, and the listed message each chat was
-    /// asked for this session.
+    /// Chats whose unknown list line is being looked up (a placeholder in the chat list).
     pub(crate) lines_loading: Mutex<HashSet<String>>,
-    pub(crate) lines_asked: Mutex<HashMap<String, crate::line_fill::LineAsked>>,
+    /// One chat list line fill at a time ([`Self::fill_unknown_lines`]).
     pub(crate) line_fill_running: AtomicBool,
     /// Per chat, the older-page link last dropped as stale (until a stored link answers or a load
     /// yields a message): the same link refused again is an error, not another drop and walk from
@@ -236,7 +235,6 @@ impl<R: Remote> SyncEngine<R> {
             bot_partners: Mutex::default(),
             older_links_read: Mutex::default(),
             lines_loading: Mutex::new(HashSet::new()),
-            lines_asked: Mutex::default(),
             line_fill_running: AtomicBool::new(false),
             older_links_dropped: Mutex::default(),
             refresh_running: AtomicBool::new(false),
