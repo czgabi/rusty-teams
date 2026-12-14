@@ -1200,6 +1200,31 @@ fn a_listing_never_moves_the_chat_time_back() {
 }
 
 #[test]
+fn a_listing_corrects_a_chat_time_far_in_the_future() {
+    let store = Store::open_in_memory().unwrap();
+    let ahead = Utc::now() + chrono::TimeDelta::days(2);
+    store.upsert_chats(&[chat("a", "A", Some(ahead))]).unwrap();
+    store.upsert_chats(&[chat("a", "A", Some(at(5)))]).unwrap();
+    assert_eq!(
+        store.chat("a").unwrap().unwrap().last_message_at,
+        Some(at(5))
+    );
+    // Within a day ahead it is kept, like any later time.
+    let soon = Utc::now() + chrono::TimeDelta::hours(1);
+    store.upsert_chats(&[chat("b", "B", Some(soon))]).unwrap();
+    store.upsert_chats(&[chat("b", "B", Some(at(5)))]).unwrap();
+    assert_eq!(
+        store
+            .chat("b")
+            .unwrap()
+            .unwrap()
+            .last_message_at
+            .map(|time| time.timestamp_millis()),
+        Some(soon.timestamp_millis())
+    );
+}
+
+#[test]
 fn a_lagging_listing_keeps_the_chat_unread_for_the_kept_line() {
     let store = Store::open_in_memory().unwrap();
     let listed = |minute: u32, read: u32, unread: bool| {

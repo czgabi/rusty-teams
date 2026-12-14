@@ -25,10 +25,20 @@ const KEEPS_STORED_LINE: &str = "(excluded.preview_at < chats.preview_at
     OR (excluded.preview_at IS NULL AND chats.preview_at IS NOT NULL
         AND excluded.last_message_at <= chats.last_message_at))";
 
+/// The stored chat time a listing keeps: not one more than a day ahead of the clock, so a wrong
+/// future time (a skewed clock or a bad listing) is corrected by the next listing.
+const KEPT_CHAT_TIME: &str = "(CASE WHEN chats.last_message_at
+    <= CAST(strftime('%s', 'now') AS INTEGER) * 1000 + 86400000 THEN chats.last_message_at END)";
+
 impl Store {
     /// A listing moves a chat's time only forward, like a message does: a lagging listing, or a
     /// departure or rename last (listed with the chat's creation time), keeps the chat in place.
     /// A chat without a last message takes the time of its last real activity instead.
+    ///
+    /// Trade-off: a departure or rename listed after messages the app has not seen (someone wrote,
+    /// then left, while the app slept) also keeps the chat in place and read. The listing names
+    /// only the departure, so those messages show when the chat is opened or a live event or a
+    /// later message arrives.
     pub fn upsert_chats(&self, chats: &[ChatRecord]) -> Result<()> {
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
@@ -48,7 +58,7 @@ impl Store {
                           AND (call_event_json IS NULL OR NOT json_valid(call_event_json)
                                OR COALESCE(json_extract(call_event_json, '$.roster.change'), 'Added') = 'Added')
                     ), excluded.last_message_at)
-                        ELSE MAX(COALESCE(excluded.last_message_at, chats.last_message_at), COALESCE(chats.last_message_at, excluded.last_message_at)) END,
+                        ELSE COALESCE(MAX(COALESCE(excluded.last_message_at, {kept_time}), COALESCE({kept_time}, excluded.last_message_at)), chats.last_message_at) END,
                     last_read_at = COALESCE(MAX(chats.last_read_at, excluded.last_read_at), chats.last_read_at, excluded.last_read_at),
                     unread = CASE WHEN ?12 THEN chats.unread
                         WHEN {older_listing} THEN chats.unread AND (
@@ -69,6 +79,7 @@ impl Store {
                     picture_url = CASE WHEN ?17 THEN excluded.picture_url ELSE chats.picture_url END",
                 older_listing = OLDER_LISTING,
                 keeps_line = KEEPS_STORED_LINE,
+                kept_time = KEPT_CHAT_TIME,
             );
             let mut upsert = transaction.prepare_cached(&sql)?;
             let mut clear_members =
