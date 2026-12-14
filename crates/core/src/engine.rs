@@ -852,7 +852,19 @@ impl<R: Remote> SyncEngine<R> {
             self.store.upsert_changed_messages(&records)?
         };
         let upsert = started.elapsed();
-        self.update_chat_preview(&records, fill_unknown)?;
+        if keep_newer {
+            // Rows an older page did not write (the stored one is newer) must not move the
+            // chat's line back, e.g. to the text of a message deleted or edited since.
+            let written: Vec<MessageRecord> = upserted
+                .added
+                .iter()
+                .chain(&upserted.updated)
+                .cloned()
+                .collect();
+            self.update_chat_preview(&written, fill_unknown)?;
+        } else {
+            self.update_chat_preview(&records, fill_unknown)?;
+        }
         let delta = Delta {
             added: sorted(upserted.added),
             updated: sorted(upserted.updated),
