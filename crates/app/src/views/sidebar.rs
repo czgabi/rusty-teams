@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use chrono::{Local, Utc};
 use gpui_kit::assets::IconName;
@@ -393,6 +394,9 @@ pub struct SidebarView {
     older_chats_trigger_top: Cell<Option<f32>>,
     older_chats_seen: Cell<(bool, bool)>,
     section_ids: RefCell<Vec<String>>,
+    /// The unfiltered chat sections, kept until `AppState` changes or the day turns. Avatar
+    /// decodes, hover and scrolling redraw the sidebar without changing them.
+    sections: RefCell<Option<(chrono::NaiveDate, Rc<Vec<Section>>)>>,
     channels_scroll: ScrollHandle,
     chat_filter: ChatFilter,
     filter_box_open: bool,
@@ -405,6 +409,7 @@ pub struct SidebarView {
     last_views: LastViews,
     _activity_observation: Subscription,
     _subscription: Subscription,
+    _state_observation: Subscription,
     _agent_observation: Option<Subscription>,
     _runs_observation: Option<Subscription>,
 }
@@ -458,6 +463,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe(&state, |this, state, event: &AppEvent, cx| {
+            this.sections.take();
             if matches!(event, AppEvent::Selection) {
                 if let Some(selection) = &state.read(cx).selection {
                     this.last_views.remember(selection);
@@ -482,6 +488,9 @@ impl SidebarView {
             ) {
                 cx.notify();
             }
+        });
+        let state_observation = cx.observe(&state, |this, _, _| {
+            this.sections.take();
         });
         let agent_observation =
             crate::agent_api::handle(cx).map(|api| cx.observe(&api, |_, _, cx| cx.notify()));
@@ -521,6 +530,7 @@ impl SidebarView {
             older_chats_trigger_top: Cell::new(None),
             older_chats_seen: Cell::new((false, false)),
             section_ids: RefCell::new(Vec::new()),
+            sections: RefCell::new(None),
             channels_scroll: ScrollHandle::new(),
             chat_filter: ChatFilter::default(),
             filter_box_open: false,
@@ -533,6 +543,7 @@ impl SidebarView {
             last_views: LastViews::default(),
             _activity_observation: activity_observation,
             _subscription: subscription,
+            _state_observation: state_observation,
             _agent_observation: agent_observation,
             _runs_observation: runs_observation,
         }
@@ -1320,6 +1331,7 @@ impl SidebarView {
     }
 
     fn chats_body(&self, window_height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let _span = app_base::diagnostics::slow_span("sidebar chats render");
         let proposal_agents = crate::agent_api::pending_agents(cx);
         let (sections, section_menus, menu, local_previews) = {
             let state = self.state.read(cx);
@@ -1337,14 +1349,28 @@ impl SidebarView {
             let sections = if self.chat_filter.is_active() {
                 let mentioned = self.mentioned_chats(cx);
                 let selected_id = self.selected_chat_id(cx);
-                filtered_sections(
+                Rc::new(filtered_sections(
                     &input,
                     &self.chat_filter,
                     &mentioned,
                     selected_id.as_deref(),
-                )
+                ))
             } else {
-                build_sections(&input)
+                let day = offset.at(now).date_naive();
+                let mut cached = self.sections.borrow_mut();
+                match cached.as_ref() {
+                    Some((built_on, sections)) if *built_on == day => sections.clone(),
+                    _ => {
+                        let started = std::time::Instant::now();
+                        let sections = Rc::new(build_sections(&input));
+                        app_base::diagnostics::record_if_slow(
+                            "sidebar sections",
+                            started.elapsed(),
+                        );
+                        *cached = Some((day, sections.clone()));
+                        sections
+                    }
+                }
             };
             let menu = MenuContext::new(&self.state, cx);
             let section_menus =
