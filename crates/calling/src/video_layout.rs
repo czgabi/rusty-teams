@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::error::{Error, Result};
 use crate::sdp::{LineRole, OfferPlan, StreamLine};
 use crate::send_control::capture_macroblocks;
-use crate::video_frame::VideoKey;
+use crate::video_frame::{SCREEN_MAX_WIDTH, VideoKey};
 use crate::video_quality::VideoQuality;
 
 pub const RECEIVE_SLOTS: usize = 9;
@@ -54,21 +54,54 @@ const SIMULCAST_SCALABILITY: &str = "L1T1";
 const THREE_LAYER_MIN_FS: u32 = 2040;
 const SEND_CAPABILITY_FPS: u32 = 30;
 
+/// How much picture a tile asks the mixer for: about 360p, 720p, or the quality ceiling (1080p).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TileDetail {
     #[default]
     Stage,
+    Medium,
     Small,
 }
 
+/// A tile may show a picture up to this much smaller than itself before it asks for the next size.
+const UPSCALE_ALLOWED: f32 = 4. / 3.;
+const SMALL_WIDTH: u32 = 640;
+const MEDIUM_WIDTH: u32 = 1280;
+const STAGE_1080_WIDTH: u32 = 1920;
+
 impl TileDetail {
+    /// The smallest request that fills a tile `physical_width` device pixels wide.
+    pub fn for_width(physical_width: f32) -> Self {
+        let needed = physical_width / UPSCALE_ALLOWED;
+        if needed <= SMALL_WIDTH as f32 {
+            TileDetail::Small
+        } else if needed <= MEDIUM_WIDTH as f32 {
+            TileDetail::Medium
+        } else {
+            TileDetail::Stage
+        }
+    }
+
     fn limits(self, quality: VideoQuality) -> ReceiveLimits {
         match self {
             TileDetail::Stage => match quality {
                 VideoQuality::P720 => STAGE_720_REQUEST,
                 VideoQuality::Auto | VideoQuality::P1080 => STAGE_1080_REQUEST,
             },
+            TileDetail::Medium => STAGE_720_REQUEST,
             TileDetail::Small => SMALL_REQUEST,
+        }
+    }
+
+    /// Widest picture handed to the UI for this request, so nothing decoded is thrown away.
+    pub fn display_width(self, quality: VideoQuality) -> u32 {
+        match self {
+            TileDetail::Stage => match quality {
+                VideoQuality::P720 => MEDIUM_WIDTH,
+                VideoQuality::Auto | VideoQuality::P1080 => STAGE_1080_WIDTH,
+            },
+            TileDetail::Medium => MEDIUM_WIDTH,
+            TileDetail::Small => SMALL_WIDTH,
         }
     }
 }
@@ -438,6 +471,15 @@ pub fn requests_for(
 }
 
 impl SourceRequest {
+    /// Widest picture the UI gets from this slot once the request is accepted.
+    pub fn display_width(&self) -> u32 {
+        if self.screen {
+            SCREEN_MAX_WIDTH
+        } else {
+            self.detail.display_width(self.quality)
+        }
+    }
+
     /// Body of the `applyChannelParameters` link, the signaling twin of the data-channel `sr` message.
     pub fn body(&self, sequence_number: u64) -> Value {
         let limits = if self.screen {
@@ -551,21 +593,38 @@ impl SendCapabilityReporter {
     }
 }
 
+/// Which picture a receive line feeds, and how wide the UI gets it.
 #[derive(Clone, Default)]
 pub struct VideoRouter {
-    keys: Arc<Mutex<HashMap<String, VideoKey>>>,
+    keys: Arc<Mutex<HashMap<String, (VideoKey, u32)>>>,
 }
 
 impl VideoRouter {
     pub fn set(&self, mid: &str, key: Option<VideoKey>) {
+        let route = key.map(|key| {
+            let width = key.max_width();
+            (key, width)
+        });
+        self.set_route(mid, route);
+    }
+
+    pub fn set_sized(&self, mid: &str, key: Option<VideoKey>, max_width: u32) {
+        self.set_route(mid, key.map(|key| (key, max_width)));
+    }
+
+    fn set_route(&self, mid: &str, route: Option<(VideoKey, u32)>) {
         let mut keys = self.keys.lock().expect("router lock");
-        match key {
-            Some(key) => keys.insert(mid.to_owned(), key),
+        match route {
+            Some(route) => keys.insert(mid.to_owned(), route),
             None => keys.remove(mid),
         };
     }
 
     pub fn key_for(&self, mid: &str) -> Option<VideoKey> {
+        self.route_for(mid).map(|(key, _)| key)
+    }
+
+    pub fn route_for(&self, mid: &str) -> Option<(VideoKey, u32)> {
         self.keys.lock().expect("router lock").get(mid).cloned()
     }
 }
@@ -874,6 +933,73 @@ mod tests {
             parameter["controlVideoStreaming"]["controlInfo"]["fmtParams"][0]["max-fs"],
             3600
         );
+    }
+
+    #[test]
+    fn a_tile_asks_for_the_smallest_picture_that_fills_it() {
+        assert_eq!(TileDetail::for_width(320.), TileDetail::Small);
+        assert_eq!(TileDetail::for_width(853.), TileDetail::Small);
+        assert_eq!(TileDetail::for_width(900.), TileDetail::Medium);
+        assert_eq!(TileDetail::for_width(1706.), TileDetail::Medium);
+        assert_eq!(TileDetail::for_width(1800.), TileDetail::Stage);
+    }
+
+    #[test]
+    fn the_ui_gets_the_picture_as_wide_as_the_request() {
+        let request = |detail, quality, screen| SourceRequest {
+            mid: "2".into(),
+            stream_id: 203,
+            source: Some(1),
+            screen,
+            detail,
+            quality,
+        };
+        let fmt = |request: SourceRequest| {
+            let body = request.body(1);
+            let parameter: Value = serde_json::from_str(
+                body["applyChannelParameters"]["multiChannelParameter"]["mediaParameter"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            parameter["controlVideoStreaming"]["controlInfo"]["fmtParams"][0]["max-fs"].clone()
+        };
+        let auto = VideoQuality::Auto;
+        assert_eq!(fmt(request(TileDetail::Medium, auto, false)), 3600);
+        assert_eq!(request(TileDetail::Small, auto, false).display_width(), 640);
+        assert_eq!(
+            request(TileDetail::Medium, auto, false).display_width(),
+            1280
+        );
+        assert_eq!(
+            request(TileDetail::Stage, auto, false).display_width(),
+            1920
+        );
+        assert_eq!(
+            request(TileDetail::Stage, VideoQuality::P720, false).display_width(),
+            1280
+        );
+        // Shared content keeps its full-size request and picture whatever the tile detail.
+        let screen = request(TileDetail::Small, auto, true);
+        assert_eq!(screen.display_width(), SCREEN_MAX_WIDTH);
+        assert_eq!(fmt(screen), 8160);
+    }
+
+    #[test]
+    fn the_router_keeps_the_width_of_each_line() {
+        let router = VideoRouter::default();
+        let person = VideoKey::Person("8:orgid:a".into());
+        router.set("2", Some(person.clone()));
+        assert_eq!(router.route_for("2"), Some((person.clone(), 640)));
+        router.set_sized("2", Some(person.clone()), 1280);
+        assert_eq!(router.route_for("2"), Some((person, 1280)));
+        router.set("11", Some(VideoKey::Screen));
+        assert_eq!(
+            router.route_for("11"),
+            Some((VideoKey::Screen, SCREEN_MAX_WIDTH))
+        );
+        router.set_sized("2", None, 1280);
+        assert_eq!(router.route_for("2"), None);
     }
 
     #[test]

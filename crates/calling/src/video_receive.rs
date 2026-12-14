@@ -40,7 +40,7 @@ pub fn spawn_video_pump(
         let mut gates: HashMap<VideoKey, FrameGate> = HashMap::new();
         while let Some(frame) = stream.next().await {
             counters.received.fetch_add(1, Ordering::Relaxed);
-            let Some(key) = router.key_for(&mid) else {
+            let Some((key, max_width)) = router.route_for(&mid) else {
                 continue;
             };
             let gate = gates
@@ -49,7 +49,7 @@ pub fn spawn_video_pump(
             if !gate.admit(Instant::now()) {
                 continue;
             }
-            let Some(picture) = picture_from_frame(frame, key.max_width()) else {
+            let Some(picture) = picture_from_frame(frame, max_width) else {
                 continue;
             };
             counters.published.fetch_add(1, Ordering::Relaxed);
@@ -100,7 +100,11 @@ impl SourceRequester {
                 {
                     hub.forget(key);
                 }
-                router.set(&queued.request.mid, queued.route_after);
+                router.set_sized(
+                    &queued.request.mid,
+                    queued.route_after,
+                    queued.request.display_width(),
+                );
             }
         });
         SourceRequester { queue, task }
