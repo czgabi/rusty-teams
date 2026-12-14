@@ -20,6 +20,7 @@ use super::health::{HealthBanner, HealthState};
 use super::options_dialog::OptionsDialog;
 use super::pictures::CallPictures;
 use super::push_to_talk::PushToTalk;
+use super::redraws::VideoPace;
 use super::report::SharedRecorder;
 use super::share_view::ShareStage;
 use super::stage_layout::{
@@ -49,6 +50,7 @@ pub struct ActiveCall {
     pub conversation_id: Option<String>,
     pub video: Arc<VideoHub>,
     pub pictures: CallPictures,
+    pub video_pace: VideoPace,
     pub stage_fullscreen: bool,
     pub fullscreen: Option<FullscreenState>,
     pub stage_size: Rc<Cell<(f32, f32)>>,
@@ -136,6 +138,7 @@ impl ActiveCall {
             conversation_id,
             video,
             pictures: CallPictures::default(),
+            video_pace: VideoPace::default(),
             stage_fullscreen: false,
             fullscreen: None,
             stage_size: Rc::default(),

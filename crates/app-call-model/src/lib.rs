@@ -21,6 +21,7 @@ pub mod preview;
 pub mod push_to_talk;
 pub mod record_rights;
 pub mod recording_menu;
+pub mod redraws;
 pub mod report;
 pub mod ring;
 pub mod share_view;
