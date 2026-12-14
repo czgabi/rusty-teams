@@ -1057,6 +1057,12 @@ conversation:
     position: "%{position} of %{total}"
   deleted_tombstone: This message has been deleted.
   undo_delete: Undo
+  beginning: This is the beginning of the conversation
+  select_chat: Select a chat or channel
+  loading_older: Loading older messages
+  loading_newer: Loading newer messages
+  no_posts: No posts in this channel yet
+  add_people: Add people
 proposal:
   send_and_allow: Send and allow for
   free_writing: "%{agent} writes here without review until %{time}"
