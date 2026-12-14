@@ -51,14 +51,18 @@ impl ChatListWidth {
         }
         let chosen = cached();
         if let Some(width) = chosen {
-            AppSettings::update(path, |settings| settings.sidebar_width = Some(width.round()));
+            AppSettings::update(path, |settings| {
+                settings.sidebar_width = Some(width.round())
+            });
         }
         ChatListWidth { chosen }
     }
 
     fn save(&self, store: &Store, app_wide: Option<&Path>) {
         match app_wide {
-            Some(path) => AppSettings::update(path, |settings| settings.sidebar_width = self.chosen),
+            Some(path) => {
+                AppSettings::update(path, |settings| settings.sidebar_width = self.chosen)
+            }
             None => {
                 let value = self
                     .chosen

@@ -1869,6 +1869,7 @@ impl AppState {
             }
             BackendEvent::LiveRetry(retry) => self.live_retry = Some(retry),
             BackendEvent::LiveCheck(check) => self.refresh.live_check = Some(check),
+            BackendEvent::SyncNudge(nudge) => self.refresh.sync = Some(nudge),
             BackendEvent::Calls(launcher) => {
                 launcher.set_default_camera(self.call_camera.clone());
                 launcher.set_default_mic(self.call_mic);

@@ -625,6 +625,11 @@ impl<R: Remote> SyncEngine<R> {
         self.refresh_folders_with(false).await
     }
 
+    /// The refresh's read (F5, a wake): also the team layout read within its refresh interval.
+    pub async fn refresh_folders_forced(&self) -> Result<()> {
+        self.refresh_folders_with(true).await
+    }
+
     /// `force` reads the team layout also when it was read within its refresh interval.
     pub(crate) async fn refresh_folders_with(&self, force: bool) -> Result<()> {
         let source = self.folder_source()?;

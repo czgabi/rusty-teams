@@ -14,7 +14,7 @@ use session::{Session, SessionConfig, Transport};
 use store::Store;
 use store::account::Account;
 use teams_core::{ChatsvcFolderSource, CoreEvent, SyncEngine};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::browser_sign_in::BrowserSignInState;
@@ -95,6 +95,70 @@ enum Resync {
     Full,
 }
 
+/// A request to the sync loop. Internal nudges settle for a moment, so a burst of live events
+/// costs one read; a refresh (F5, the menu, a wake) does not wait and reads everything.
+pub struct Nudge {
+    resync: Resync,
+    refresh: bool,
+    done: Option<oneshot::Sender<SyncReport>>,
+}
+
+impl Nudge {
+    /// The user's or the wake refresh: the whole chat list and the folders at once, forced, and
+    /// `done` gets what the read did.
+    pub fn refresh(done: oneshot::Sender<SyncReport>) -> Nudge {
+        Nudge {
+            resync: Resync::Full,
+            refresh: true,
+            done: Some(done),
+        }
+    }
+}
+
+impl From<Resync> for Nudge {
+    fn from(resync: Resync) -> Nudge {
+        Nudge {
+            resync,
+            refresh: false,
+            done: None,
+        }
+    }
+}
+
+/// What a refresh's sync read did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// The chat list was read.
+    pub chats: bool,
+    /// The first failure (chat list, then folders), as text.
+    pub failure: Option<String>,
+}
+
+/// Nudges taken together: the larger read, forced when any asked for a refresh, and every reply.
+#[derive(Default)]
+struct NudgeBatch {
+    resync: Option<Resync>,
+    refresh: bool,
+    done: Vec<oneshot::Sender<SyncReport>>,
+}
+
+impl NudgeBatch {
+    fn add(&mut self, nudge: Nudge) {
+        self.resync = Some(
+            self.resync
+                .map_or(nudge.resync, |resync| resync.max(nudge.resync)),
+        );
+        self.refresh |= nudge.refresh;
+        self.done.extend(nudge.done);
+    }
+
+    fn reply(&mut self, report: SyncReport) {
+        for done in self.done.drain(..) {
+            let _ = done.send(report.clone());
+        }
+    }
+}
+
 pub enum BackendEvent {
     Connection(ConnectionState),
     BrowserSignIn(BrowserSignInState),
@@ -116,6 +180,8 @@ pub enum BackendEvent {
     LiveRetry(Arc<Notify>),
     /// Asks a connected live socket to prove it still delivers; a dead one reconnects.
     LiveCheck(Arc<Notify>),
+    /// The sync loop's nudges: a refresh asks it for a full read and waits for its report.
+    SyncNudge(mpsc::UnboundedSender<Nudge>),
     Orgs(Vec<app_base::orgs::Org>),
     /// Microsoft refused the open guest org's tokens for `scope` while the home org still signs in.
     GuestOrgRefused {
@@ -170,6 +236,7 @@ impl BackendEvent {
             BackendEvent::Synced(_) => "Synced",
             BackendEvent::LiveRetry(_) => "LiveRetry",
             BackendEvent::LiveCheck(_) => "LiveCheck",
+            BackendEvent::SyncNudge(_) => "SyncNudge",
             BackendEvent::Orgs(_) => "Orgs",
             BackendEvent::GuestOrgRefused { .. } => "GuestOrgRefused",
             BackendEvent::OrgMessage(_) => "OrgMessage",
@@ -516,6 +583,7 @@ async fn supervise(
     let _ = events.send(BackendEvent::Calls(launcher));
     tokio::spawn(forward_core_events(engine.clone(), events.clone()));
     let (nudge, nudges) = mpsc::unbounded_channel();
+    let _ = events.send(BackendEvent::SyncNudge(nudge.clone()));
     let resend = Arc::new(Notify::new());
     let link = presence_link::start(&session, activity.clone(), resend.clone(), &presence);
     let live_retry = Arc::new(Notify::new());
@@ -705,7 +773,7 @@ async fn refresh_loop(
     engine: Arc<Engine>,
     refusal: RefusalOnce,
     events: EventSender,
-    mut nudges: mpsc::UnboundedReceiver<Resync>,
+    mut nudges: mpsc::UnboundedReceiver<Nudge>,
     open_guest: Option<(String, Session)>,
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
@@ -714,32 +782,43 @@ async fn refresh_loop(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut forwards_healing = false;
     let mut clock = SyncClock::default();
-    // A nudge that ended a wait for the sign-in, run at the next tick.
-    let mut pending: Option<Resync> = None;
+    // Nudges that ended a wait for the sign-in, run at the next tick.
+    let mut pending = NudgeBatch::default();
     loop {
-        let resync = tokio::select! {
+        let mut batch = tokio::select! {
             _ = interval.tick() => {
-                let due = pending
-                    .take()
-                    .or_else(|| clock.due(live.load(Ordering::SeqCst), Instant::now()));
-                let Some(resync) = due else {
+                let mut batch = std::mem::take(&mut pending);
+                if batch.resync.is_none() {
+                    batch.resync = clock.due(live.load(Ordering::SeqCst), Instant::now());
+                }
+                if batch.resync.is_none() {
                     continue;
-                };
-                resync
+                }
+                batch
             }
             nudge = nudges.recv() => {
-                let Some(mut resync) = nudge else {
+                let Some(nudge) = nudge else {
                     return;
                 };
-                tokio::time::sleep(REFRESH_SETTLE).await;
-                while let Ok(more) = nudges.try_recv() {
-                    resync = resync.max(more);
+                let mut batch = NudgeBatch::default();
+                batch.add(nudge);
+                if !batch.refresh {
+                    tokio::time::sleep(REFRESH_SETTLE).await;
                 }
-                resync
+                while let Ok(more) = nudges.try_recv() {
+                    batch.add(more);
+                }
+                batch
             }
         };
+        let resync = batch.resync.unwrap_or(Resync::Full);
         let started = Instant::now();
-        match engine.refresh_sidebar().await {
+        let sidebar = if batch.refresh {
+            engine.refresh_sidebar_full().await
+        } else {
+            engine.refresh_sidebar().await
+        };
+        match sidebar {
             Ok(_) => {
                 if !std::mem::replace(&mut forwards_healing, true) {
                     let engine = engine.clone();
@@ -765,18 +844,34 @@ async fn refresh_loop(
                 let _ = events.send(BackendEvent::Synced(Utc::now()));
                 if resync == Resync::Chats {
                     clock.record(resync, started, true, false);
+                    batch.reply(SyncReport {
+                        chats: true,
+                        failure: None,
+                    });
                     continue;
                 }
-                let folders = engine.refresh_folders().await;
+                let folders = if batch.refresh {
+                    engine.refresh_folders_forced().await
+                } else {
+                    engine.refresh_folders().await
+                };
                 clock.record(resync, started, true, folders.is_ok());
-                if let Err(error) = folders {
+                if let Err(error) = &folders {
                     crate::diagnostics::record(format!(
                         "sync: chat folders and channel layout not refreshed: {error}"
                     ));
                 }
+                batch.reply(SyncReport {
+                    chats: true,
+                    failure: folders.err().map(|error| error.to_string()),
+                });
             }
             Err(error) => {
                 clock.record(resync, started, false, false);
+                batch.reply(SyncReport {
+                    chats: false,
+                    failure: Some(error.to_string()),
+                });
                 // The plain sign-in window shows the home org's Teams and closes again, so the guest org needs its own.
                 if let Some((tenant, home)) = &open_guest
                     && let Some(scope) = refused_scope(&error)
@@ -807,11 +902,11 @@ async fn refresh_loop(
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
                     nudge = nudges.recv(), if waits_for_sign_in => {
-                        let Some(resync) = nudge else {
+                        let Some(nudge) = nudge else {
                             return;
                         };
                         // Signed in again: sync now, not at the next tick.
-                        pending = Some(resync);
+                        pending.add(nudge);
                         interval.reset_immediately();
                     }
                 }
@@ -825,7 +920,7 @@ async fn realtime_loop(
     refusal: RefusalOnce,
     engine: Arc<Engine>,
     events: EventSender,
-    nudge: mpsc::UnboundedSender<Resync>,
+    nudge: mpsc::UnboundedSender<Nudge>,
     mut activity: watch::Receiver<bool>,
     resend: Arc<Notify>,
     link: mpsc::UnboundedSender<LinkSignal>,
@@ -850,7 +945,7 @@ async fn realtime_loop(
                 log.reset();
                 // Signed in again: sync now, so the app shows itself online without waiting.
                 if live_refused.swap(false, Ordering::SeqCst) {
-                    let _ = nudge.send(Resync::Full);
+                    let _ = nudge.send(Resync::Full.into());
                 }
                 loop {
                     let event = tokio::select! {
@@ -919,7 +1014,7 @@ async fn realtime_loop(
                                 SignInChange::Healed => {
                                     live_refused.store(false, Ordering::SeqCst);
                                     crate::diagnostics::record("live: signed in again".to_owned());
-                                    let _ = nudge.send(Resync::Full);
+                                    let _ = nudge.send(Resync::Full.into());
                                 }
                                 SignInChange::Unchanged => {}
                             }
@@ -939,7 +1034,7 @@ async fn realtime_loop(
                                 Ordering::SeqCst,
                             );
                             if gap.resyncs_after(status.kind) {
-                                let _ = nudge.send(Resync::Full);
+                                let _ = nudge.send(Resync::Full.into());
                             }
                             let _ = events.send(BackendEvent::Live(live_state_for(status.kind)));
                             if let Some(signal) = link_signal_for(status.kind) {
@@ -1110,13 +1205,13 @@ fn event_resync(kind: &EventKind, unknown: bool) -> Option<Resync> {
 
 async fn handle_message_event(
     engine: Arc<Engine>,
-    nudge: mpsc::UnboundedSender<Resync>,
+    nudge: mpsc::UnboundedSender<Nudge>,
     events: EventSender,
     event: MessageEvent,
 ) {
     let Some(plan) = refresh_plan(&event) else {
         if let Some(resync) = event_resync(&event.kind, false) {
-            let _ = nudge.send(resync);
+            let _ = nudge.send(resync.into());
         }
         return;
     };
@@ -1135,7 +1230,7 @@ async fn handle_message_event(
     };
     let unknown = matches!(outcome, Err(teams_core::Error::UnknownConversation(_)));
     if let Some(resync) = event_resync(&event.kind, unknown) {
-        let _ = nudge.send(resync);
+        let _ = nudge.send(resync.into());
     }
     if let (
         Ok(()),
@@ -1403,6 +1498,28 @@ mod tests {
             start_trouble(&chatsvc::Error::Session(session::Error::Cdp("x".into()))),
             LiveTrouble::Network
         );
+    }
+
+    #[test]
+    fn a_refresh_nudge_forces_a_full_read_and_every_waiting_refresh_gets_the_report() {
+        let mut batch = NudgeBatch::default();
+        batch.add(Resync::Chats.into());
+        assert_eq!(batch.resync, Some(Resync::Chats));
+        assert!(!batch.refresh);
+        let (first, mut first_report) = oneshot::channel();
+        let (second, mut second_report) = oneshot::channel();
+        batch.add(Nudge::refresh(first));
+        batch.add(Nudge::refresh(second));
+        batch.add(Resync::Chats.into());
+        assert_eq!(batch.resync, Some(Resync::Full));
+        assert!(batch.refresh);
+        let report = SyncReport {
+            chats: true,
+            failure: None,
+        };
+        batch.reply(report.clone());
+        assert_eq!(first_report.try_recv(), Ok(report.clone()));
+        assert_eq!(second_report.try_recv(), Ok(report));
     }
 
     fn after(start: Instant, seconds: u64) -> Instant {

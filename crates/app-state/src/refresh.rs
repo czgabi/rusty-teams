@@ -1,7 +1,8 @@
 //! Refresh (F5, the "..." menu): sync the chat list, folders and channel layout, check the live
 //! connection, and catch up the open conversation and the calendar. The same refresh runs on its
 //! own after the computer slept, and the open conversation catches up after a gap in live updates
-//! (issue #42).
+//! (issue #42). The chat list and folders are read by the backend's sync loop (ADR 0040): a
+//! refresh asks it for a full, forced read without its settle delay and waits for its report.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,10 +11,10 @@ use std::time::{Duration, Instant};
 use app_base::ui_locale::{tr, tr_with};
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::*;
-use teams_core::RefreshOutcome;
+use teams_core::{RefreshOutcome, RefreshReport, SidebarSummary};
 
 use crate::app_state::AppState;
-use crate::backend::{ConnectionState, LiveState};
+use crate::backend::{ConnectionState, LiveState, Nudge, SyncReport};
 use crate::notice::short_error;
 use crate::runtime;
 
@@ -42,6 +43,8 @@ pub struct RefreshState {
     wake_retry_pending: bool,
     catch_ups: CatchUps,
     pub(crate) live_check: Option<Arc<tokio::sync::Notify>>,
+    /// The backend's sync loop, which reads the chat list and the folders.
+    pub(crate) sync: Option<tokio::sync::mpsc::UnboundedSender<Nudge>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,10 +234,38 @@ impl AppState {
                 fetches_open(trigger, self.refresh.catch_ups.recent(conversation_id, now))
             });
         let fetched = open.clone();
+        // The sync loop reads the chat list and the folders; a loop that is gone (sign-out, org
+        // switch) drops the reply.
+        let (reply, synced) = tokio::sync::oneshot::channel();
+        if let Some(sync) = &self.refresh.sync {
+            let _ = sync.send(Nudge::refresh(reply));
+        }
         let done = runtime::spawn(async move {
-            // Dropping the engine's future on a timeout also releases its single-flight mark
-            // and the chat list lock.
-            match tokio::time::timeout(REFRESH_TIMEOUT, engine.refresh_now(open.as_deref())).await {
+            let refreshed = async {
+                let conversation = async {
+                    match open.as_deref() {
+                        Some(conversation_id) => match engine.fetch_newer(conversation_id).await {
+                            Ok(_) => Ok(true),
+                            // A conversation the store does not know (left, or not synced yet)
+                            // has nothing to catch up.
+                            Err(teams_core::Error::UnknownConversation(_)) => Ok(false),
+                            Err(error) => Err(error.to_string()),
+                        },
+                        None => Ok(false),
+                    }
+                };
+                let (synced, conversation) = tokio::join!(synced, conversation);
+                let synced = synced.unwrap_or_else(|_| SyncReport {
+                    chats: false,
+                    failure: Some(tr("refresh.stopped")),
+                });
+                RefreshOutcome::Refreshed(RefreshReport {
+                    sidebar: synced.chats.then(SidebarSummary::default),
+                    conversation_fetched: conversation.as_ref().is_ok_and(|fetched| *fetched),
+                    failure: synced.failure.or(conversation.err()),
+                })
+            };
+            match tokio::time::timeout(REFRESH_TIMEOUT, refreshed).await {
                 Ok(outcome) => Ok(outcome),
                 Err(_) => Err(tr("refresh.timed_out")),
             }
