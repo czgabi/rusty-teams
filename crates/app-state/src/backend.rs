@@ -34,6 +34,8 @@ const CALENDAR_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const CALENDAR_MIN_GAP: Duration = Duration::from_secs(30);
 const ORG_LIST_ATTEMPTS: usize = 5;
 const REALTIME_RETRY: Duration = Duration::from_secs(15);
+/// How long a refresh waits for the live socket to prove it still delivers before it reconnects.
+const LIVE_CHECK_WAIT: Duration = Duration::from_secs(10);
 /// While the session waits for the user to sign in again, sync and live updates look again only
 /// this rarely on their own; a sign-in or the banner's button wakes them at once.
 const SIGN_IN_RECHECK: Duration = Duration::from_secs(5 * 60);
@@ -88,6 +90,8 @@ pub enum BackendEvent {
     Favorites(Vec<String>),
     Synced(DateTime<Utc>),
     LiveRetry(Arc<Notify>),
+    /// Asks a connected live socket to prove it still delivers; a dead one reconnects.
+    LiveCheck(Arc<Notify>),
     Orgs(Vec<app_base::orgs::Org>),
     /// Microsoft refused the open guest org's tokens for `scope` while the home org still signs in.
     GuestOrgRefused {
@@ -141,6 +145,7 @@ impl BackendEvent {
             BackendEvent::Favorites(_) => "Favorites",
             BackendEvent::Synced(_) => "Synced",
             BackendEvent::LiveRetry(_) => "LiveRetry",
+            BackendEvent::LiveCheck(_) => "LiveCheck",
             BackendEvent::Orgs(_) => "Orgs",
             BackendEvent::GuestOrgRefused { .. } => "GuestOrgRefused",
             BackendEvent::OrgMessage(_) => "OrgMessage",
@@ -342,6 +347,16 @@ pub fn live_state_for(kind: StatusKind) -> LiveState {
     }
 }
 
+/// A reconnect after the first connect, or the service saying it dropped messages, leaves a gap
+/// in live updates that only a sync closes.
+fn resync_after(kind: StatusKind, connected_before: &mut bool) -> bool {
+    match kind {
+        StatusKind::MessageLoss => true,
+        StatusKind::Connected => std::mem::replace(connected_before, true),
+        StatusKind::Disconnected | StatusKind::Error => false,
+    }
+}
+
 fn link_signal_for(kind: StatusKind) -> Option<LinkSignal> {
     match kind {
         StatusKind::Connected => Some(LinkSignal::Connected),
@@ -465,6 +480,8 @@ async fn supervise(
     let link = presence_link::start(&session, activity.clone(), resend.clone());
     let live_retry = Arc::new(Notify::new());
     let _ = events.send(BackendEvent::LiveRetry(live_retry.clone()));
+    let live_check = Arc::new(Notify::new());
+    let _ = events.send(BackendEvent::LiveCheck(live_check.clone()));
     let live_refused = Arc::new(AtomicBool::new(false));
     tokio::spawn(realtime_loop(
         session.clone(),
@@ -475,6 +492,7 @@ async fn supervise(
         resend,
         link,
         live_retry,
+        live_check,
         live_refused.clone(),
     ));
     // A guest has no mailbox in the org it visits, so Outlook is read from the home tenant.
@@ -686,10 +704,12 @@ async fn realtime_loop(
     resend: Arc<Notify>,
     link: mpsc::UnboundedSender<LinkSignal>,
     live_retry: Arc<Notify>,
+    live_check: Arc<Notify>,
     live_refused: Arc<AtomicBool>,
 ) {
     let mut log = LiveLog::default();
     let home = session.tenant().is_none();
+    let mut connected_before = false;
     loop {
         let _ = events.send(BackendEvent::Live(LiveState::Connecting));
         let config = RealtimeConfig {
@@ -714,6 +734,14 @@ async fn realtime_loop(
                         }
                         _ = resend.notified() => {
                             realtime.resend_activity();
+                            continue;
+                        }
+                        _ = live_check.notified() => {
+                            let liveness = realtime.liveness();
+                            tokio::spawn(async move {
+                                let confirmed = liveness.confirm(LIVE_CHECK_WAIT).await;
+                                crate::diagnostics::record(format!("live: checked, {confirmed:?}"));
+                            });
                             continue;
                         }
                     };
@@ -766,6 +794,11 @@ async fn realtime_loop(
                                     let _ = nudge.send(());
                                 }
                                 SignInChange::Unchanged => {}
+                            }
+                            if resync_after(status.kind, &mut connected_before) {
+                                // Whatever arrived during the gap came with no event: sync the
+                                // chat list now, not at the next tick (issue #42).
+                                let _ = nudge.send(());
                             }
                             if status.kind == StatusKind::Connected {
                                 log.reset();
@@ -1339,6 +1372,19 @@ mod tests {
         assert_eq!(consumer_refusal(false), ConsumerRefusal::RetryWithoutOsSso);
         #[cfg(not(windows))]
         assert_eq!(consumer_refusal(false), ConsumerRefusal::FollowPersonal);
+    }
+
+    #[test]
+    fn a_reconnect_or_lost_messages_sync_at_once_but_the_first_connect_does_not() {
+        let mut connected_before = false;
+        assert!(!resync_after(StatusKind::Connected, &mut connected_before));
+        assert!(!resync_after(
+            StatusKind::Disconnected,
+            &mut connected_before
+        ));
+        assert!(resync_after(StatusKind::Connected, &mut connected_before));
+        assert!(resync_after(StatusKind::MessageLoss, &mut connected_before));
+        assert!(!resync_after(StatusKind::Error, &mut connected_before));
     }
 
     #[test]

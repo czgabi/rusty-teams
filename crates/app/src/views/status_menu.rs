@@ -405,6 +405,7 @@ fn settings_more_menu(
     app: &Entity<AppState>,
 ) -> PopupMenu {
     let settings_app = app.clone();
+    let refresh_app = app.clone();
     let chat_list_app = app.clone();
     let translation_app = app.clone();
     let notification_app = app.clone();
@@ -422,6 +423,13 @@ fn settings_more_menu(
                     settings_app.update(cx, |state, cx| {
                         state.open_settings(SettingsSection::General, cx)
                     });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(tr("refresh.action"))
+                .icon(menu_icon(IconName::RefreshCw))
+                .on_click(move |_, _, cx| {
+                    refresh_app.update(cx, |state, cx| state.refresh_now(cx));
                 }),
         )
         .separator()

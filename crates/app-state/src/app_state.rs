@@ -194,6 +194,7 @@ pub struct AppState {
     pub connection_banner: crate::connection_banner::BannerTiming,
     pub retry_feedback: crate::connection_banner::RetryFeedback,
     pub live_retry: Option<Arc<tokio::sync::Notify>>,
+    pub(crate) refresh: crate::refresh::RefreshState,
     pub notice_count: u64,
     pub followed_presence: Vec<crate::presence_follow::FollowedPerson>,
     pub dismissed_absence_notices: std::collections::HashSet<String>,
@@ -435,6 +436,7 @@ impl AppState {
             connection_banner: Default::default(),
             retry_feedback: Default::default(),
             live_retry: None,
+            refresh: Default::default(),
             notice_count: 0,
             followed_presence: Vec::new(),
             dismissed_absence_notices: Default::default(),
@@ -1854,6 +1856,7 @@ impl AppState {
                 cx.notify();
             }
             BackendEvent::LiveRetry(retry) => self.live_retry = Some(retry),
+            BackendEvent::LiveCheck(check) => self.refresh.live_check = Some(check),
             BackendEvent::Calls(launcher) => {
                 launcher.set_default_camera(self.call_camera.clone());
                 launcher.set_default_mic(self.call_mic);
@@ -1877,6 +1880,7 @@ impl AppState {
             BackendEvent::Engine(engine) => {
                 crate::agent_api::engine_ready(engine.clone(), cx);
                 self.engine = Some(engine);
+                self.watch_for_sleep(cx);
                 self.run_pending_calendar_load(cx);
                 self.load_work_hours(cx);
                 self.resend_outbox(cx);
@@ -1961,7 +1965,8 @@ impl AppState {
                 if self.live == live {
                     return;
                 }
-                self.live = live;
+                let before = std::mem::replace(&mut self.live, live);
+                self.note_live_change(before, live, cx);
                 if self.retry_feedback.live(live) {
                     self.retry_feedback_changed(cx);
                 }

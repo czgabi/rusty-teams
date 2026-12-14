@@ -8,4 +8,5 @@ mod messages;
 mod pages;
 mod presence;
 mod receipts;
+mod refresh;
 mod sidebar;

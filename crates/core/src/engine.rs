@@ -184,6 +184,8 @@ pub struct SyncEngine<R: Remote = Graph> {
     /// Chats whose stored older-page link was dropped as stale since a stored link last answered
     /// or a load last yielded a message: a link refused again is an error, not another drop and walk from the newest page.
     older_links_dropped: Mutex<HashSet<String>>,
+    /// A manual or after-sleep refresh is running (`refresh_now`).
+    pub(crate) refresh_running: AtomicBool,
 }
 
 impl<R: Remote> SyncEngine<R> {
@@ -233,6 +235,7 @@ impl<R: Remote> SyncEngine<R> {
             lines_asked: Mutex::default(),
             line_fill_running: AtomicBool::new(false),
             older_links_dropped: Mutex::default(),
+            refresh_running: AtomicBool::new(false),
         }
     }
 

@@ -37,6 +37,12 @@ notice:
   personal_reaction_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Reaktion nicht gesendet"
   personal_delete_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Nachricht nicht gelöscht"
   personal_reply_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Es können nur einfache Chat-Nachrichten gesendet werden"
+refresh:
+  action: Aktualisieren
+  running: Wird aktualisiert…
+  done: Auf dem neuesten Stand
+  failed: "Aktualisieren nicht möglich: %{reason}"
+  stopped: das Aktualisieren wurde abgebrochen
 settings:
   search:
     no_results: Keine Einstellungen gefunden

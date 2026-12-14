@@ -37,6 +37,12 @@ notice:
   personal_reaction_unavailable: "Not available on personal Teams Free yet: reaction not sent"
   personal_delete_unavailable: "Not available on personal Teams Free yet: message not deleted"
   personal_reply_unavailable: "Not available on personal Teams Free yet: only plain chat messages can be sent"
+refresh:
+  action: Refresh
+  running: Refreshing…
+  done: Up to date
+  failed: "Could not refresh: %{reason}"
+  stopped: the refresh stopped
 settings:
   search:
     no_results: No settings found
