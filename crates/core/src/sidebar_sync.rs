@@ -190,7 +190,16 @@ impl<R: Remote> SyncEngine<R> {
     }
 
     async fn refresh_app_channel_horizon(&self) -> i64 {
-        match self.remote.app_consumption_horizon().await {
+        // The folder source reads the same user properties right after; it keeps them for that.
+        let horizon = match self
+            .folder_source
+            .as_ref()
+            .and_then(|source| source.app_consumption_horizon())
+        {
+            Some(from_folders) => from_folders.await,
+            None => self.remote.app_consumption_horizon().await,
+        };
+        match horizon {
             Ok(horizon) => {
                 let mut known = self.app_channel_horizon_ms.lock().unwrap();
                 *known = horizon.channel_ms.max(*known);
