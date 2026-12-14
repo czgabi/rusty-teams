@@ -47,6 +47,7 @@ struct Host {
     ui_events: mpsc::UnboundedSender<BackendEvent>,
     browser: OnceLock<browser::Browser>,
     live_retry: Mutex<Option<Arc<Notify>>>,
+    sync_nudge: Mutex<Option<mpsc::UnboundedSender<crate::backend::Nudge>>>,
     login_launch: AtomicU8,
     consumer_refused: AtomicBool,
     /// Guest tenants whose login pages are stale in this run, because the window shows the home org.
@@ -79,6 +80,7 @@ impl BrowserHost {
             ui_events,
             browser: OnceLock::new(),
             live_retry: Mutex::new(None),
+            sync_nudge: Mutex::new(None),
             login_launch: AtomicU8::new(LoginLaunch::Idle as u8),
             consumer_refused: AtomicBool::new(false),
             stale_guest_logins,
@@ -139,6 +141,11 @@ impl BrowserHost {
             && let Ok(mut slot) = self.0.live_retry.lock()
         {
             *slot = Some(retry.clone());
+        }
+        if let BackendEvent::SyncNudge(nudge) = event
+            && let Ok(mut slot) = self.0.sync_nudge.lock()
+        {
+            *slot = Some(nudge.clone());
         }
         match event {
             BackendEvent::Connection(crate::backend::ConnectionState::Online) => {
@@ -338,6 +345,12 @@ impl BrowserHost {
             && let Some(retry) = slot.as_ref()
         {
             retry.notify_one();
+        }
+        // The sync read waiting for the sign-in reads now, so the banner does not wait for it.
+        if let Ok(slot) = self.0.sync_nudge.lock()
+            && let Some(nudge) = slot.as_ref()
+        {
+            let _ = nudge.send(crate::backend::Nudge::signed_in());
         }
     }
 

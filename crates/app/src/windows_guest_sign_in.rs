@@ -11,12 +11,13 @@ use session::guest_sign_in::GuestCheck;
 use tokio::sync::{Notify, mpsc};
 use webview::{GuestSignIn, WebViewTransport};
 
-use crate::backend::{BackendEvent, ConnectionState};
+use crate::backend::{BackendEvent, ConnectionState, Nudge};
 use crate::browser_sign_in::{BrowserSignInState, GuestSignInBudget};
 
 static HOST: OnceLock<Arc<WebViewTransport>> = OnceLock::new();
 static UI_EVENTS: OnceLock<mpsc::UnboundedSender<BackendEvent>> = OnceLock::new();
 static LIVE_RETRY: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
+static SYNC_NUDGE: Mutex<Option<mpsc::UnboundedSender<Nudge>>> = Mutex::new(None);
 static BUDGET: Mutex<GuestSignInBudget> = Mutex::new(GuestSignInBudget::new());
 /// The guest sign-in window that is opening or showing, as the host numbers it; 0 for none.
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
@@ -95,11 +96,7 @@ fn follow(id: u64, phase: GuestSignIn, other_account: bool) {
             }
             log::info!("guest org sign-in finished: retrying the live connection");
             publish(BrowserSignInState::Finishing);
-            if let Ok(slot) = LIVE_RETRY.lock()
-                && let Some(retry) = slot.as_ref()
-            {
-                retry.notify_one();
-            }
+            retry_live();
         }
         GuestSignIn::Abandoned => {
             ACTIVE.store(0, Ordering::SeqCst);
@@ -138,6 +135,11 @@ pub fn note_backend_event(event: &BackendEvent) {
                 *slot = Some(retry.clone());
             }
         }
+        BackendEvent::SyncNudge(nudge) => {
+            if let Ok(mut slot) = SYNC_NUDGE.lock() {
+                *slot = Some(nudge.clone());
+            }
+        }
         BackendEvent::Connection(ConnectionState::Online) => {
             // Online again only once tokens renew (sync stays at LoginRequired while live
             // updates wait for the sign-in): the window's job is done.
@@ -161,11 +163,17 @@ fn signed_in_again(was_on_login: bool, url: &str) -> bool {
     was_on_login && !session::is_login_url(url) && session::App::Teams.is_app_url(url)
 }
 
+/// After a sign-in: live updates and the sync read try again now, not at their next look.
 fn retry_live() {
     if let Ok(slot) = LIVE_RETRY.lock()
         && let Some(retry) = slot.as_ref()
     {
         retry.notify_one();
+    }
+    if let Ok(slot) = SYNC_NUDGE.lock()
+        && let Some(nudge) = slot.as_ref()
+    {
+        let _ = nudge.send(Nudge::signed_in());
     }
 }
 

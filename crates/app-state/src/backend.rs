@@ -119,6 +119,12 @@ impl Nudge {
             done: Some(done),
         }
     }
+
+    /// A sign-in window finished: the whole chat list and the folders, now. Ends the sync loop's
+    /// wait for the sign-in, so the banner does not wait for the next look.
+    pub fn signed_in() -> Nudge {
+        Resync::Full.into()
+    }
 }
 
 impl From<Resync> for Nudge {
