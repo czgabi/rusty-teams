@@ -106,8 +106,6 @@ enum Resync {
 pub struct Nudge {
     resync: Resync,
     refresh: bool,
-    /// The session signed in again: ends the sync loop's wait for the sign-in.
-    signed_in: bool,
     done: Option<oneshot::Sender<SyncReport>>,
 }
 
@@ -118,16 +116,7 @@ impl Nudge {
         Nudge {
             resync: Resync::Full,
             refresh: true,
-            signed_in: false,
             done: Some(done),
-        }
-    }
-
-    /// The session signed in again: the whole chat list and the folders, now.
-    fn signed_in() -> Nudge {
-        Nudge {
-            signed_in: true,
-            ..Resync::Full.into()
         }
     }
 }
@@ -137,7 +126,6 @@ impl From<Resync> for Nudge {
         Nudge {
             resync,
             refresh: false,
-            signed_in: false,
             done: None,
         }
     }
@@ -938,8 +926,7 @@ async fn refresh_loop(
                 }
                 // A refresh (F5, a wake) ends the wait and reads at once, so it hears what the
                 // read does now instead of the app's timeout. While the session waits for the
-                // sign-in, signing in again ends it too. Other nudges are kept for the read after
-                // the wait.
+                // sign-in, any nudge ends it. Other nudges are kept for the read after the wait.
                 let deadline = tokio::time::Instant::now() + wait;
                 loop {
                     tokio::select! {
@@ -948,8 +935,7 @@ async fn refresh_loop(
                             let Some(nudge) = nudge else {
                                 return;
                             };
-                            let wakes =
-                                nudge.done.is_some() || (waits_for_sign_in && nudge.signed_in);
+                            let wakes = nudge.done.is_some() || waits_for_sign_in;
                             pending.add(nudge);
                             if wakes {
                                 break;
@@ -999,7 +985,7 @@ async fn realtime_loop(
                 let mut proven = false;
                 // Signed in again: sync now, so the app shows itself online without waiting.
                 if live_refused.swap(false, Ordering::SeqCst) {
-                    let _ = nudge.send(Nudge::signed_in());
+                    let _ = nudge.send(Resync::Full.into());
                 }
                 loop {
                     let event = tokio::select! {
@@ -1072,7 +1058,7 @@ async fn realtime_loop(
                                 SignInChange::Healed => {
                                     live_refused.store(false, Ordering::SeqCst);
                                     crate::diagnostics::record("live: signed in again".to_owned());
-                                    let _ = nudge.send(Nudge::signed_in());
+                                    let _ = nudge.send(Resync::Full.into());
                                 }
                                 SignInChange::Unchanged => {}
                             }
