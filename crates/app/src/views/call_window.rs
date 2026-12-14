@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use app_ui_kit::layout::ISLAND_GAP;
 use gpui_kit::component::{TitleBar, elevation, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,6 +20,7 @@ use super::shortcuts::{
 use super::title_bar::{TITLE_BAR_HEIGHT, app_icon_image};
 use crate::app_state::{AppState, Selection};
 use crate::call::ZoomStep;
+use crate::call::redraws::RedrawRate;
 use crate::theme;
 use crate::window_corners::WindowCorners as _;
 
@@ -55,6 +58,8 @@ pub struct CallWindowView {
     last_stage_mode: Option<StageMode>,
     last_stage_size: Option<(f32, f32)>,
     last_maximized: Option<bool>,
+    last_title: Option<String>,
+    redraws: RedrawRate,
     _app_subscription: Subscription,
     _media_subscription: Option<Subscription>,
     _activation_subscription: Subscription,
@@ -96,6 +101,8 @@ impl CallWindowView {
             last_stage_mode: None,
             last_stage_size: None,
             last_maximized: None,
+            last_title: None,
+            redraws: RedrawRate::default(),
             _app_subscription: app_subscription,
             _media_subscription: media_subscription,
             _activation_subscription: activation_subscription,
@@ -247,8 +254,17 @@ impl Focusable for CallWindowView {
     }
 }
 
+impl Drop for CallWindowView {
+    fn drop(&mut self) {
+        if let Some(summary) = self.redraws.summary(Instant::now()) {
+            app_base::diagnostics::record(format!("calls: call window {summary}"));
+        }
+    }
+}
+
 impl Render for CallWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.redraws.note(Instant::now());
         self.refit_share_stage_for_layout(window, cx);
         let chat_thread = self.app.read(cx).call_chat_thread();
         self.sync_call_chat(chat_thread, window, cx);
@@ -270,7 +286,10 @@ impl Render for CallWindowView {
         .filter(|open| *open)
         .count();
         let title = call_window_title(state);
-        window.set_window_title(&title);
+        if self.last_title.as_ref() != Some(&title) {
+            window.set_window_title(&title);
+            self.last_title = Some(title.clone());
+        }
         let window_width = f32::from(window.viewport_size().width);
         // The row is inset by ISLAND_GAP on both sides except in fullscreen.
         let call_width = if fullscreen {

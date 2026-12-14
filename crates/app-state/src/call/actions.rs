@@ -23,6 +23,7 @@ use super::media::CallMedia;
 use super::mic::save_mic;
 use super::model::{ActiveCall, CallKind, CallModel, ConsultTransfer, ended_notice};
 use super::prejoin::{DemoMeeting, MeetingJoin};
+use super::redraws::PaceStep;
 use super::report::{
     CallRecorder, OwnIdentity, PendingReport, REPORT_FALLBACK, ReportFiles, ReportStep,
     SETTING_META_KEY, SharedFiles, SharedRecorder, missing_diagnostics_notice, shared,
@@ -599,6 +600,22 @@ impl AppState {
             .clone()
     }
 
+    fn take_paced_video(&mut self, call_id: u64, cx: &mut Context<Self>) {
+        let media = self.call_media.clone();
+        // The call may have gone on hold since the timer started: its pace
+        // must still be released, or its video would never draw again.
+        let Some(call) = [self.call.as_mut(), self.held_call.as_mut()]
+            .into_iter()
+            .flatten()
+            .find(|call| call.id == call_id)
+        else {
+            return;
+        };
+        call.video_pace.timer_fired(Instant::now());
+        call.pictures.apply(&call.video, cx);
+        CallMedia::changed(&media, cx);
+    }
+
     pub(super) fn apply_call_update(
         &mut self,
         call_id: u64,
@@ -623,8 +640,21 @@ impl AppState {
         };
         match update {
             CallUpdate::VideoReady => {
-                call.pictures.apply(&call.video, cx);
-                CallMedia::changed(&media, cx);
+                match call.video_pace.frames_ready(Instant::now()) {
+                    PaceStep::Now => {
+                        call.pictures.apply(&call.video, cx);
+                        CallMedia::changed(&media, cx);
+                    }
+                    PaceStep::After(wait) => {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(wait).await;
+                            let _ =
+                                this.update(cx, |state, cx| state.take_paced_video(call_id, cx));
+                        })
+                        .detach();
+                    }
+                    PaceStep::Waiting => {}
+                }
                 return;
             }
             CallUpdate::VideoStopped(key) => {
@@ -1816,6 +1846,41 @@ mod tests {
             })
         });
         assert_eq!(emitted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[gpui_kit::test]
+    fn frames_inside_the_redraw_interval_wait_for_one_paced_redraw(cx: &mut TestAppContext) {
+        let app = app_with_call(cx);
+        let first = calling::VideoKey::Person("8:orgid:peer".into());
+        let second = calling::VideoKey::LocalCamera;
+        let shown = |key: &calling::VideoKey, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                app.read(cx)
+                    .call
+                    .as_ref()
+                    .unwrap()
+                    .pictures
+                    .live(key, Instant::now())
+                    .is_some()
+            })
+        };
+        let publish = |key: &calling::VideoKey, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                app.update(cx, |state, cx| {
+                    let hub = state.call.as_ref().unwrap().video.clone();
+                    hub.publish(key.clone(), calling::VideoPicture::solid(4, 4, 10, 20, 30));
+                    state.apply_call_update(7, CallUpdate::VideoReady, cx);
+                })
+            })
+        };
+        publish(&first, cx);
+        assert!(shown(&first, cx));
+        publish(&second, cx);
+        assert!(!shown(&second, cx));
+        cx.executor()
+            .advance_clock(app_call_model::redraws::VIDEO_REDRAW_INTERVAL);
+        cx.run_until_parked();
+        assert!(shown(&second, cx));
     }
 
     #[gpui_kit::test]
