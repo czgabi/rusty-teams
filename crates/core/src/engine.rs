@@ -185,6 +185,11 @@ pub struct SyncEngine<R: Remote = Graph> {
     /// yields a message): the same link refused again is an error, not another drop and walk from
     /// the newest page. A different link (from a later catch-up or walk) can be dropped again.
     older_links_dropped: Mutex<HashMap<String, String>>,
+    /// A manual or after-sleep refresh is running (`refresh_now`).
+    pub(crate) refresh_running: AtomicBool,
+    /// One chat list sync at a time: the timer, a nudge and a refresh can meet after a wake, and
+    /// a full sync's removal of unlisted chats must not race an incremental sync's inserts.
+    pub(crate) sidebar_sync_lock: tokio::sync::Mutex<()>,
 }
 
 impl<R: Remote> SyncEngine<R> {
@@ -234,6 +239,8 @@ impl<R: Remote> SyncEngine<R> {
             lines_asked: Mutex::default(),
             line_fill_running: AtomicBool::new(false),
             older_links_dropped: Mutex::default(),
+            refresh_running: AtomicBool::new(false),
+            sidebar_sync_lock: tokio::sync::Mutex::new(()),
         }
     }
 

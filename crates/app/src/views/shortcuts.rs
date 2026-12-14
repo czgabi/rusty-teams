@@ -82,6 +82,7 @@ actions!(
         ZoomShareOut,
         ZoomShareReset,
         ShowShortcuts,
+        RefreshNow,
         OpenSettings,
         ZoomIn,
         ZoomOut,
@@ -174,6 +175,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!(General, OutsideTextFields, "Pop out selected chat", "ctrl-enter", Some("cmd-enter"), PopOutSelectedChat),
     shortcut!(General, GlobalOverTextFields, "Keyboard shortcuts", "ctrl-.", Some("cmd-."), ShowShortcuts),
     shortcut!(General, GlobalOverTextFields, "Settings", "ctrl-,", Some("cmd-,"), OpenSettings),
+    // Own feature (issue #42). Ctrl+R stays "Go to compose box", as in Teams.
+    shortcut!(General, GlobalOverTextFields, "Refresh chats and updates", "f5", None, RefreshNow),
     shortcut!(General, OutsideComposer, "Zoom in", "ctrl-=", Some("cmd-="), ZoomIn),
     shortcut!(General, GlobalOverTextFields, "Zoom out", "ctrl--", Some("cmd--"), ZoomOut),
     shortcut!(General, GlobalOverTextFields, "Reset zoom level", "ctrl-0", Some("cmd-0"), ZoomReset),

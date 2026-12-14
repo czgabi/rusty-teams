@@ -68,6 +68,19 @@ impl AppState {
         cx.notify();
     }
 
+    /// A notice that stays until it is replaced or dismissed, for work whose end replaces it with
+    /// its result.
+    pub fn raise_lasting_notice(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice_count += 1;
+        self.notice = Some(Notice {
+            id: self.notice_count,
+            text,
+            action: None,
+        });
+        cx.emit(crate::app_state::AppEvent::Status);
+        cx.notify();
+    }
+
     pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
         if self.notice.take().is_some() {
             cx.emit(crate::app_state::AppEvent::Status);

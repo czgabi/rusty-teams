@@ -147,7 +147,7 @@ async fn failing_channel_listing_is_reported_not_fatal() {
     );
     assert!(sent.contains(&CoreEvent::SidebarChanged), "{sent:?}");
 }
-fn many_chats(count: i64) -> Vec<Chat> {
+pub(crate) fn many_chats(count: i64) -> Vec<Chat> {
     (1..=count)
         .map(|index| {
             chat(

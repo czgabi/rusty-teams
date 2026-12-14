@@ -18,6 +18,7 @@ pub(crate) struct FakeFolders {
     pub(crate) layout_fail: bool,
     pub(crate) team_order: Mutex<Option<Vec<(String, i64)>>>,
     pub(crate) calls: Mutex<Vec<String>>,
+    pub(crate) layout_reads: Mutex<usize>,
     /// Held by a folder read from its snapshot until the test releases it, so the answer is
     /// older than anything written meanwhile.
     pub(crate) slow_read: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -43,6 +44,7 @@ impl FakeFolders {
             layout_fail: false,
             team_order: Mutex::new(Some(Vec::new())),
             calls: Mutex::new(Vec::new()),
+            layout_reads: Mutex::new(0),
             slow_read: Mutex::new(None),
         })
     }
@@ -68,6 +70,7 @@ impl FolderSource for FakeFolders {
 
     fn team_layout(&self) -> BoxFuture<'_, Result<Vec<TeamLayoutRecord>>> {
         Box::pin(async {
+            *self.layout_reads.lock().unwrap() += 1;
             if self.layout_fail {
                 return Err(Error::Folders("layout down".to_owned()));
             }

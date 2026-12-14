@@ -622,6 +622,11 @@ impl<R: Remote> SyncEngine<R> {
     }
 
     pub async fn refresh_folders(&self) -> Result<()> {
+        self.refresh_folders_with(false).await
+    }
+
+    /// `force` reads the team layout also when it was read within its refresh interval.
+    pub(crate) async fn refresh_folders_with(&self, force: bool) -> Result<()> {
         let source = self.folder_source()?;
         // The reads below can wait a long time for a token. A section created while they are in
         // flight is newer than their answer, which would drop it from the list (issue #290).
@@ -638,7 +643,7 @@ impl<R: Remote> SyncEngine<R> {
             Err(error) => Err(error),
         };
         self.refresh_section_settings(source).await;
-        let layout = self.refresh_team_layout(source, false).await;
+        let layout = self.refresh_team_layout(source, force).await;
         match (folders, layout) {
             (Err(folders_error), Err(layout_error)) => {
                 Err(Error::Folders(format!("{folders_error}; {layout_error}")))

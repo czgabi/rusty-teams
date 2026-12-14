@@ -29,9 +29,9 @@ use super::shortcuts::{
     FilterUnreadChats, FindInChat, HangUpCall, JoinMeetingFromToast, JumpToLastReadOrNewest,
     NavigateBack, NavigateForward, NextConversation, OpenActivity, OpenAgents, OpenCalendar,
     OpenCallsTab, OpenChannelsTab, OpenChatFilter, OpenChatsTab, OpenLobbyList, OpenSaved,
-    OpenSettings, PopOutSelectedChat, PreviousConversation, PushToTalk, Scope, ShowShortcuts,
-    StartAudioCall, StartVideoCall, ToggleCallCamera, ToggleCallHand, ToggleCallShare, ZoomIn,
-    ZoomOut, ZoomReset, ZoomShareIn, ZoomShareOut, ZoomShareReset,
+    OpenSettings, PopOutSelectedChat, PreviousConversation, PushToTalk, RefreshNow, Scope,
+    ShowShortcuts, StartAudioCall, StartVideoCall, ToggleCallCamera, ToggleCallHand,
+    ToggleCallShare, ZoomIn, ZoomOut, ZoomReset, ZoomShareIn, ZoomShareOut, ZoomShareReset,
 };
 use super::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use super::sidebar::{SidebarEvent, SidebarTab, SidebarView};
@@ -1691,6 +1691,9 @@ impl Render for AppShell {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(SettingsSection::General, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RefreshNow, _, cx| {
+                this.state.update(cx, |state, cx| state.refresh_now(cx));
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.toggle_shortcuts_dialog(window, cx);

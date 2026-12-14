@@ -405,6 +405,7 @@ fn settings_more_menu(
     app: &Entity<AppState>,
 ) -> PopupMenu {
     let settings_app = app.clone();
+    let refresh_app = app.clone();
     let chat_list_app = app.clone();
     let translation_app = app.clone();
     let notification_app = app.clone();
@@ -413,6 +414,7 @@ fn settings_more_menu(
     let ring_app = app.clone();
     let switch_account_app = app.clone();
     let demo = app.read(cx).mode.demo;
+    let refreshing = app.read(cx).is_refreshing();
     let popup = popup
         .min_w(px(MENU_WIDTH))
         .item(
@@ -423,6 +425,18 @@ fn settings_more_menu(
                         state.open_settings(SettingsSection::General, cx)
                     });
                 }),
+        )
+        .item(
+            PopupMenuItem::new(if refreshing {
+                tr("refresh.running")
+            } else {
+                tr("refresh.action")
+            })
+            .icon(menu_icon(IconName::RefreshCw))
+            .disabled(refreshing)
+            .on_click(move |_, _, cx| {
+                refresh_app.update(cx, |state, cx| state.refresh_now(cx));
+            }),
         )
         .separator()
         .item(
