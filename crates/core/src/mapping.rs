@@ -30,22 +30,10 @@ pub fn chat_record(chat: &Chat, my_user_id: &str) -> ChatRecord {
         .iter()
         .filter(|member| member.user_id.as_deref() != Some(my_user_id))
         .collect();
-    let preview = chat
-        .last_message_preview
-        .as_ref()
-        .map(OwnedPreview::from_graph);
-    // A departure or rename last keeps the chat in place, like on the message path: its time is
-    // not the chat's, and the store never moves a listed chat back.
     let last_message_at = chat
         .last_message_time()
-        .filter(|_| {
-            preview
-                .as_ref()
-                .is_none_or(|preview| preview.moves_the_chat)
-        })
         .or(chat.created_date_time)
-        .or(chat.last_updated_date_time)
-        .or(chat.last_message_time());
+        .or(chat.last_updated_date_time);
     let last_read_at = chat
         .viewpoint
         .as_ref()
@@ -56,14 +44,16 @@ pub fn chat_record(chat: &Chat, my_user_id: &str) -> ChatRecord {
         .and_then(|preview| preview.from.as_ref())
         .and_then(|sender| sender.user_id())
         == Some(my_user_id);
+    let preview = chat
+        .last_message_preview
+        .as_ref()
+        .map(OwnedPreview::from_graph);
     let last_event_system = preview.as_ref().is_some_and(|preview| preview.system);
     // Teams leaves calls, departures and renames out of the chat list line: the line of the message
-    // before stays. A message whose line the listing cannot read leaves the line unknown (no line
-    // time), so the chat's newest messages fill it.
+    // before stays. So does a body whose attachments the listing left out (Graph lists none).
     let keeps_stored_preview = preview
         .as_ref()
         .is_some_and(OwnedPreview::keeps_stored_line);
-    let line_unreadable = preview.as_ref().is_some_and(OwnedPreview::line_unreadable);
     ChatRecord {
         id: chat.id.clone(),
         kind: chat.chat_type.clone(),
@@ -74,7 +64,7 @@ pub fn chat_record(chat: &Chat, my_user_id: &str) -> ChatRecord {
             .collect::<Vec<_>>()
             .join(", "),
         last_message_at,
-        preview_at: last_message_at.filter(|_| !keeps_stored_preview && !line_unreadable),
+        preview_at: last_message_at.filter(|_| !keeps_stored_preview),
         last_read_at,
         unread: !last_event_system
             && is_unread(chat.last_message_time(), last_read_at, last_from_me),
@@ -228,11 +218,6 @@ pub(crate) fn body_html(message: &Message) -> String {
     }
 }
 
-/// The attachments as stored, and as the chat list line reads them.
-pub(crate) fn attachment_infos(message: &Message) -> Vec<AttachmentInfo> {
-    message.attachments.iter().map(attachment_info).collect()
-}
-
 /// Graph puts `<attachment id="…"></attachment>` markers into text bodies too.
 /// Only that exact form stays raw; all other text is escaped.
 fn text_body_to_html(text: &str) -> String {
@@ -248,6 +233,11 @@ fn text_body_to_html(text: &str) -> String {
     }
     html.push_str(&plain_text_to_html(&text[position..]));
     html
+}
+
+/// The attachments as stored, and as the chat list line reads them.
+pub(crate) fn attachment_infos(message: &Message) -> Vec<AttachmentInfo> {
+    message.attachments.iter().map(attachment_info).collect()
 }
 
 pub(crate) fn attachment_info(attachment: &Attachment) -> AttachmentInfo {
@@ -386,13 +376,15 @@ mod tests {
     }
 
     #[test]
-    fn a_departure_or_rename_last_keeps_the_chat_in_place() {
-        let listed = |detail: serde_json::Value| {
+    fn a_listed_departure_or_rename_keeps_the_stored_line() {
+        for detail in [
+            json!({"@odata.type": "#microsoft.graph.membersLeftEventMessageDetail", "members": [{"id": "u"}]}),
+            json!({"@odata.type": "#microsoft.graph.membersDeletedEventMessageDetail", "members": [{"id": "u"}]}),
+            json!({"@odata.type": "#microsoft.graph.chatRenamedEventMessageDetail", "chatDisplayName": "Daily"}),
+        ] {
             let chat: Chat = serde_json::from_value(json!({
                 "id": "19:meeting@thread.v2",
                 "chatType": "meeting",
-                "createdDateTime": "2025-03-21T10:00:00Z",
-                "lastUpdatedDateTime": "2026-11-02T14:41:00Z",
                 "lastMessagePreview": {
                     "id": "1",
                     "messageType": "systemEventMessage",
@@ -401,23 +393,11 @@ mod tests {
                 },
             }))
             .unwrap();
-            chat_record(&chat, "me")
-        };
-        for detail in [
-            json!({"@odata.type": "#microsoft.graph.membersLeftEventMessageDetail", "members": [{"id": "u"}]}),
-            json!({"@odata.type": "#microsoft.graph.membersDeletedEventMessageDetail", "members": [{"id": "u"}]}),
-            json!({"@odata.type": "#microsoft.graph.chatRenamedEventMessageDetail", "chatDisplayName": "Daily"}),
-        ] {
-            let record = listed(detail);
-            assert_eq!(record.last_message_at, "2025-03-21T10:00:00Z".parse().ok());
+            let record = chat_record(&chat, "me");
             assert!(record.keeps_stored_preview);
+            assert_eq!(record.last_message_preview, None);
             assert_eq!(record.preview_at, None);
         }
-        let added = listed(json!({
-            "@odata.type": "#microsoft.graph.membersAddedEventMessageDetail",
-            "members": [{"id": "u"}],
-        }));
-        assert_eq!(added.last_message_at, "2026-11-02T14:41:00Z".parse().ok());
     }
 
     #[test]

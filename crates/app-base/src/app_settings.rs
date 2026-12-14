@@ -16,7 +16,7 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 /// A missing or broken file, or a value of the wrong type, reads as no settings at all.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
-    /// Width of the list column next to the rail (`app_ui_kit::sidebar_width`).
+    /// Width of the list column next to the rail (`app_state::chat_list_width`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
     /// Our own opt-in: the chat list leaves out meeting chats without recent activity.

@@ -40,6 +40,12 @@ pub fn window_options() -> WindowOptions {
             px((TITLE_BAR_HEIGHT - TRAFFIC_LIGHT_SIZE) / 2.),
         ));
     }
+    // GPUI asks for server decorations by default. GNOME has none and falls back to the
+    // client side, but KWin grants them and stacks its own title bar above ours.
+    #[cfg(target_os = "linux")]
+    {
+        options.window_decorations = Some(WindowDecorations::Client);
+    }
     options
 }
 
@@ -59,12 +65,12 @@ fn mode_pill(label: &'static str) -> Div {
     title_pill(label, theme::amber()).debug_selector(|| "shell/title-bar/mode-pill".into())
 }
 
-fn account_pill(account: &'static str) -> Div {
+fn account_pill(account: SharedString) -> Div {
     title_pill(account, theme::accent_text())
         .debug_selector(|| "shell/title-bar/account-pill".into())
 }
 
-fn title_pill(label: &'static str, color: Hsla) -> Div {
+fn title_pill(label: impl Into<SharedString>, color: Hsla) -> Div {
     div()
         .flex_none()
         .px(px(8.))
@@ -76,7 +82,7 @@ fn title_pill(label: &'static str, color: Hsla) -> Div {
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
-        .child(label)
+        .child(label.into())
 }
 
 pub fn mode_label(mode: Mode) -> Option<&'static str> {
@@ -216,7 +222,7 @@ struct Reserved {
 #[derive(IntoElement)]
 struct TitleBarRow {
     app_icon: AppIcon,
-    account: Option<&'static str>,
+    account: Option<SharedString>,
     mode_label: Option<&'static str>,
     history: Option<AnyElement>,
     controls: Vec<AnyElement>,
@@ -230,7 +236,7 @@ struct TitleBarRow {
 /// back/forward arrows ([`history_buttons`]) after the app name.
 pub fn render_title_bar(
     app_icon: AppIcon,
-    account: Option<&'static str>,
+    account: Option<SharedString>,
     mode_label: Option<&'static str>,
     history: Option<AnyElement>,
     controls: impl IntoIterator<Item = AnyElement>,
@@ -430,7 +436,7 @@ mod tests {
                 )
                 .child(render_title_bar(
                     AppIcon::ALL[0],
-                    Some("work"),
+                    Some("work".into()),
                     Some("Demo"),
                     Some(history_buttons(true, false, |_, _, _| {}, |_, _, _| {})),
                     [

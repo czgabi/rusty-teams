@@ -89,7 +89,6 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.appearance.theme_light"),
             tr("settings.appearance.theme_high_contrast"),
             tr("settings.appearance.themes.title"),
-            tr("settings.appearance.app_icon"),
         ],
         SettingsSection::Chats => vec![
             tr("settings.chats.density"),
@@ -448,7 +447,6 @@ mod tests {
                 "settings.appearance.theme_light",
                 "settings.appearance.theme_high_contrast",
                 "settings.appearance.themes.title",
-                "settings.appearance.app_icon",
             ],
             SettingsSection::Chats => &[
                 "settings.chats.density",

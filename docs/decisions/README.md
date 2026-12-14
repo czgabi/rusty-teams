@@ -51,6 +51,8 @@ Statuses: `proposed`, `accepted`, `superseded`.
 | [0033](0033-windows-starts-the-teams-view-parked.md) | Windows starts the Teams view on its park page |
 | [0034](0034-os-sso-retry-after-consumer-refusal.md) | A refused consumer token retries OS single sign-on off once |
 | [0035](0035-app-wide-settings-file.md) | App-wide UI preferences live in app-settings.json beside orgs.json |
+| [0035](0035-linux-windows-ask-for-client-decorations.md) | Linux windows ask for client decorations, call cards use the layer shell |
+| [0036](0036-linux-tray-icon-is-a-symbolic-glyph.md) | The Linux tray icon is a symbolic glyph |
 | [0037](0037-linux-call-follows-the-system-microphone-switch.md) | On Linux a call follows the system microphone switch |
 | [0038](0038-in-app-video-clips-use-libmpv.md) | In-app video clips use libmpv, loaded at runtime |
 | [0039](0039-chat-list-line-placeholder.md) | A faint bar stands in for a chat list line that is being looked up |

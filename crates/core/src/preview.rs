@@ -249,9 +249,7 @@ pub(crate) struct OwnedPreview {
     pub deleted: bool,
     pub system: bool,
     pub call: bool,
-    /// As the last message it moves the chat in the list; departures, renames and other events the
-    /// message path does not store keep it in place (see [`moves_the_chat`]).
-    pub moves_the_chat: bool,
+    pub attachments_only: bool,
 }
 
 impl OwnedPreview {
@@ -262,9 +260,8 @@ impl OwnedPreview {
             .is_none_or(|kind| kind == "message");
         let deleted = message.is_deleted();
         let detail = message.event_detail.as_ref().filter(|_| !regular);
-        let call_event = detail.and_then(CallEvent::from_graph);
-        let call = call_event
-            .as_ref()
+        let call = detail
+            .and_then(CallEvent::from_graph)
             .is_some_and(|event| event.phase.is_call());
         // The same body and attachments the stored message gets, so the list line matches the opened chat.
         let html = (regular && !deleted).then(|| crate::mapping::body_html(message));
@@ -275,8 +272,10 @@ impl OwnedPreview {
         } else {
             detail.and_then(system_event_preview).map(str::to_owned)
         };
-        // Like the message path, which stores only messages, calls and the events with a line.
-        let moves_the_chat = regular || call_event.is_some() || text.is_some();
+        let attachments_only = text.is_none()
+            && html
+                .as_deref()
+                .is_some_and(|html| html.contains("<attachment"));
         let sender = message.from.as_ref().filter(|_| regular);
         OwnedPreview {
             text,
@@ -289,20 +288,15 @@ impl OwnedPreview {
             deleted,
             system: !regular,
             call,
-            moves_the_chat,
+            attachments_only,
         }
     }
 
-    /// Calls, departures, renames and other events without a line keep the stored list line: Teams
-    /// leaves them out of it.
+    /// A list line the chat list cannot fill keeps the stored one: calls, departures, renames and
+    /// other events without a line (Teams leaves them out of it), and bodies whose attachments the
+    /// listing left out.
     pub(crate) fn keeps_stored_line(&self) -> bool {
-        self.call || (self.system && self.text.is_none() && !self.deleted)
-    }
-
-    /// A listed message whose line the listing cannot read (attachments Graph left out, an unknown
-    /// body): its line is unknown, not empty, and the chat's newest messages fill it.
-    pub(crate) fn line_unreadable(&self) -> bool {
-        !self.system && self.text.is_none() && !self.deleted
+        self.call || self.attachments_only || (self.system && self.text.is_none() && !self.deleted)
     }
 
     pub(crate) fn from_record(record: &MessageRecord) -> Self {
@@ -325,7 +319,7 @@ impl OwnedPreview {
             deleted: record.deleted,
             system: !sender,
             call: event.is_some_and(|event| event.phase.is_call()),
-            moves_the_chat: moves_the_chat(record),
+            attachments_only: false,
         }
     }
 
@@ -501,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_attachment_only_bodies_leave_the_line_unknown() {
+    fn graph_attachment_only_bodies_keep_the_stored_line() {
         let preview = |content: &str| {
             OwnedPreview::from_graph(&graph_message(serde_json::json!({
                 "id": "1",
@@ -510,10 +504,9 @@ mod tests {
             })))
         };
         let card = preview(r#"<attachment id="1792149081221"></attachment>"#);
-        assert!(card.line_unreadable());
-        assert!(!card.keeps_stored_line());
+        assert!(card.attachments_only);
         assert_eq!(card.text, None);
-        assert!(!preview("<p>hi</p>").line_unreadable());
+        assert!(!preview("<p>hi</p>").attachments_only);
     }
 
     #[test]
@@ -525,7 +518,6 @@ mod tests {
         })));
         assert_eq!(text_body.text.as_deref(), Some("a < b"));
         assert!(!text_body.keeps_stored_line());
-        assert!(text_body.moves_the_chat);
     }
 
     #[test]
@@ -546,24 +538,16 @@ mod tests {
             let preview = event(detail);
             assert_eq!(preview.text, None);
             assert!(preview.keeps_stored_line());
-            assert!(!preview.moves_the_chat);
         }
         let no_detail = OwnedPreview::from_graph(&graph_message(serde_json::json!({
             "id": "1",
             "messageType": "systemEventMessage",
         })));
         assert!(no_detail.keeps_stored_line());
-        assert!(!no_detail.moves_the_chat);
         let ready = event(
             serde_json::json!({"@odata.type": RECORDING_TYPE, "callRecordingStatus": "success"}),
         );
         assert!(!ready.keeps_stored_line());
-        assert!(ready.moves_the_chat);
-        let added = event(serde_json::json!({
-            "@odata.type": MEMBERS_ADDED_TYPE,
-            "members": [{"id": "u"}],
-        }));
-        assert!(added.moves_the_chat);
         let deleted = OwnedPreview::from_graph(&graph_message(serde_json::json!({
             "id": "1",
             "messageType": "message",

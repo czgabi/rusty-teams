@@ -443,31 +443,11 @@ pub fn system_appearance_changed(appearance: WindowAppearance, cx: &mut App) {
     restyle(cx);
 }
 
-pub fn set_app_icon(icon: AppIcon, store: &Store, cx: &mut App) {
-    let settings = AppearanceSettings {
-        app_icon: icon,
-        ..current(cx)
-    };
-    store_settings(settings, store, cx);
-    cx.refresh_windows();
-}
-
 /// The dock and app grid show the `.desktop` icon; it follows the chosen app icon.
 #[cfg(target_os = "linux")]
 pub fn show_app_icon_on_desktop(cx: &App) {
-    static ALTERNATIVES: std::sync::LazyLock<Vec<&'static [u8]>> = std::sync::LazyLock::new(|| {
-        AppIcon::ALL
-            .into_iter()
-            .filter(|icon| *icon != AppIcon::default())
-            .map(AppIcon::png)
-            .collect()
-    });
     let icon = current(cx).app_icon;
-    app_base::linux_desktop::show_app_icon(
-        icon.png(),
-        icon == AppIcon::default(),
-        ALTERNATIVES.as_slice(),
-    );
+    app_base::linux_desktop::show_app_icon(icon.png(), icon == AppIcon::default());
 }
 
 pub fn set_zoom(zoom: f32, store: &Store, cx: &mut App) -> bool {
@@ -493,10 +473,10 @@ mod tests {
         ThemeNameError, check_theme_name, colors, current, custom_themes, delete_theme,
         differs_from_default, duplicate_theme, edit_selected, flush_themes, install, picker_tab,
         rename_selected, reset_to_default, select_theme, selected_custom, selected_theme,
-        set_app_icon, set_corner_radius, set_icon_size, set_picker_tab, set_theme, set_zoom,
+        set_corner_radius, set_icon_size, set_picker_tab, set_theme, set_zoom,
         system_appearance_changed,
     };
-    use crate::appearance::{self, AppIcon, AppearanceSettings, ThemeChoice};
+    use crate::appearance::{self, AppearanceSettings, ThemeChoice};
     use crate::theme::{self, BuiltinTheme, ColorField, Shade, ThemeRef};
 
     /// The active scheme and shade are process-wide (`theme::set_active_scheme` and
@@ -721,14 +701,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn app_icon_and_zoom_are_saved(cx: &mut TestAppContext) {
+    fn zoom_is_saved(cx: &mut TestAppContext) {
         let _theme_state = theme_state();
         let store = store();
         cx.update(|cx| {
             gpui_kit::init(cx);
             install(&store, cx);
-            set_app_icon(AppIcon::MicrosoftTeams, &store, cx);
-            assert_eq!(appearance::load(&store).app_icon, AppIcon::MicrosoftTeams);
             assert!(set_zoom(1.25, &store, cx));
             assert!(!set_zoom(1.25, &store, cx));
             assert_eq!(appearance::load(&store).zoom, 1.25);

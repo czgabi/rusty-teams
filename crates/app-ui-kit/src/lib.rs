@@ -9,7 +9,6 @@ pub mod render;
 pub mod scroll_edge;
 pub mod secondary_click;
 pub mod settings_controls;
-pub mod sidebar_width;
 pub mod spinner;
 pub mod widgets;
 

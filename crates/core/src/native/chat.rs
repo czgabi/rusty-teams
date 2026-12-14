@@ -409,11 +409,6 @@ mod tests {
             assert_eq!(record.last_message_preview, None);
             assert!(record.keeps_stored_preview, "{}", record.id);
             assert_eq!(record.preview_at, None);
-            // Dated from the chat's creation, not the event: the event does not move the chat.
-            assert_eq!(
-                record.last_message_at,
-                DateTime::<Utc>::from_timestamp_millis(1_790_000_000_000)
-            );
         }
 
         let deleted = meeting_with_last(json!({

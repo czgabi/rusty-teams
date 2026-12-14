@@ -599,7 +599,7 @@ impl<R: Remote> SyncEngine<R> {
             .await;
         let covered = covered_fetched.filter(|_| has_next);
         collected.extend(self.meeting_activities(conversation_id, covered).await);
-        let delta = self.ingest_with(conversation_id, collected, true, false)?;
+        let delta = self.ingest_with(conversation_id, collected, false, true)?;
         self.store.set_sync_state(conversation_id, &state)?;
         Ok(delta)
     }
@@ -691,7 +691,7 @@ impl<R: Remote> SyncEngine<R> {
                 }),
         );
         // An older page must not replace a newer version stored from a newer page.
-        let delta = self.ingest_with(conversation_id, records.clone(), false, true)?;
+        let delta = self.ingest_with(conversation_id, records.clone(), true, false)?;
         // A sync that ran meanwhile may have written newer fields; it wins if it moved the boundary.
         let latest = self.store.sync_state(conversation_id)?.unwrap_or_default();
         if latest.oldest_loaded == state.oldest_loaded && latest.older_cursor == state.older_cursor
@@ -829,16 +829,17 @@ impl<R: Remote> SyncEngine<R> {
         self.ingest_with(conversation_id, records, false, false)
     }
 
+    /// `keep_newer`: the records come from an older page, which must not replace a stored row
+    /// that is newer (see [`store::Store::upsert_older_messages`]); the rows kept are left out
+    /// of the delta.
     /// `fill_unknown`: the records are the chat's newest, so they may fill a line never known (see
     /// [`store::Store::update_chat_preview`]); an older page or a window around a message must not.
-    /// `keep_newer`: the records come from an older page, which must not replace a stored row
-    /// that is newer (see [`store::Store::upsert_older_messages`]).
     fn ingest_with(
         &self,
         conversation_id: &str,
         records: Vec<MessageRecord>,
-        fill_unknown: bool,
         keep_newer: bool,
+        fill_unknown: bool,
     ) -> Result<Delta> {
         debug_assert!(
             records

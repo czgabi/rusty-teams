@@ -102,7 +102,6 @@ settings:
     language: LANGUAGE
     regional_format: REGIONAL FORMAT
     theme: THEME
-    app_icon: APP ICON
     appearance_and_sound: APPEARANCE AND SOUND
     sound: SOUND
   calendar:
@@ -253,9 +252,6 @@ settings:
     theme_light: Light
     theme_dark: Dark
     theme_high_contrast: High contrast
-    app_icon: App icon
-    app_icon_detail_windows: "Shown in the title bar, taskbar and tray. Pinned shortcuts keep the icon of the .exe"
-    app_icon_detail: "Shown in the title bar, taskbar and tray"
     corner_radius:
       title: Corner roundness
       detail: "How round panels, cards, buttons and messages are"
@@ -662,6 +658,12 @@ calls:
     details: Details
     details_placeholder: Add details
     teams_link_added: Teams meeting link is added
+    show_as: Show as
+    show_as_free: Free
+    show_as_working_elsewhere: Working elsewhere
+    show_as_tentative: Tentative
+    show_as_busy: Busy
+    show_as_out_of_office: Out of office
 calendar:
   peek:
     all_day: All day
@@ -848,6 +850,7 @@ auth:
       network: Teams cannot be reached
       closed: the connection was closed
       no_answer: no answer yet
+    sign_in_page: "Sign-in page: %{host}"
   email_prompt:
     title: Sign in to Teams
     hint: Enter your email so the app can tell a work or school account from a personal one.

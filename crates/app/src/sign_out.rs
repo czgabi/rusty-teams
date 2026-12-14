@@ -15,6 +15,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::*;
+use store::account::Account;
 
 use crate::app_state::AppState;
 
@@ -130,7 +131,7 @@ fn start(state: Entity<AppState>, cx: &mut App) {
 }
 
 fn restart(state: &Entity<AppState>, cx: &mut App) {
-    let result = marker_path()
+    let result = marker_path(&state.read(cx).account)
         .ok_or_else(|| std::io::Error::other("no data folder"))
         .and_then(|marker| {
             if let Some(parent) = marker.parent() {
@@ -163,8 +164,10 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
     }
 }
 
-fn marker_path() -> Option<PathBuf> {
-    app_base::support::local_data_dir().map(|root| root.join(MARKER_FILE))
+fn marker_path(account: &Account) -> Option<PathBuf> {
+    account
+        .data_local_dir()
+        .map(|folder| folder.join(MARKER_FILE))
 }
 
 /// Runs at start, before the store, the orgs and the sign-in browser open: after a sign-out,
@@ -173,12 +176,12 @@ fn marker_path() -> Option<PathBuf> {
 ///
 /// When something cannot be removed the marker stays, so the next start tries again (up to
 /// [`MAX_ATTEMPTS`] starts). Returns the text key of the notice the window shows then.
-pub fn finish_pending() -> Option<&'static str> {
-    let marker = marker_path().filter(|marker| marker.exists())?;
+pub fn finish_pending(account: &Account) -> Option<&'static str> {
+    let marker = marker_path(account).filter(|marker| marker.exists())?;
     let data_dir = marker.parent()?;
     let attempt = attempts(&std::fs::read_to_string(&marker).unwrap_or_default()) + 1;
     app_base::diagnostics::record(format!("sign-out: finishing, attempt {attempt}"));
-    let failed = remove_account(data_dir);
+    let failed = remove_account(account, data_dir);
     if failed.is_empty() {
         let _ = std::fs::remove_file(&marker);
         app_base::diagnostics::record("sign-out: account removed from this device");
@@ -200,10 +203,12 @@ fn attempts(marker_text: &str) -> u32 {
 
 /// Removes the session and the account's files of both contexts. Returns what could not be
 /// removed.
-fn remove_account(data_dir: &Path) -> Vec<String> {
+fn remove_account(account: &Account, data_dir: &Path) -> Vec<String> {
+    #[cfg(windows)]
+    let _ = account;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let running = stop_sign_in_browsers();
+        let running = stop_sign_in_browsers(account);
         if !running.is_empty() {
             // A running browser keeps the old session and signs the app back in, so removing
             // the caches now would only lose them again: leave everything for the next start.
@@ -217,7 +222,7 @@ fn remove_account(data_dir: &Path) -> Vec<String> {
     // Listed after the caches were read: opening one may have left its journal files.
     let mut targets = account_paths(data_dir);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    targets.extend(browser_profiles());
+    targets.extend(browser_profiles(account));
     #[cfg(windows)]
     targets.extend(WEBVIEW_FOLDERS.map(|name| data_dir.join(name)));
     remove_all(&targets, Instant::now() + REMOVE_WAIT)
@@ -298,22 +303,27 @@ fn remove_calendar_credentials(targets: &[PathBuf]) {
 }
 
 /// The managed sign-in browser profiles of both contexts (Chromium and Firefox), their mode
-/// files and the MCAS marker of the old tenant.
+/// files and the MCAS marker of the old tenant. A Flatpak browser's profiles are in its own
+/// data folder; every known one is cleared, since the user may have switched browsers.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn browser_profiles() -> Vec<PathBuf> {
-    let Some(config) =
-        crate::linux_browser::account_browser_config(app_base::account_context::TeamsContext::Work)
-    else {
+fn browser_profiles(account: &Account) -> Vec<PathBuf> {
+    let Some(config) = crate::linux_browser::account_browser_config(
+        account,
+        app_base::account_context::TeamsContext::Work,
+    ) else {
         return Vec::new();
     };
     let Some(parent) = config.mode_file.parent() else {
         return Vec::new();
     };
-    profile_paths(parent)
+    let flatpak_folders = directories::BaseDirs::new()
+        .map(|base| browser::flatpak_profile_folders(base.home_dir()))
+        .unwrap_or_default();
+    profile_paths(account, parent, &flatpak_folders)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn profile_paths(parent: &Path) -> Vec<PathBuf> {
+fn profile_paths(account: &Account, parent: &Path, flatpak_folders: &[PathBuf]) -> Vec<PathBuf> {
     use app_base::account_context::TeamsContext;
     [
         TeamsContext::Work.chrome_profile_name(),
@@ -322,13 +332,15 @@ fn profile_paths(parent: &Path) -> Vec<PathBuf> {
         TeamsContext::Personal.firefox_profile_name(),
     ]
     .into_iter()
-    .map(|name| store::account::scoped(name).into_owned())
+    .map(|name| account.scoped(name).into_owned())
     .flat_map(|name| {
-        [
+        let mut paths = vec![
             parent.join(&name),
             parent.join(format!("{name}.mode")),
             parent.join(format!("{name}.mcas")),
-        ]
+        ];
+        paths.extend(flatpak_folders.iter().map(|folder| folder.join(&name)));
+        paths
     })
     .collect()
 }
@@ -337,11 +349,11 @@ fn profile_paths(parent: &Path) -> Vec<PathBuf> {
 /// profile would keep the old session in memory and write it back, so it is stopped first,
 /// and killed when it does not close.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn stop_sign_in_browsers() -> Vec<String> {
+fn stop_sign_in_browsers(account: &Account) -> Vec<String> {
     use app_base::account_context::TeamsContext;
     let mut errors = Vec::new();
     for context in [TeamsContext::Work, TeamsContext::Personal] {
-        let Some(config) = crate::linux_browser::account_browser_config(context) else {
+        let Some(config) = crate::linux_browser::account_browser_config(account, context) else {
             continue;
         };
         let launcher = std::sync::Arc::new(browser::SystemLauncher::new(config.clone()));
@@ -474,10 +486,14 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn both_contexts_go_with_their_browser_profiles_and_mode_and_tenant_files() {
-        let names: Vec<String> = super::profile_paths(std::path::Path::new("/data"))
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect();
+        let names: Vec<String> = super::profile_paths(
+            &store::account::Account::default(),
+            std::path::Path::new("/data"),
+            &[],
+        )
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
         let mut expected = Vec::new();
         for name in [
             "rusty-teams-chrome",
@@ -492,6 +508,33 @@ mod tests {
             ]);
         }
         assert_eq!(names, expected);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn flatpak_browser_profiles_go_too() {
+        let folders = browser::flatpak_profile_folders(std::path::Path::new("/home/joe"));
+        let paths = super::profile_paths(
+            &store::account::Account::default(),
+            std::path::Path::new("/data"),
+            &folders,
+        );
+        for profile in [
+            "/home/joe/.var/app/org.chromium.Chromium/data/rusty-teams-chrome",
+            "/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-firefox",
+            "/home/joe/.var/app/org.mozilla.firefox/data/rusty-teams-firefox-personal",
+        ] {
+            assert!(
+                paths.contains(&std::path::PathBuf::from(profile)),
+                "{profile} is not removed"
+            );
+        }
+        assert!(
+            !paths
+                .iter()
+                .any(|path| path.starts_with("/home/joe/.var") && path.extension().is_some()),
+            "mode and MCAS files stay next to the host profiles"
+        );
     }
 
     #[test]

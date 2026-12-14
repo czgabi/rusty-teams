@@ -163,7 +163,7 @@ fn timezone_name() -> String {
 /// OS local application data root for `RustyTeams`, or `RustyTeams-<account>` for a named
 /// account (`ms-teams-linux` until its folder could move, see `store::account`).
 pub fn local_data_dir() -> Option<PathBuf> {
-    store::account::project_dirs().map(|directories| directories.data_local_dir().to_path_buf())
+    store::account::process().data_local_dir()
 }
 
 /// Reads a JSON file beside the caches (`orgs.json`, `app-settings.json`). A missing, unreadable
