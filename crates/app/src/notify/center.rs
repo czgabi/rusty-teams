@@ -1219,6 +1219,9 @@ impl NotificationCenter {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let (fade_in, slow) = (self.animated(FADE_IN), self.animated(SLOW_FADE));
+        if !self.stack.is_empty() {
+            self.drop_seen_toasts(cx);
+        }
         for id in self.stack.expired(now) {
             self.stack.fade_out(id, now, slow);
         }
@@ -1283,6 +1286,26 @@ impl NotificationCenter {
             self.app
                 .update(cx, |state, cx| state.run_remote_command(&command, cx));
         }
+    }
+
+    /// Teams takes a chat's popups away once the chat is read: open in the focused window (also
+    /// after Alt+Tab back to it, not only through the popup) or marked read elsewhere.
+    fn drop_seen_toasts(&mut self, cx: &mut Context<Self>) {
+        let active = self.main_window_active(cx);
+        let state = self.app.read(cx);
+        let foreground = state
+            .selection
+            .as_ref()
+            .filter(|_| active)
+            .map(|selection| selection.conversation_id());
+        let sidebar = &state.sidebar;
+        self.stack.remove_seen(foreground, |conversation_id| {
+            sidebar
+                .chats
+                .iter()
+                .find(|chat| chat.id == conversation_id)
+                .and_then(|chat| chat.last_read_at.filter(|_| !chat.unread))
+        });
     }
 
     fn repeat_urgent(&mut self, cx: &mut Context<Self>) {

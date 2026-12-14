@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+
 use super::rules::{ChatKind, Incoming, Preview};
 
 pub const MAX_VISIBLE: usize = 3;
@@ -198,6 +200,8 @@ pub struct ToastModel {
     pub urgent: bool,
     /// Set for a message in an org that is not open; clicking switches to that org.
     pub org: Option<app_base::orgs::Org>,
+    /// When the newest message in the toast was sent; only for chat messages of the open org.
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 impl ToastModel {
@@ -254,6 +258,7 @@ impl ToastStack {
             existing.sender_name = incoming.sender_name.clone();
             existing.preview = incoming.preview.clone();
             existing.urgent = incoming.is_urgent();
+            existing.created_at = existing.created_at.max(Some(incoming.created_at));
             let mention = existing.mentions_me;
             existing.timer.restart(now, mention);
             return PushOutcome {
@@ -287,6 +292,7 @@ impl ToastStack {
             status_change: false,
             urgent: incoming.is_urgent(),
             org: None,
+            created_at: Some(incoming.created_at),
         });
         PushOutcome {
             id: self.next_id,
@@ -327,6 +333,7 @@ impl ToastStack {
             status_change: false,
             urgent: false,
             org: None,
+            created_at: None,
         });
         self.next_id
     }
@@ -364,6 +371,7 @@ impl ToastStack {
             status_change: true,
             urgent: false,
             org: None,
+            created_at: None,
         });
         self.next_id
     }
@@ -403,6 +411,7 @@ impl ToastStack {
             status_change: false,
             urgent: false,
             org: Some(message.org.clone()),
+            created_at: None,
         });
         self.next_id
     }
@@ -430,6 +439,35 @@ impl ToastStack {
             .map(|toast| toast.id)
             .collect();
         self.toasts.retain(|toast| !matches(toast));
+        ids
+    }
+
+    /// Drops the message toasts the user has seen another way, like Teams: those of the chat open
+    /// in the focused window (`foreground`), and those whose newest message is read up to
+    /// (`read_until`, e.g. on another device). Returns the dropped ids.
+    pub fn remove_seen(
+        &mut self,
+        foreground: Option<&str>,
+        read_until: impl Fn(&str) -> Option<DateTime<Utc>>,
+    ) -> Vec<u64> {
+        let mut ids = match foreground {
+            Some(conversation_id) => self.remove_conversation(conversation_id),
+            None => Vec::new(),
+        };
+        let read = |toast: &ToastModel| {
+            toast.agent.is_none()
+                && toast.org.is_none()
+                && toast.created_at.is_some_and(|created_at| {
+                    read_until(&toast.conversation_id).is_some_and(|read_at| read_at >= created_at)
+                })
+        };
+        ids.extend(
+            self.toasts
+                .iter()
+                .filter(|toast| read(toast))
+                .map(|toast| toast.id),
+        );
+        self.toasts.retain(|toast| !read(toast));
         ids
     }
 
@@ -745,6 +783,64 @@ mod tests {
         stack.push(&incoming("b", false), now);
         assert_eq!(stack.remove_conversation("a"), vec![id]);
         assert_eq!(stack.visible().len(), 1);
+    }
+
+    fn second(second: u32) -> DateTime<Utc> {
+        chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 1, 1, 0, 0, second).unwrap()
+    }
+
+    fn at(conversation: &str, sent: u32) -> Incoming {
+        Incoming {
+            created_at: second(sent),
+            ..incoming(conversation, false)
+        }
+    }
+
+    #[test]
+    fn the_chat_open_in_the_focused_window_drops_its_toasts() {
+        let mut stack = ToastStack::default();
+        let now = Instant::now();
+        let a = stack.push(&incoming("a", false), now).id;
+        stack.push(&incoming("b", false), now);
+        assert_eq!(stack.remove_seen(Some("a"), |_| None), vec![a]);
+        assert_eq!(visible_chats(&stack), vec!["b"]);
+        assert!(stack.remove_seen(None, |_| None).is_empty());
+        assert_eq!(visible_chats(&stack), vec!["b"]);
+    }
+
+    #[test]
+    fn a_chat_read_elsewhere_drops_its_toast_but_not_a_newer_one() {
+        let mut stack = ToastStack::default();
+        let now = Instant::now();
+        let read = stack.push(&at("a", 10), now).id;
+        stack.push(&at("b", 30), now);
+        stack.push(&at("c", 5), now);
+        let read_until = |chat: &str| (chat != "c").then(|| second(20));
+        assert_eq!(stack.remove_seen(None, read_until), vec![read]);
+        assert_eq!(visible_chats(&stack), vec!["b", "c"]);
+    }
+
+    #[test]
+    fn a_bundled_toast_stays_until_its_newest_message_is_read() {
+        let mut stack = ToastStack::default();
+        let now = Instant::now();
+        let id = stack.push(&at("a", 10), now).id;
+        stack.push(&at("a", 30), now);
+        assert!(stack.remove_seen(None, |_| Some(second(20))).is_empty());
+        assert_eq!(stack.remove_seen(None, |_| Some(second(30))), vec![id]);
+    }
+
+    #[test]
+    fn opening_or_reading_a_chat_keeps_its_agent_toast() {
+        let mut stack = ToastStack::default();
+        let now = Instant::now();
+        let agent_id = stack.push_agent(agent_toast(), "a", "m", now);
+        assert!(
+            stack
+                .remove_seen(Some("a"), |_| Some(second(59)))
+                .is_empty()
+        );
+        assert!(stack.get(agent_id).is_some());
     }
 
     fn agent_toast() -> AgentToast {
