@@ -8,7 +8,9 @@ mod popup_menu;
 pub mod selectors;
 
 pub use app_menu_bar::AppMenuBar;
-pub use context_menu::{ContextMenu, ContextMenuExt, ContextMenuState};
+pub use context_menu::{
+    ContextMenu, ContextMenuExt, ContextMenuState, open_context_menu_from_keyboard,
+};
 pub use dropdown_menu::DropdownMenu;
 pub use popup_menu::{PopupMenu, PopupMenuItem};
 

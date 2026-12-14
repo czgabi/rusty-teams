@@ -428,6 +428,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn context_menu_keys_work_outside_text_fields_only(cx: &mut TestAppContext) {
+        registered(cx);
+        for keys in crate::views::actions::CONTEXT_MENU_KEYS {
+            assert_eq!(
+                bound_action(cx, keys, &["AppShell"]).as_deref(),
+                Some("teams::ShowContextMenu"),
+                "{keys}"
+            );
+            assert_eq!(
+                bound_action(cx, keys, &["AppShell", "Composer", "Input"]),
+                None,
+                "{keys}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
     fn push_to_talk_is_not_bound_while_typing_in_a_text_field(cx: &mut TestAppContext) {
         registered(cx);
         assert!(bound_action(cx, "ctrl-space", &["AppShell"]).is_some());

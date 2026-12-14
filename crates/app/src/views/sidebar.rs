@@ -5,7 +5,10 @@ use chrono::{Local, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{
+    ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem,
+    open_context_menu_from_keyboard,
+};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -662,6 +665,14 @@ impl SidebarView {
         if let Some(selection) = selection {
             self.state
                 .update(cx, |state, cx| state.select(selection, cx));
+        }
+    }
+
+    /// Shift+F10 or the Menu key: the selected chat's or channel's menu, at its row.
+    pub fn open_selected_menu(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let triggers = selected_menu_triggers(self.tab, self.state.read(cx).selection.as_ref());
+        if !triggers.is_empty() {
+            open_context_menu_from_keyboard(triggers, window, cx);
         }
     }
 
@@ -2456,16 +2467,56 @@ impl Render for SidebarView {
     }
 }
 
+/// The row IDs whose context menu the keyboard opens for `selection`: a chat's row, or a
+/// channel's row under its team, else its pinned row. Rows from another tab are not drawn.
+fn selected_menu_triggers(tab: SidebarTab, selection: Option<&Selection>) -> Vec<ElementId> {
+    let ids = match (tab, selection) {
+        (SidebarTab::Chats, Some(Selection::Chat(id))) => vec![format!("chat-{id}")],
+        (SidebarTab::Channels, Some(Selection::Channel(id))) => {
+            vec![format!("channel-{id}"), format!("pinned-{id}")]
+        }
+        _ => Vec::new(),
+    };
+    ids.into_iter()
+        .map(|id| ElementId::Name(id.into()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::{
-        QUICK_VIEWS, QuickView, drop_target, parse_collapsed_teams, quick_view_button_id,
-        quick_view_selector, serialize_collapsed_teams, team_expanded,
+        QUICK_VIEWS, QuickView, Selection, SidebarTab, drop_target, parse_collapsed_teams,
+        quick_view_button_id, quick_view_selector, selected_menu_triggers,
+        serialize_collapsed_teams, team_expanded,
     };
     use crate::data::PENDING_FOLDER_PREFIX;
     use crate::sidebar_model::{Section, SectionKind};
+
+    #[test]
+    fn keyboard_menu_names_the_selected_rows_on_the_shown_tab() {
+        let names = |tab, selection: Option<Selection>| -> Vec<String> {
+            selected_menu_triggers(tab, selection.as_ref())
+                .iter()
+                .map(|id| match id {
+                    gpui_kit::ElementId::Name(name) => name.to_string(),
+                    other => panic!("unexpected id {other:?}"),
+                })
+                .collect()
+        };
+        let chat = || Some(Selection::Chat("19:a".into()));
+        let channel = || Some(Selection::Channel("19:c".into()));
+        assert_eq!(names(SidebarTab::Chats, chat()), ["chat-19:a"]);
+        assert_eq!(
+            names(SidebarTab::Channels, channel()),
+            ["channel-19:c", "pinned-19:c"]
+        );
+        assert!(names(SidebarTab::Channels, chat()).is_empty());
+        assert!(names(SidebarTab::Chats, channel()).is_empty());
+        assert!(names(SidebarTab::Calendar, chat()).is_empty());
+        assert!(names(SidebarTab::Chats, None).is_empty());
+    }
 
     fn section(id: &str, kind: SectionKind) -> Section {
         Section {

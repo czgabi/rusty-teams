@@ -4,11 +4,11 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element, ElementId, Entity,
-    FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled, Subscription, Window,
-    anchored, deferred, div, px,
+    Anchor, AnyElement, AnyWindowHandle, App, Bounds, Context, DismissEvent, Element, ElementId,
+    Entity, FocusHandle, Focusable, Global, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled,
+    Subscription, Window, anchored, deferred, div, point, px,
 };
 
 use crate::menu::PopupMenu;
@@ -33,14 +33,95 @@ pub trait ContextMenuExt: InteractiveElement + ParentElement + Styled {
         let id = self
             .interactivity()
             .element_id
-            .clone()
-            .map(|id| ElementId::Name(format!("context-menu-{:?}", id).into()))
+            .as_ref()
+            .map(menu_id)
             .unwrap_or_else(|| ElementId::CodeLocation(*caller));
         ContextMenu::new(id, self).menu(f)
     }
 }
 
 impl<E: InteractiveElement + ParentElement + Styled> ContextMenuExt for E {}
+
+fn menu_id(trigger: &ElementId) -> ElementId {
+    ElementId::Name(format!("context-menu-{:?}", trigger).into())
+}
+
+/// Opens the context menu of the trigger with the element ID `trigger` from
+/// the keyboard (Shift+F10, the Menu key), at the trigger rather than the
+/// pointer. The first of `triggers` visible on the next frame opens, at the
+/// visible part of the trigger; a trigger that is not drawn or is clipped out
+/// of view (scrolled away, another page) opens nothing, and the request is
+/// dropped. Only triggers with their own `ElementId` can be named.
+pub fn open_context_menu_from_keyboard(
+    triggers: impl IntoIterator<Item = ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let generation = {
+        let request = cx.default_global::<KeyboardMenuRequest>();
+        request.generation += 1;
+        request.pending = Some((
+            window.window_handle(),
+            triggers.into_iter().map(|id| menu_id(&id)).collect(),
+        ));
+        request.generation
+    };
+    // On-next-frame callbacks run before that frame draws: the nested one
+    // drops this request if no trigger took it, before the frame after. A
+    // later request has its own generation and is left alone.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, cx| drop_keyboard_request(generation, cx));
+    });
+    window.refresh();
+}
+
+#[derive(Default)]
+struct KeyboardMenuRequest {
+    generation: u64,
+    pending: Option<(AnyWindowHandle, Vec<ElementId>)>,
+}
+
+impl Global for KeyboardMenuRequest {}
+
+/// Drops the pending request if it is still the one of `generation`.
+fn drop_keyboard_request(generation: u64, cx: &mut App) {
+    if let Some(request) = cx.try_global::<KeyboardMenuRequest>()
+        && request.generation == generation
+    {
+        cx.global_mut::<KeyboardMenuRequest>().pending = None;
+    }
+}
+
+/// Takes a pending keyboard request naming `id` in this window and returns
+/// where its menu opens: inside the part of `bounds` that `visible` shows.
+/// A trigger clipped out of view leaves the request to another trigger.
+fn take_keyboard_request(
+    id: &ElementId,
+    bounds: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Point<Pixels>> {
+    let handle = window.window_handle();
+    let request = cx.try_global::<KeyboardMenuRequest>()?;
+    let named = request
+        .pending
+        .as_ref()
+        .is_some_and(|(window, ids)| *window == handle && ids.contains(id));
+    let shown = bounds.intersect(&visible);
+    if !named || shown.size.width <= px(0.) || shown.size.height <= px(0.) {
+        return None;
+    }
+    cx.global_mut::<KeyboardMenuRequest>().pending = None;
+    Some(keyboard_position(shown))
+}
+
+/// Where a menu opened from the keyboard sits: inside the trigger near its
+/// top-left corner, so `prepaint` sees the trigger as the one that draws it.
+fn keyboard_position(bounds: Bounds<Pixels>) -> Point<Pixels> {
+    let inset = |extent: Pixels| (extent / 2.).min(px(24.));
+    bounds.origin + point(inset(bounds.size.width), inset(bounds.size.height))
+}
 
 /// A context menu that can be shown on right-click.
 pub struct ContextMenu<E: ParentElement + Styled + Sized> {
@@ -386,13 +467,18 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
         // Take the builder before setting up element state to avoid borrow issues
         let builder = self.menu.clone();
+        let visible = window.content_mask().bounds;
+        let keyboard_open = take_keyboard_request(&self.id, hitbox.bounds, visible, window, cx);
 
         self.with_element_state(
             id.unwrap(),
             window,
             cx,
-            |_view, state: &mut ContextMenuState, window, _| {
+            |_view, state: &mut ContextMenuState, window, cx| {
                 let shared_state = state.shared_state.clone();
+                if let Some(position) = keyboard_open {
+                    open_menu(&shared_state, builder.clone(), position, window, cx);
+                }
                 // A window left with the button held never sees the release.
                 if !window.is_window_active() {
                     shared_state.borrow_mut().armed_at = None;
@@ -635,6 +721,220 @@ mod tests {
         // opened, keeping the dangling-focus fix (#2614).
         cx.update(|window, cx| {
             assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
+        });
+    }
+
+    /// Rows with their own IDs, so the keyboard can name one.
+    struct NamedRowsRoot {
+        content_focus: FocusHandle,
+        clicked: Rc<Cell<usize>>,
+    }
+
+    impl Render for NamedRowsRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("content")
+                        .h(px(40.))
+                        .track_focus(&self.content_focus),
+                )
+                .children((0..3usize).map(|row| {
+                    let clicked = self.clicked.clone();
+                    div()
+                        .id(("row", row))
+                        .w(px(100.))
+                        .h(px(30.))
+                        .context_menu(move |menu, _, _| {
+                            let clicked = clicked.clone();
+                            menu.item(
+                                PopupMenuItem::new("Favorite")
+                                    .on_click(move |_, _, _| clicked.set(clicked.get() + row)),
+                            )
+                        })
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_opens_the_named_trigger_and_escape_restores_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let clicked = Rc::new(Cell::new(0));
+        let (root, cx) = cx.add_window_view({
+            let clicked = clicked.clone();
+            move |window, cx| {
+                let content_focus = cx.focus_handle();
+                content_focus.focus(window, cx);
+                NamedRowsRoot {
+                    content_focus,
+                    clicked,
+                }
+            }
+        });
+        let content_focus = root.read_with(cx, |root, _| root.content_focus.clone());
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(cx);
+
+        // Open the third row's menu without the pointer; confirm its item.
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 2usize))], window, cx)
+        });
+        draw(cx);
+        draw(cx);
+        cx.update(|window, cx| {
+            assert_ne!(
+                window.focused(cx).as_ref(),
+                Some(&content_focus),
+                "the menu takes focus"
+            );
+        });
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        assert_eq!(clicked.get(), 2, "the named row's menu opened, once");
+        cx.update(|window, cx| {
+            assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
+        });
+
+        // Escape closes it and focus returns to where it was.
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 0usize))], window, cx)
+        });
+        draw(cx);
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|window, cx| {
+            assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
+        });
+        assert_eq!(clicked.get(), 2);
+
+        // A request no drawn trigger takes opens nothing.
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 9usize))], window, cx)
+        });
+        draw(cx);
+        draw(cx);
+        cx.update(|window, cx| {
+            assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
+        });
+    }
+
+    /// Rows in a 40px viewport: the second row shows its top 10px, the third
+    /// none.
+    struct ClippedRoot {
+        content_focus: FocusHandle,
+        clicked: Rc<Cell<usize>>,
+    }
+
+    impl Render for ClippedRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("content")
+                        .h(px(10.))
+                        .track_focus(&self.content_focus),
+                )
+                .child(
+                    div()
+                        .id("viewport")
+                        .h(px(40.))
+                        .overflow_hidden()
+                        .children((0..3usize).map(|row| {
+                            let clicked = self.clicked.clone();
+                            div()
+                                .id(("row", row))
+                                .flex_none()
+                                .w(px(100.))
+                                .h(px(30.))
+                                .context_menu(move |menu, _, _| {
+                                    let clicked = clicked.clone();
+                                    menu.item(
+                                        PopupMenuItem::new("Favorite").on_click(move |_, _, _| {
+                                            clicked.set(clicked.get() + row)
+                                        }),
+                                    )
+                                })
+                        })),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_skips_a_clipped_trigger_and_opens_in_the_visible_part(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let clicked = Rc::new(Cell::new(0));
+        let (root, cx) = cx.add_window_view({
+            let clicked = clicked.clone();
+            move |window, cx| {
+                let content_focus = cx.focus_handle();
+                content_focus.focus(window, cx);
+                ClippedRoot {
+                    content_focus,
+                    clicked,
+                }
+            }
+        });
+        let content_focus = root.read_with(cx, |root, _| root.content_focus.clone());
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(cx);
+
+        // The third row is clipped out of view: its menu does not open.
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 2usize))], window, cx)
+        });
+        draw(cx);
+        draw(cx);
+        cx.update(|window, cx| {
+            assert_eq!(window.focused(cx).as_ref(), Some(&content_focus));
+        });
+
+        // The second shows 10px: its menu opens there, not 15px down its row.
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 1usize))], window, cx)
+        });
+        draw(cx);
+        draw(cx);
+        let item = point(px(24.) + px(30.), px(45.) + px(17.));
+        cx.simulate_mouse_move(item, None, Default::default());
+        cx.simulate_click(item, Default::default());
+        draw(cx);
+        assert_eq!(
+            clicked.get(),
+            1,
+            "the second row's menu opened at its visible top"
+        );
+    }
+
+    #[gpui::test]
+    fn a_newer_request_outlives_the_cleanup_of_an_older_one(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (_, cx) = cx.add_window_view(|_, _| RowsRoot {
+            clicked: Rc::new(Cell::new(0)),
+        });
+        cx.update(|window, cx| {
+            open_context_menu_from_keyboard([ElementId::from(("row", 0usize))], window, cx);
+            open_context_menu_from_keyboard([ElementId::from(("row", 1usize))], window, cx);
+            let newest = cx.global::<KeyboardMenuRequest>().generation;
+            drop_keyboard_request(newest - 1, cx);
+            assert!(
+                cx.global::<KeyboardMenuRequest>().pending.is_some(),
+                "the first request's cleanup leaves the second"
+            );
+            drop_keyboard_request(newest, cx);
+            assert!(cx.global::<KeyboardMenuRequest>().pending.is_none());
         });
     }
 

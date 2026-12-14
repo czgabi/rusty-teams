@@ -182,6 +182,7 @@ mod frames {
     use crate::settings::{item_selector, label, label_selector, metrics};
     use crate::settings_section::SettingsSection;
     use crate::user_activity::UserInput;
+    use crate::views::actions::ShowContextMenu;
     use crate::views::activity_panel::ACTIVITY_PROPOSALS_TAG;
     use crate::views::call_mic_meter::MIC_LEVEL_TAG;
     use crate::views::call_transcript::TranscriptPanel;
@@ -3958,6 +3959,51 @@ mod frames {
             .map(|(key, message)| format!("{key}: {message}"))
             .collect();
         assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    /// Shift+F10 opens the selected chat's menu at its row, Escape closes it; behind a dialog the
+    /// key bubbles to the shell but opens nothing.
+    #[gpui_kit::test]
+    fn context_menu_key_opens_the_selected_chat_menu_but_not_behind_a_dialog(
+        cx: &mut TestAppContext,
+    ) {
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        let selected = visual.update(|_, cx| match state.read(cx).selection.clone() {
+            Some(crate::app_state::Selection::Chat(id)) => id,
+            other => panic!("the demo opens a chat, not {other:?}"),
+        });
+        let chat_row: &'static str = Box::leak(chat_row_selector(&selected).into_boxed_str());
+        collect(&mut visual, Some(chat_row));
+        let row = visual.debug_bounds(chat_row).expect("selected chat row");
+
+        visual.dispatch_action(ShowContextMenu);
+        collect(&mut visual, Some(MENU));
+        let menu = visual.debug_bounds(MENU).expect("chat menu");
+        assert!(
+            row.contains(&menu.origin) || (menu.top() >= row.top() && menu.top() <= row.bottom()),
+            "the menu opens at the row {row:?}, not elsewhere: {menu:?}"
+        );
+        visual.simulate_keystrokes("escape");
+        collect(&mut visual, None);
+        assert!(
+            visual.debug_bounds(MENU).is_none(),
+            "Escape closes the menu"
+        );
+
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.open_settings(SettingsSection::General, cx)
+            })
+        });
+        collect(&mut visual, Some(SETTINGS_TAGS[0]));
+        visual.dispatch_action(ShowContextMenu);
+        collect(&mut visual, None);
+        assert!(
+            visual.debug_bounds(MENU).is_none(),
+            "no chat menu opens over the settings dialog"
+        );
     }
 
     #[gpui_kit::test]

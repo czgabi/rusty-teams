@@ -31,6 +31,10 @@ pub struct OpenContextMenu {
     pub key: String,
     pub position: Point<Pixels>,
     pub serial: u64,
+    /// Opened with Shift+F10 or the Menu key: it sits at the message's row, measured on the first
+    /// frame it is drawn, instead of at `position`.
+    pub from_keyboard: bool,
+    at_row: Rc<Cell<Option<Point<Pixels>>>>,
     popup: Rc<RefCell<Option<(Entity<PopupMenu>, Subscription)>>>,
     bar_pressed: Rc<Cell<bool>>,
     list_height: Rc<Cell<Option<f32>>>,
@@ -42,10 +46,27 @@ impl OpenContextMenu {
             key: key.to_owned(),
             position,
             serial,
+            from_keyboard: false,
+            at_row: Rc::default(),
             popup: Rc::default(),
             bar_pressed: Rc::default(),
             list_height: Rc::default(),
         }
+    }
+
+    pub fn from_keyboard(key: &str, serial: u64) -> Self {
+        OpenContextMenu {
+            from_keyboard: true,
+            ..OpenContextMenu::new(key, Point::default(), serial)
+        }
+    }
+
+    /// The focus of the menu list, once it is built.
+    pub fn menu_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.popup
+            .borrow()
+            .as_ref()
+            .map(|(popup, _)| popup.focus_handle(cx))
     }
 
     fn popup(
@@ -83,6 +104,38 @@ fn measure_height(height: Rc<Cell<Option<f32>>>) -> impl IntoElement {
     .size_full()
 }
 
+/// Where a keyboard-opened menu sits: near the top-left of the part of its row's `bounds` that
+/// `visible` (the message list's clip) shows, like a pointer on the message. A message taller
+/// than the view with its top scrolled away gets its menu at the top of the view, not above it.
+fn row_anchor(bounds: Bounds<Pixels>, visible: Bounds<Pixels>) -> Point<Pixels> {
+    let shown = bounds.intersect(&visible);
+    let shown = if shown.size.width > px(0.) && shown.size.height > px(0.) {
+        shown
+    } else {
+        bounds
+    };
+    let inset = |extent: Pixels, most: f32| (extent / 2.).min(px(most));
+    shown.origin + point(inset(shown.size.width, 48.), inset(shown.size.height, 24.))
+}
+
+/// Measures the row a keyboard-opened menu belongs to, then draws again with the menu there.
+fn measure_row(at_row: Rc<Cell<Option<Point<Pixels>>>>) -> AnyElement {
+    canvas(
+        move |bounds, window, cx| {
+            if at_row.get().is_none() {
+                at_row.set(Some(row_anchor(bounds, window.content_mask().bounds)));
+                window.defer(cx, |window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
 fn animated_reaction(button: AnyElement, index: usize, serial: u64) -> AnyElement {
     let delay = REACTION_STAGGER * index as u32;
     let total = delay + REACTION_OPEN;
@@ -111,6 +164,14 @@ pub fn message_context_menu(
     cx: &mut App,
 ) -> AnyElement {
     let popup = open.popup(&menu, close_from_outside, window, cx);
+    let position = if open.from_keyboard {
+        match open.at_row.get() {
+            Some(position) => position,
+            None => return measure_row(open.at_row.clone()),
+        }
+    } else {
+        open.position
+    };
     let picked = menu.done.clone();
     let after_pick = close.clone();
     menu.done = Rc::new(move |window, cx| {
@@ -132,7 +193,7 @@ pub fn message_context_menu(
         serial,
     ));
     let viewport_height = f32::from(window.viewport_size().height);
-    let cursor_y = f32::from(open.position.y);
+    let cursor_y = f32::from(position.y);
     let upside_down = open
         .list_height
         .get()
@@ -176,15 +237,12 @@ pub fn message_context_menu(
     let (anchor_at, corner) = if upside_down {
         let lowest = viewport_height - WINDOW_MARGIN - BAR_LIFT;
         (
-            point(open.position.x, px(cursor_y.min(lowest))),
+            point(position.x, px(cursor_y.min(lowest))),
             Anchor::BottomLeft,
         )
     } else {
         (
-            point(
-                open.position.x,
-                open.position.y.max(px(BAR_LIFT + WINDOW_MARGIN)),
-            ),
+            point(position.x, position.y.max(px(BAR_LIFT + WINDOW_MARGIN))),
             Anchor::TopLeft,
         )
     };
@@ -204,4 +262,32 @@ pub fn message_context_menu(
     )
     .with_priority(POPUP_PRIORITY)
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Bounds, point, px, size};
+
+    use super::row_anchor;
+
+    fn rect(y: f32, height: f32) -> Bounds<gpui_kit::Pixels> {
+        Bounds::new(point(px(0.), px(y)), size(px(400.), px(height)))
+    }
+
+    #[test]
+    fn keyboard_menu_sits_at_the_visible_part_of_its_row() {
+        let timeline = rect(100., 300.);
+        // A short row in view: near its top-left.
+        assert_eq!(
+            row_anchor(rect(150., 40.), timeline),
+            point(px(48.), px(170.))
+        );
+        // A tall message with its top scrolled above the view: at the top of the view, not
+        // above the timeline.
+        let anchor = row_anchor(rect(-500., 1200.), timeline);
+        assert_eq!(anchor, point(px(48.), px(124.)));
+        assert!(timeline.contains(&anchor));
+        // Cut off at the bottom: inside what shows.
+        assert!(timeline.contains(&row_anchor(rect(390., 100.), timeline)));
+    }
 }
