@@ -19,9 +19,11 @@ const REFUSED_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 /// While the home session waits for a sign-in, how often a waiting watch looks whether it came:
 /// a local check, so the org is live again soon after the sign-in, not after the long wait.
 const HOME_SIGN_IN_POLL: Duration = Duration::from_secs(5);
-/// Other failures still retry every 30 s; the log gets the first one and then every 20th
-/// (about every 10 minutes), so a change of cause still shows.
-const LOG_EVERY: u32 = 20;
+/// Other failures double the wait too, but only up to this: each start looks up a token in the tab.
+const OTHER_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+/// The log gets the first other failure and then every 2nd (about every 10 minutes once the
+/// wait is at its cap), so a change of cause still shows.
+const LOG_EVERY: u32 = 2;
 const PREVIEW_CHARS: usize = 200;
 /// Chats only, like the default Teams settings for other orgs; channel posts and system threads stay quiet.
 const CHANNEL_SUFFIX: &str = "@thread.tacv2";
@@ -145,8 +147,12 @@ pub(crate) async fn watch(
                 !session.needs_sign_in() || events.is_closed()
             })
             .await;
-        } else {
-            tokio::time::sleep(failures.wait()).await;
+        } else if crate::live_backoff::sleep_noticing_resume(crate::live_backoff::jittered(
+            failures.wait(),
+        ))
+        .await
+        {
+            failures.resumed();
         }
         if events.is_closed() {
             return;
@@ -218,6 +224,13 @@ impl Failures {
         }
     }
 
+    /// After a resume from system sleep: the next failure waits the base wait again, and the
+    /// try count for the log starts over from one.
+    fn resumed(&mut self) {
+        self.other = self.other.min(1);
+        self.refused = self.refused.min(1);
+    }
+
     /// The failed tries before a start that works, if there were any.
     fn recovered(&mut self) -> Option<u32> {
         let tries = self.refused + self.other;
@@ -227,10 +240,9 @@ impl Failures {
 
     fn wait(&self) -> Duration {
         if self.refused == 0 {
-            return RETRY;
+            return crate::live_backoff::doubling(RETRY, OTHER_RETRY_MAX, self.other);
         }
-        let doublings = (self.refused - 1).min(8);
-        (RETRY * 2u32.pow(doublings)).min(REFUSED_RETRY_MAX)
+        crate::live_backoff::doubling(RETRY, REFUSED_RETRY_MAX, self.refused)
     }
 }
 
@@ -362,13 +374,32 @@ mod tests {
     }
 
     #[test]
-    fn other_failures_retry_every_30_seconds_and_are_logged_now_and_then() {
+    fn other_failures_back_off_to_five_minutes_and_are_logged_now_and_then() {
         let mut failures = Failures::default();
         assert_eq!(failures.recovered(), None);
-        let logged: Vec<u32> = (0..45).filter_map(|_| failures.failed(false)).collect();
-        assert_eq!(logged, [1, 20, 40]);
         assert_eq!(failures.wait(), RETRY);
-        assert_eq!(failures.recovered(), Some(45));
+        failures.failed(false);
+        assert_eq!(failures.wait(), RETRY);
+        failures.failed(false);
+        assert_eq!(failures.wait(), RETRY * 2);
+        let logged: Vec<u32> = (3..=9).filter_map(|_| failures.failed(false)).collect();
+        assert_eq!(logged, [4, 6, 8]);
+        assert_eq!(failures.wait(), OTHER_RETRY_MAX);
+        assert_eq!(failures.recovered(), Some(9));
+        assert_eq!(failures.wait(), RETRY, "a start that works starts over");
+    }
+
+    #[test]
+    fn a_resume_from_sleep_starts_the_wait_over() {
+        let mut failures = Failures::default();
+        for _ in 0..6 {
+            failures.failed(false);
+        }
+        assert_eq!(failures.wait(), OTHER_RETRY_MAX);
+        failures.resumed();
+        assert_eq!(failures.wait(), RETRY);
+        failures.failed(false);
+        assert_eq!(failures.wait(), RETRY * 2);
     }
 
     #[test]
@@ -377,7 +408,7 @@ mod tests {
         for _ in 0..5 {
             failures.failed(true);
         }
-        assert!(failures.wait() > RETRY);
+        assert!(failures.wait() > RETRY * 2);
         assert_eq!(failures.failed(false), Some(1));
         assert_eq!(failures.wait(), RETRY);
         assert_eq!(failures.failed(true), Some(1));
