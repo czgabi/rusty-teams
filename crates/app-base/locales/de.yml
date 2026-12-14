@@ -43,6 +43,7 @@ refresh:
   done: Auf dem neuesten Stand
   failed: "Aktualisieren nicht möglich: %{reason}"
   stopped: das Aktualisieren wurde abgebrochen
+  timed_out: keine Antwort innerhalb einer Minute
 settings:
   search:
     no_results: Keine Einstellungen gefunden

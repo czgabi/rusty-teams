@@ -1,10 +1,17 @@
 use std::sync::Arc;
 
-use teams_core::{RefreshOutcome, SyncConfig};
+use teams_core::{RefreshOutcome, RefreshReport, SyncConfig};
 
 use super::common::*;
 use super::folders::FakeFolders;
 use super::sidebar::many_chats;
+
+fn report(outcome: RefreshOutcome) -> RefreshReport {
+    match outcome {
+        RefreshOutcome::Refreshed(report) => report,
+        RefreshOutcome::AlreadyRunning => panic!("the refresh did not run"),
+    }
+}
 
 #[tokio::test]
 async fn a_refresh_syncs_every_chat_page_the_folders_and_the_open_chat() {
@@ -18,11 +25,11 @@ async fn a_refresh_syncs_every_chat_page_the_folders_and_the_open_chat() {
     // Arrived while the laptop slept: no live event told the app.
     fake.set_chat_messages(numbered(3));
 
-    let outcome = engine.refresh_now(Some(CHAT)).await.unwrap();
+    let report = report(engine.refresh_now(Some(CHAT)).await);
 
-    let RefreshOutcome::Refreshed(summary) = outcome else {
-        panic!("the refresh did not run: {outcome:?}");
-    };
+    assert_eq!(report.failure, None);
+    assert!(report.conversation_fetched);
+    let summary = report.sidebar.unwrap();
     assert!(summary.full_chat_refresh);
     assert!(summary.teams_refreshed);
     // Read again although the last read is within its 15 minutes.
@@ -48,13 +55,10 @@ async fn a_second_refresh_while_one_runs_does_nothing_and_the_next_one_runs() {
         second
     });
 
-    assert!(matches!(first.unwrap(), RefreshOutcome::Refreshed(_)));
-    assert_eq!(second.unwrap(), RefreshOutcome::AlreadyRunning);
+    assert_eq!(report(first).failure, None);
+    assert_eq!(second, RefreshOutcome::AlreadyRunning);
     assert!(!engine.is_refreshing());
-    assert!(matches!(
-        engine.refresh_now(None).await.unwrap(),
-        RefreshOutcome::Refreshed(_)
-    ));
+    assert_eq!(report(engine.refresh_now(None).await).failure, None);
 }
 
 #[tokio::test]
@@ -63,15 +67,18 @@ async fn a_failing_catch_up_is_the_result_and_frees_the_next_refresh() {
     let engine = chat_engine(&fake, small_pages()).await;
     *fake.chat_messages_fail.lock().unwrap() = true;
 
-    assert!(engine.refresh_now(Some(CHAT)).await.is_err());
+    let failed = report(engine.refresh_now(Some(CHAT)).await);
+    assert!(failed.failure.is_some());
+    assert!(!failed.conversation_fetched);
+    // The chat list still synced.
+    assert!(failed.sidebar.is_some());
     assert!(!engine.is_refreshing());
 
     *fake.chat_messages_fail.lock().unwrap() = false;
     fake.set_chat_messages(numbered(2));
-    assert!(matches!(
-        engine.refresh_now(Some(CHAT)).await.unwrap(),
-        RefreshOutcome::Refreshed(_)
-    ));
+    let healed = report(engine.refresh_now(Some(CHAT)).await);
+    assert_eq!(healed.failure, None);
+    assert!(healed.conversation_fetched);
     assert_eq!(engine.open_conversation(CHAT).unwrap().len(), 2);
 }
 
@@ -81,10 +88,9 @@ async fn a_refresh_without_a_folder_source_still_syncs_the_chats() {
     *fake.chats.lock().unwrap() = vec![chat(CHAT, Some("Planning"), 5, 5, ME, false)];
     let engine = engine_with(&fake, SyncConfig::default());
 
-    assert!(matches!(
-        engine.refresh_now(None).await.unwrap(),
-        RefreshOutcome::Refreshed(_)
-    ));
+    let report = report(engine.refresh_now(None).await);
+    assert_eq!(report.failure, None);
+    assert!(!report.conversation_fetched);
     assert_eq!(engine.sidebar().unwrap().chats.len(), 1);
 }
 
@@ -110,11 +116,24 @@ async fn a_sync_that_starts_during_a_refresh_waits_for_it() {
         synced
     });
 
-    let RefreshOutcome::Refreshed(summary) = refreshed.unwrap() else {
-        panic!("the refresh did not run");
-    };
-    assert!(summary.full_chat_refresh);
+    assert!(report(refreshed).sidebar.unwrap().full_chat_refresh);
     // The waiting sync ran afterwards, on the list the refresh stored: all 120 chats stay.
     synced.unwrap();
     assert_eq!(engine.sidebar().unwrap().chats.len(), 120);
+}
+
+#[tokio::test]
+async fn a_failing_chat_list_sync_still_catches_up_the_open_chat() {
+    let fake = Arc::new(Fake::default());
+    let engine = chat_engine(&fake, small_pages()).await;
+    fake.set_chat_messages(numbered(2));
+    *fake.first_chats_page_fails.lock().unwrap() = true;
+
+    let report = report(engine.refresh_now(Some(CHAT)).await);
+
+    assert!(report.sidebar.is_none());
+    assert!(report.failure.is_some());
+    assert!(report.conversation_fetched);
+    assert_eq!(engine.open_conversation(CHAT).unwrap().len(), 2);
+    assert!(!engine.is_refreshing());
 }

@@ -4,14 +4,26 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::engine::{SidebarSummary, SyncEngine};
-use crate::error::{Error, Result};
+use crate::error::Error;
 use crate::remote::Remote;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshOutcome {
-    Refreshed(SidebarSummary),
+    Refreshed(RefreshReport),
     /// Another refresh was still running; this one did nothing.
     AlreadyRunning,
+}
+
+/// What a refresh did. Each part runs even when another one failed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefreshReport {
+    /// `None` when the chat list sync failed.
+    pub sidebar: Option<SidebarSummary>,
+    /// The open conversation was fetched; false when none was asked, it is unknown here, or
+    /// its fetch failed.
+    pub conversation_fetched: bool,
+    /// The first failure (chat list, then conversation, then folders), as text.
+    pub failure: Option<String>,
 }
 
 /// Held while a refresh runs; dropping it, also on an error or a cancel, lets the next one in.
@@ -30,15 +42,15 @@ impl Drop for RunningRefresh<'_> {
 }
 
 impl<R: Remote> SyncEngine<R> {
-    /// Re-syncs the chat list, teams and channels (all pages, not only the changed ones), the
-    /// folders and channel layout, and fetches what is new in `open`. One at a time: a call while
-    /// one runs returns `AlreadyRunning` at once. The first error is returned; the folders and the
-    /// open conversation are still tried when the other one fails.
-    pub async fn refresh_now(&self, open: Option<&str>) -> Result<RefreshOutcome> {
+    /// Re-syncs the chat list, teams and channels (all chat pages up to `chat_limit`, not only
+    /// the changed ones), the folders and channel layout, and fetches what is new in `open`. One
+    /// at a time: a call while one runs returns `AlreadyRunning` at once. A failing part does not
+    /// stop the others; the report names the first failure.
+    pub async fn refresh_now(&self, open: Option<&str>) -> RefreshOutcome {
         let Some(_running) = RunningRefresh::take(&self.refresh_running) else {
-            return Ok(RefreshOutcome::AlreadyRunning);
+            return RefreshOutcome::AlreadyRunning;
         };
-        let summary = self.refresh_sidebar_full().await?;
+        let sidebar = self.refresh_sidebar_full().await;
         let folders = async {
             match self.folder_source {
                 Some(_) => self.refresh_folders_with(true).await,
@@ -47,19 +59,31 @@ impl<R: Remote> SyncEngine<R> {
         };
         let conversation = async {
             match open {
-                // A conversation the store does not know (left, or not synced yet) has nothing
-                // to catch up.
                 Some(conversation_id) => match self.fetch_newer(conversation_id).await {
-                    Ok(_) | Err(Error::UnknownConversation(_)) => Ok(()),
+                    Ok(_) => Ok(true),
+                    // A conversation the store does not know (left, or not synced yet) has
+                    // nothing to catch up.
+                    Err(Error::UnknownConversation(_)) => Ok(false),
                     Err(error) => Err(error),
                 },
-                None => Ok(()),
+                None => Ok(false),
             }
         };
         let (folders, conversation) = tokio::join!(folders, conversation);
-        conversation?;
-        folders?;
-        Ok(RefreshOutcome::Refreshed(summary))
+        let failure = [
+            sidebar.as_ref().err(),
+            conversation.as_ref().err(),
+            folders.as_ref().err(),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+        .map(ToString::to_string);
+        RefreshOutcome::Refreshed(RefreshReport {
+            sidebar: sidebar.ok(),
+            conversation_fetched: conversation.unwrap_or(false),
+            failure,
+        })
     }
 
     pub fn is_refreshing(&self) -> bool {

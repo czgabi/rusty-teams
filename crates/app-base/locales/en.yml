@@ -43,6 +43,7 @@ refresh:
   done: Up to date
   failed: "Could not refresh: %{reason}"
   stopped: the refresh stopped
+  timed_out: no answer within a minute
 settings:
   search:
     no_results: No settings found
