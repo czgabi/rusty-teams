@@ -3,8 +3,9 @@
 //! own after the computer slept, and the open conversation catches up after a gap in live updates
 //! (issue #42).
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_base::ui_locale::{tr, tr_with};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -21,6 +22,11 @@ const SLEEP_CHECK: Duration = Duration::from_secs(30);
 /// A computer that slept longer than this gets the whole refresh when it wakes: the live
 /// connection is gone by then, and whatever arrived came with no live event.
 const SLEEP_REFRESH_AFTER: TimeDelta = TimeDelta::minutes(5);
+/// A conversation caught up this recently is not fetched again by a reconnect or a wake.
+const CATCH_UP_GAP: Duration = Duration::from_secs(10);
+/// A wake refresh that failed (the network was not back yet) tries once more after this, or as
+/// soon as the connection is online again.
+const WAKE_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct RefreshState {
@@ -28,6 +34,8 @@ pub struct RefreshState {
     /// Live updates worked once in this run: a later return to live follows a gap.
     had_live: bool,
     watching_sleep: bool,
+    wake_retry_pending: bool,
+    catch_ups: CatchUps,
     pub(crate) live_check: Option<Arc<tokio::sync::Notify>>,
 }
 
@@ -35,6 +43,33 @@ pub struct RefreshState {
 enum Trigger {
     User,
     Wake,
+    /// The one retry of a failed wake refresh.
+    WakeRetry,
+}
+
+/// When each conversation was last caught up, so a burst of reconnects, lost-message reports
+/// and a wake fetch it once.
+#[derive(Default)]
+pub struct CatchUps {
+    last: HashMap<String, Instant>,
+}
+
+impl CatchUps {
+    /// Whether `conversation_id` may be fetched now; a yes counts as its fetch.
+    pub fn take(&mut self, conversation_id: &str, now: Instant) -> bool {
+        self.last
+            .retain(|_, at| now.duration_since(*at) < CATCH_UP_GAP);
+        if self.last.contains_key(conversation_id) {
+            return false;
+        }
+        self.last.insert(conversation_id.to_owned(), now);
+        true
+    }
+
+    /// A fetch that runs whatever came before (the user's Refresh).
+    pub fn note(&mut self, conversation_id: &str, now: Instant) {
+        self.last.insert(conversation_id.to_owned(), now);
+    }
 }
 
 /// Whether the time between two checks `SLEEP_CHECK` apart shows that the computer slept.
@@ -113,10 +148,21 @@ impl AppState {
         if let Some(nudge) = &self.calendar_nudge {
             let _ = nudge.send(());
         }
+        let now = Instant::now();
+        let catch_ups = &mut self.refresh.catch_ups;
         let open = self
             .selection
             .as_ref()
-            .map(|selection| selection.conversation_id().to_owned());
+            .map(|selection| selection.conversation_id().to_owned())
+            .filter(|conversation_id| {
+                // Only the wake skips a conversation a reconnect just caught up.
+                if trigger != Trigger::Wake {
+                    catch_ups.note(conversation_id, now);
+                    true
+                } else {
+                    catch_ups.take(conversation_id, now)
+                }
+            });
         let done = runtime::spawn(async move {
             engine
                 .refresh_now(open.as_deref())
@@ -144,12 +190,31 @@ impl AppState {
                 self.last_sync = Some(Utc::now());
             }
             Ok(RefreshOutcome::AlreadyRunning) => {}
-            Err(reason) => crate::diagnostics::record(format!("refresh: failed: {reason}")),
+            Err(reason) => {
+                crate::diagnostics::record(format!("refresh: failed: {reason}"));
+                if trigger == Trigger::Wake {
+                    self.refresh.wake_retry_pending = true;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(WAKE_RETRY_AFTER).await;
+                        this.update(cx, |state, cx| state.retry_wake_refresh(cx))
+                            .ok();
+                    })
+                    .detach();
+                }
+            }
         }
         if trigger == Trigger::User
             && let Some(text) = result_text(&result)
         {
             self.raise_notice(text, None, cx);
+        }
+    }
+
+    /// Runs the one retry of a failed wake refresh, if it is still due. Also called when the
+    /// connection comes online.
+    pub(crate) fn retry_wake_refresh(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.refresh.wake_retry_pending) {
+            self.start_refresh(Trigger::WakeRetry, cx);
         }
     }
 
@@ -172,10 +237,16 @@ impl AppState {
         let (Some(engine), Some(selection)) = (self.engine.clone(), self.selection.as_ref()) else {
             return;
         };
-        if self.refresh.running {
+        let conversation_id = selection.conversation_id().to_owned();
+        // A running refresh fetches it already.
+        if self.refresh.running
+            || !self
+                .refresh
+                .catch_ups
+                .take(&conversation_id, Instant::now())
+        {
             return;
         }
-        let conversation_id = selection.conversation_id().to_owned();
         runtime::handle().spawn(async move {
             let _ = engine.fetch_newer(&conversation_id).await;
         });
@@ -219,7 +290,9 @@ mod tests {
     use chrono::{DateTime, TimeDelta, Utc};
     use teams_core::{RefreshOutcome, SidebarSummary};
 
-    use super::{live_gap_closed, result_text, sign_in_needed, slept};
+    use std::time::{Duration, Instant};
+
+    use super::{CatchUps, live_gap_closed, result_text, sign_in_needed, slept};
     use crate::backend::{ConnectionState, LiveState};
 
     fn at(minutes: i64) -> DateTime<Utc> {
@@ -247,6 +320,19 @@ mod tests {
         // Caught up when the loss was reported.
         assert!(!live_gap_closed(true, MessageLoss, Live));
         assert!(!live_gap_closed(true, Live, Reconnecting));
+    }
+
+    #[test]
+    fn a_conversation_is_caught_up_at_most_once_in_ten_seconds() {
+        let start = Instant::now();
+        let mut catch_ups = CatchUps::default();
+        assert!(catch_ups.take("a", start));
+        assert!(!catch_ups.take("a", start + Duration::from_secs(9)));
+        assert!(catch_ups.take("b", start + Duration::from_secs(9)));
+        assert!(catch_ups.take("a", start + Duration::from_secs(10)));
+        // The user's Refresh fetched it: a wake right after skips it.
+        catch_ups.note("c", start);
+        assert!(!catch_ups.take("c", start + Duration::from_secs(2)));
     }
 
     #[test]

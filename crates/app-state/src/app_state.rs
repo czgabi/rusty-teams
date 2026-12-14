@@ -1830,6 +1830,7 @@ impl AppState {
                 app_base::diagnostics::record(format!("connection: {connection:?}"));
                 self.connection = connection;
                 if self.connection == ConnectionState::Online {
+                    self.retry_wake_refresh(cx);
                     // The account that signed in works: the next refusal may retry SSO off again.
                     app_base::account_context::clear_os_sso_refused();
                 }

@@ -46,6 +46,8 @@ impl<R: Remote> SyncEngine<R> {
     }
 
     async fn refresh_sidebar_with(&self, force: bool) -> Result<SidebarSummary> {
+        // A sync that waited here runs after the other one: cheap, as unchanged pages stop it.
+        let _sync = self.sidebar_sync_lock.lock().await;
         // Before anything can fail: the save below must never write a cache that was not loaded.
         crate::native::load_caches(&self.store);
         let (chats, teams) = tokio::join!(self.refresh_chats(force), self.refresh_teams(force));

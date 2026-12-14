@@ -147,6 +147,8 @@ pub(crate) struct Fake {
     pub(crate) app_channel_horizon_ms: Mutex<i64>,
     pub(crate) chat_pictures: Mutex<Vec<SentPicture>>,
     pub(crate) allow_paste_internet_image: Mutex<Option<bool>>,
+    /// Held by the next first chat page until the test releases it.
+    pub(crate) chats_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 impl Fake {
     pub(crate) fn set_chat_messages(&self, messages: Vec<Message>) {
@@ -226,6 +228,10 @@ impl Remote for Handle {
     }
 
     async fn chats_page(&self, top: usize) -> Result<ChatsPage> {
+        let gate = self.chats_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
         Ok(self.chats_from(0, top))
     }
 
