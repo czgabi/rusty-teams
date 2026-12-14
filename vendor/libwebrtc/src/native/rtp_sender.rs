@@ -87,7 +87,7 @@ impl RtpSender {
 
     pub fn generate_key_frame(&self, rids: &[String]) -> Result<(), RtcError> {
         self.sys_handle
-            .generate_key_frame(rids)
+            .generate_key_frame(&rids.to_vec())
             .map_err(|e| unsafe { sys_err::ffi::RtcError::from(e.what()).into() })
     }
 }

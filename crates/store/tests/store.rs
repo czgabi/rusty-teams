@@ -2533,13 +2533,12 @@ fn migration_to_v39_asks_again_for_chats_completed_without_an_older_page_link() 
     assert_eq!(chat.older_cursor, None);
     assert_eq!(chat.oldest_loaded, Some(at(9)));
     assert!(store.sync_state("48:notes").unwrap().unwrap().has_more);
-    assert!(
-        !store
-            .sync_state("19:channel@thread.tacv2")
-            .unwrap()
-            .unwrap()
-            .has_more
-    );
+    let channel = store
+        .sync_state("19:channel@thread.tacv2")
+        .unwrap()
+        .unwrap();
+    assert!(!channel.has_more);
+    assert_eq!(channel.oldest_loaded, Some(at(9)));
 }
 
 #[test]

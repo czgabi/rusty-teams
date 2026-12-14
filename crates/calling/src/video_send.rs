@@ -31,7 +31,8 @@ use crate::screen::{
     PortalFollowUp, ShareKind, ShareSource, start_portal_capture, start_screen_capture,
 };
 use crate::send_control::{
-    DEFAULT_MAX_FPS, EncoderLimits, LayerPlan, SendLimit, encoder_limits, plan_layers,
+    DEFAULT_MAX_FPS, EncoderLimits, LayerPlan, SendLimit, encoder_limits, keyframe_rids,
+    plan_layers,
 };
 use crate::standout::StandoutOverlay;
 use crate::timeline::Timeline;
@@ -450,13 +451,11 @@ impl LocalVideo {
                 Self::apply_framerate_cap_to_plans(&mut plans, share_fps);
             }
             Self::set_layers(&sender, &plans)?;
-            let keyframe_rids: Vec<String> = plans
-                .iter()
-                .filter(|plan| plan.keyframe && plan.active)
-                .map(|plan| plan.rid.clone())
-                .collect();
-            if !keyframe_rids.is_empty() {
-                Self::request_keyframe(&sender, &keyframe_rids);
+            let rids = keyframe_rids(&plans);
+            if !rids.is_empty() {
+                sender
+                    .generate_key_frame(&rids)
+                    .map_err(|error| Error::Webrtc(error.to_string()))?;
             }
             return Ok(Some(plans));
         }
@@ -477,7 +476,9 @@ impl LocalVideo {
         }
         Self::set_limits(&sender, &encoder)?;
         if limit.keyframe {
-            Self::request_keyframe(&sender, &[]);
+            sender
+                .generate_key_frame(&[])
+                .map_err(|error| Error::Webrtc(error.to_string()))?;
         }
         Ok(Some(vec![LayerPlan {
             rid: rids.into_iter().next().unwrap_or_default(),
@@ -554,19 +555,6 @@ impl LocalVideo {
                 Ok(None) => {}
                 Err(error) => timeline.record("send limits failed", error.to_string()),
             }
-        }
-    }
-
-    /// Answers the mixer's `KeyFrame=1` with a real keyframe request to the encoder.
-    /// It used to scale the layer by 1.1 and back, which re-ran InitEncode on every
-    /// simulcast layer and flushed the hardware encoder: the receiver froze until the
-    /// next keyframe. `rids` empty means all layers. A failure is logged, the limits
-    /// stay applied.
-    fn request_keyframe(sender: &RtpSender, rids: &[String]) {
-        if let Err(error) = sender.generate_key_frame(rids) {
-            crate::diagnostics::record_line(&format!(
-                "calls: keyframe request for {rids:?} failed: {error}"
-            ));
         }
     }
 
