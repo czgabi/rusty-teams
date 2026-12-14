@@ -143,6 +143,7 @@ const BLUR_TIMING_EVERY_TICKS: u32 = TICKS_PER_SECOND * 2;
 /// Outbound video counters go to diagnostics.log every five seconds of a call.
 const VIDEO_OUT_EVERY_TICKS: u32 = TICKS_PER_SECOND * 5;
 const HEALTH_EVERY_TICKS: u32 = TICKS_PER_SECOND * crate::diagnostics::STATS_SAMPLE_SECONDS;
+const VIDEO_RECEIVE_LOG_SECONDS: u32 = 30;
 const BOT_PREFIX: &str = "28:";
 const RECORDING_START_LIMIT: Duration = Duration::from_secs(40);
 const SAME_PEER_ANSWER_LIMIT: Duration = Duration::from_secs(40);
