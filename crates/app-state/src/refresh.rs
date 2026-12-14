@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use app_base::ui_locale::{tr, tr_with};
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::*;
-use teams_core::{RefreshOutcome, RefreshReport, SidebarSummary};
+use teams_core::{RefreshReport, SidebarSummary};
 
 use crate::app_state::AppState;
 use crate::backend::{ConnectionState, LiveState, Nudge, SyncReport};
@@ -148,20 +148,17 @@ pub struct Finish {
 pub fn finish(
     trigger: Trigger,
     user_waiting: bool,
-    result: &Result<RefreshOutcome, String>,
+    result: &Result<RefreshReport, String>,
 ) -> Finish {
     let (synced, caught_up, failure) = match result {
-        Ok(RefreshOutcome::Refreshed(report)) => (
+        Ok(report) => (
             report.sidebar.is_some(),
             report.conversation_fetched,
             report.failure.clone(),
         ),
-        // Cannot happen while the app runs one at a time; nothing to tell.
-        Ok(RefreshOutcome::AlreadyRunning) => (false, false, None),
         Err(reason) => (false, false, Some(reason.clone())),
     };
-    let ran = !matches!(result, Ok(RefreshOutcome::AlreadyRunning));
-    let notice = (user_waiting && ran).then(|| match &failure {
+    let notice = user_waiting.then(|| match &failure {
         None => tr("refresh.done"),
         Some(reason) => tr_with("refresh.failed", &[("reason", &short_error(reason))]),
     });
@@ -259,11 +256,11 @@ impl AppState {
                     chats: false,
                     failure: Some(tr("refresh.stopped")),
                 });
-                RefreshOutcome::Refreshed(RefreshReport {
+                RefreshReport {
                     sidebar: synced.chats.then(SidebarSummary::default),
                     conversation_fetched: conversation.as_ref().is_ok_and(|fetched| *fetched),
                     failure: synced.failure.or(conversation.err()),
-                })
+                }
             };
             match tokio::time::timeout(REFRESH_TIMEOUT, refreshed).await {
                 Ok(outcome) => Ok(outcome),
@@ -285,18 +282,17 @@ impl AppState {
         &mut self,
         trigger: Trigger,
         fetched: Option<String>,
-        result: Result<RefreshOutcome, String>,
+        result: Result<RefreshReport, String>,
         cx: &mut Context<Self>,
     ) {
         let plan = finish(trigger, self.refresh.user_waiting, &result);
         self.refresh.running = false;
         self.refresh.user_waiting = false;
         match &result {
-            Ok(RefreshOutcome::Refreshed(report)) => crate::diagnostics::record(format!(
+            Ok(report) => crate::diagnostics::record(format!(
                 "refresh: done, failure: {}",
                 report.failure.as_deref().unwrap_or("none")
             )),
-            Ok(RefreshOutcome::AlreadyRunning) => {}
             Err(reason) => crate::diagnostics::record(format!("refresh: failed: {reason}")),
         }
         if plan.synced {
@@ -404,7 +400,7 @@ mod tests {
 
     use app_base::ui_locale::tr;
     use chrono::{DateTime, TimeDelta, Utc};
-    use teams_core::{RefreshOutcome, RefreshReport, SidebarSummary};
+    use teams_core::{RefreshReport, SidebarSummary};
 
     use super::{
         CatchUps, Finish, LiveSignal, Trigger, fetches_open, finish, live_gap_closed, live_signal,
@@ -420,12 +416,12 @@ mod tests {
         sidebar: bool,
         conversation_fetched: bool,
         failure: Option<&str>,
-    ) -> Result<RefreshOutcome, String> {
-        Ok(RefreshOutcome::Refreshed(RefreshReport {
+    ) -> Result<RefreshReport, String> {
+        Ok(RefreshReport {
             sidebar: sidebar.then(SidebarSummary::default),
             conversation_fetched,
             failure: failure.map(str::to_owned),
-        }))
+        })
     }
 
     #[test]
@@ -540,12 +536,5 @@ mod tests {
                 .notice
                 .is_some()
         );
-    }
-
-    #[test]
-    fn a_refresh_that_found_another_running_tells_nothing() {
-        let skipped = finish(Trigger::User, true, &Ok(RefreshOutcome::AlreadyRunning));
-        assert_eq!(skipped.notice, None);
-        assert!(!skipped.synced);
     }
 }
