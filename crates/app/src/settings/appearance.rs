@@ -2,8 +2,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use super::color_editor::ColorEditor;
-use super::rows::{Choice, ROW_INSET, caption, control_row, radio, select_with_width, titled};
-use crate::active_appearance;
+use super::rows::{Choice, caption, control_row, radio, select_with_width};
 use crate::active_locale;
 use crate::app_state::AppState;
 use crate::i18n::tr;
@@ -28,7 +27,6 @@ fn language_label(pref: LocalePreference) -> String {
 }
 
 pub fn render(app: &Entity<AppState>, colors: Option<&Entity<ColorEditor>>, cx: &App) -> Div {
-    let current = active_appearance::current(cx);
     let locale_pref = active_locale::current_preference(cx);
     let mut preferences = vec![LocalePreference::Auto];
     preferences.extend(

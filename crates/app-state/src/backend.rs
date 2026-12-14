@@ -1402,8 +1402,7 @@ mod tests {
         assert_eq!(
             start_trouble(&chatsvc::Error::Session(session::Error::Cdp("x".into()))),
             LiveTrouble::Network
-            );
-        }
+        );
     }
 
     fn after(start: Instant, seconds: u64) -> Instant {
