@@ -1165,6 +1165,41 @@ fn a_lagging_listing_keeps_the_newer_line() {
 }
 
 #[test]
+fn a_listing_never_moves_the_chat_time_back() {
+    let store = Store::open_in_memory().unwrap();
+    let listed = |minute: u32, text: &str| {
+        let mut record = chat("a", "A", Some(at(minute)));
+        record.preview_at = Some(at(minute));
+        record.last_message_preview = Some(text.to_owned());
+        record
+    };
+    store.upsert_chats(&[listed(5, "hello")]).unwrap();
+    store.touch_chat_time("a", at(9)).unwrap();
+
+    // A departure last is listed with the chat's creation time: the chat stays in place.
+    let mut departure = chat("a", "A", Some(at(1)));
+    departure.keeps_stored_preview = true;
+    departure.last_event_system = true;
+    store.upsert_chats(&[departure]).unwrap();
+    let record = store.chat("a").unwrap().unwrap();
+    assert_eq!(record.last_message_at, Some(at(9)));
+    assert_eq!(record.preview_at, Some(at(5)));
+    assert_eq!(record.last_message_preview.as_deref(), Some("hello"));
+
+    // The line's own message listed again, behind the call: neither older nor newer.
+    store.upsert_chats(&[listed(5, "hello")]).unwrap();
+    let record = store.chat("a").unwrap().unwrap();
+    assert_eq!(record.last_message_at, Some(at(9)));
+    assert_eq!(record.last_message_preview.as_deref(), Some("hello"));
+
+    store.upsert_chats(&[listed(12, "newest")]).unwrap();
+    let record = store.chat("a").unwrap().unwrap();
+    assert_eq!(record.last_message_at, Some(at(12)));
+    assert_eq!(record.preview_at, Some(at(12)));
+    assert_eq!(record.last_message_preview.as_deref(), Some("newest"));
+}
+
+#[test]
 fn a_lagging_listing_keeps_the_chat_unread_for_the_kept_line() {
     let store = Store::open_in_memory().unwrap();
     let listed = |minute: u32, read: u32, unread: bool| {

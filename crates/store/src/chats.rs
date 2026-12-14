@@ -26,6 +26,9 @@ const KEEPS_STORED_LINE: &str = "(excluded.preview_at < chats.preview_at
         AND excluded.last_message_at <= chats.last_message_at))";
 
 impl Store {
+    /// A listing moves a chat's time only forward, like a message does: a lagging listing, or a
+    /// departure or rename last (listed with the chat's creation time), keeps the chat in place.
+    /// A chat without a last message takes the time of its last real activity instead.
     pub fn upsert_chats(&self, chats: &[ChatRecord]) -> Result<()> {
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
@@ -45,9 +48,7 @@ impl Store {
                           AND (call_event_json IS NULL OR NOT json_valid(call_event_json)
                                OR COALESCE(json_extract(call_event_json, '$.roster.change'), 'Added') = 'Added')
                     ), excluded.last_message_at)
-                        WHEN {older_listing}
-                            THEN MAX(COALESCE(excluded.last_message_at, chats.last_message_at), COALESCE(chats.last_message_at, excluded.last_message_at))
-                        ELSE excluded.last_message_at END,
+                        ELSE MAX(COALESCE(excluded.last_message_at, chats.last_message_at), COALESCE(chats.last_message_at, excluded.last_message_at)) END,
                     last_read_at = COALESCE(MAX(chats.last_read_at, excluded.last_read_at), chats.last_read_at, excluded.last_read_at),
                     unread = CASE WHEN ?12 THEN chats.unread
                         WHEN {older_listing} THEN chats.unread AND (

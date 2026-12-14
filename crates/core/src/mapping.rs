@@ -30,10 +30,22 @@ pub fn chat_record(chat: &Chat, my_user_id: &str) -> ChatRecord {
         .iter()
         .filter(|member| member.user_id.as_deref() != Some(my_user_id))
         .collect();
+    let preview = chat
+        .last_message_preview
+        .as_ref()
+        .map(OwnedPreview::from_graph);
+    // A departure or rename last keeps the chat in place, like on the message path: its time is
+    // not the chat's, and the store never moves a listed chat back.
     let last_message_at = chat
         .last_message_time()
+        .filter(|_| {
+            preview
+                .as_ref()
+                .is_none_or(|preview| preview.moves_the_chat)
+        })
         .or(chat.created_date_time)
-        .or(chat.last_updated_date_time);
+        .or(chat.last_updated_date_time)
+        .or(chat.last_message_time());
     let last_read_at = chat
         .viewpoint
         .as_ref()
@@ -44,10 +56,6 @@ pub fn chat_record(chat: &Chat, my_user_id: &str) -> ChatRecord {
         .and_then(|preview| preview.from.as_ref())
         .and_then(|sender| sender.user_id())
         == Some(my_user_id);
-    let preview = chat
-        .last_message_preview
-        .as_ref()
-        .map(OwnedPreview::from_graph);
     let last_event_system = preview.as_ref().is_some_and(|preview| preview.system);
     // Teams leaves calls, departures and renames out of the chat list line: the line of the message
     // before stays. A message whose line the listing cannot read leaves the line unknown (no line
@@ -400,6 +408,41 @@ mod tests {
             assert_eq!(record.last_message_preview, None);
             assert_eq!(record.preview_at, None);
         }
+    }
+
+    #[test]
+    fn a_departure_or_rename_last_keeps_the_chat_in_place() {
+        let listed = |detail: serde_json::Value| {
+            let chat: Chat = serde_json::from_value(json!({
+                "id": "19:meeting@thread.v2",
+                "chatType": "meeting",
+                "createdDateTime": "2025-03-21T10:00:00Z",
+                "lastUpdatedDateTime": "2026-11-02T14:41:00Z",
+                "lastMessagePreview": {
+                    "id": "1",
+                    "messageType": "systemEventMessage",
+                    "createdDateTime": "2026-11-02T14:41:00Z",
+                    "eventDetail": detail,
+                },
+            }))
+            .unwrap();
+            chat_record(&chat, "me")
+        };
+        for detail in [
+            json!({"@odata.type": "#microsoft.graph.membersLeftEventMessageDetail", "members": [{"id": "u"}]}),
+            json!({"@odata.type": "#microsoft.graph.membersDeletedEventMessageDetail", "members": [{"id": "u"}]}),
+            json!({"@odata.type": "#microsoft.graph.chatRenamedEventMessageDetail", "chatDisplayName": "Daily"}),
+        ] {
+            let record = listed(detail);
+            assert_eq!(record.last_message_at, "2025-03-21T10:00:00Z".parse().ok());
+            assert!(record.keeps_stored_preview);
+            assert_eq!(record.preview_at, None);
+        }
+        let added = listed(json!({
+            "@odata.type": "#microsoft.graph.membersAddedEventMessageDetail",
+            "members": [{"id": "u"}],
+        }));
+        assert_eq!(added.last_message_at, "2026-11-02T14:41:00Z".parse().ok());
     }
 
     #[test]

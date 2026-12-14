@@ -249,6 +249,9 @@ pub(crate) struct OwnedPreview {
     pub deleted: bool,
     pub system: bool,
     pub call: bool,
+    /// As the last message it moves the chat in the list; departures, renames and other events the
+    /// message path does not store keep it in place (see [`moves_the_chat()`]).
+    pub moves_the_chat: bool,
 }
 
 impl OwnedPreview {
@@ -259,8 +262,9 @@ impl OwnedPreview {
             .is_none_or(|kind| kind == "message");
         let deleted = message.is_deleted();
         let detail = message.event_detail.as_ref().filter(|_| !regular);
-        let call = detail
-            .and_then(CallEvent::from_graph)
+        let call_event = detail.and_then(CallEvent::from_graph);
+        let call = call_event
+            .as_ref()
             .is_some_and(|event| event.phase.is_call());
         // The same body and attachments the stored message gets, so the list line matches the opened chat.
         let html = (regular && !deleted).then(|| crate::mapping::body_html(message));
@@ -271,6 +275,8 @@ impl OwnedPreview {
         } else {
             detail.and_then(system_event_preview).map(str::to_owned)
         };
+        // Like the message path, which stores only messages, calls and the events with a line.
+        let moves_the_chat = regular || call_event.is_some() || text.is_some();
         let sender = message.from.as_ref().filter(|_| regular);
         OwnedPreview {
             text,
@@ -283,6 +289,7 @@ impl OwnedPreview {
             deleted,
             system: !regular,
             call,
+            moves_the_chat,
         }
     }
 
@@ -320,6 +327,7 @@ impl OwnedPreview {
             deleted: record.deleted,
             system: !sender,
             call: event.is_some_and(|event| event.phase.is_call()),
+            moves_the_chat: moves_the_chat(record),
         }
     }
 
@@ -519,6 +527,39 @@ mod tests {
         })));
         assert_eq!(text_body.text.as_deref(), Some("a < b"));
         assert!(!text_body.keeps_stored_line());
+        assert!(text_body.moves_the_chat);
+    }
+
+    #[test]
+    fn listed_departures_and_renames_keep_the_chat_in_place() {
+        let event = |detail: serde_json::Value| {
+            OwnedPreview::from_graph(&graph_message(serde_json::json!({
+                "id": "1",
+                "messageType": "systemEventMessage",
+                "eventDetail": detail,
+            })))
+        };
+        for detail in [
+            serde_json::json!({"@odata.type": "#microsoft.graph.membersLeftEventMessageDetail", "members": [{"id": "u"}]}),
+            serde_json::json!({"@odata.type": "#microsoft.graph.membersDeletedEventMessageDetail", "members": [{"id": "u"}]}),
+            serde_json::json!({"@odata.type": "#microsoft.graph.chatRenamedEventMessageDetail", "chatDisplayName": "Daily"}),
+        ] {
+            assert!(!event(detail).moves_the_chat);
+        }
+        let no_detail = OwnedPreview::from_graph(&graph_message(serde_json::json!({
+            "id": "1",
+            "messageType": "systemEventMessage",
+        })));
+        assert!(!no_detail.moves_the_chat);
+        let ready = event(
+            serde_json::json!({"@odata.type": RECORDING_TYPE, "callRecordingStatus": "success"}),
+        );
+        assert!(ready.moves_the_chat);
+        let added = event(serde_json::json!({
+            "@odata.type": MEMBERS_ADDED_TYPE,
+            "members": [{"id": "u"}],
+        }));
+        assert!(added.moves_the_chat);
     }
 
     #[test]
