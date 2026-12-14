@@ -42,6 +42,10 @@ const LIVE_CHATS_INTERVAL: Duration = Duration::from_secs(3 * 60);
 /// How often the sync loop checks which read is due.
 const SYNC_TICK: Duration = Duration::from_secs(60);
 const REFRESH_SETTLE: Duration = Duration::from_secs(2);
+/// How long a refresh's read may take before its forced folder read gives up, counted from the
+/// start of the chat list read: below the app's refresh limit, so the refresh hears this failure
+/// instead of a timeout.
+const FORCED_FOLDERS_LIMIT: Duration = Duration::from_secs(45);
 const REQUEST_COUNT_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const CALENDAR_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const CALENDAR_MIN_GAP: Duration = Duration::from_secs(30);
@@ -862,7 +866,16 @@ async fn refresh_loop(
                     continue;
                 }
                 let folders = if batch.refresh {
-                    engine.refresh_folders_forced().await
+                    // A token stall must not hold the waiting refreshes until the app gives up.
+                    let deadline = started + FORCED_FOLDERS_LIMIT;
+                    tokio::time::timeout_at(deadline, engine.refresh_folders_forced())
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(teams_core::Error::Folders(format!(
+                                "no answer within {} s",
+                                FORCED_FOLDERS_LIMIT.as_secs()
+                            )))
+                        })
                 } else {
                     engine.refresh_folders().await
                 };
