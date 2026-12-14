@@ -664,6 +664,8 @@ calls:
     show_as_tentative: Mit Vorbehalt
     show_as_busy: Gebucht
     show_as_out_of_office: Abwesend
+    ends_at: "Endet um %{clock}"
+    ended_at: "Endete um %{clock}"
 calendar:
   peek:
     all_day: Ganztägig

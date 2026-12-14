@@ -7,7 +7,7 @@ use super::actions::ToggleCallMute;
 use super::call_end_view::render_call_end;
 use super::call_pop_out::zoom_listener;
 use super::call_stage::{StageMode, render_stage_overlay, share_stage_size_changed};
-use super::call_view::render_call_view;
+use super::call_view::{measured_timer_width, render_call_view};
 use super::conversation::{ConversationView, hosted_conversation};
 use super::image_viewer_host::ImageViewerHost;
 use super::prejoin_view::PrejoinView;
@@ -282,13 +282,21 @@ impl Render for CallWindowView {
             .call_chat
             .as_ref()
             .map(|(_, view)| hosted_conversation(view.clone(), cx).into_any_element());
-        let stage = render_call_view(&self.app, state, chat_panel, fullscreen, call_width)
-            .or_else(|| render_call_end(&self.app, state))
-            .or_else(|| {
-                self.prejoin
-                    .clone()
-                    .map(|prejoin| prejoin.into_any_element())
-            });
+        let timer_width = measured_timer_width(window);
+        let stage = render_call_view(
+            &self.app,
+            state,
+            chat_panel,
+            fullscreen,
+            call_width,
+            timer_width,
+        )
+        .or_else(|| render_call_end(&self.app, state))
+        .or_else(|| {
+            self.prejoin
+                .clone()
+                .map(|prejoin| prejoin.into_any_element())
+        });
         let stage_overlay = render_stage_overlay(
             &self.app,
             state,

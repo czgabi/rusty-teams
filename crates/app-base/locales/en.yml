@@ -664,6 +664,8 @@ calls:
     show_as_tentative: Tentative
     show_as_busy: Busy
     show_as_out_of_office: Out of office
+    ends_at: "Ends at %{clock}"
+    ended_at: "Ended at %{clock}"
 calendar:
   peek:
     all_day: All day

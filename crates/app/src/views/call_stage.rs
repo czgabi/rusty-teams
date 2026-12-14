@@ -14,7 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use super::widgets::icon;
 use crate::app_state::AppState;
 use crate::call::{ShareStage, ZoomStep};
-use crate::theme;
+use crate::theme::{self, Palette, Shade};
 
 const STAGE_RADIUS: f32 = 12.;
 const LABEL_OFFSET: f32 = 14.;
@@ -35,8 +35,27 @@ pub enum StageMode {
     PopOut,
 }
 
+/// Behind shared video only: letterboxing stays black in every theme, like a video player.
 fn stage_black() -> Hsla {
     hsla(0., 0., STAGE_BACKGROUND, 1.)
+}
+
+/// The fill of a stage area that shows no video (popped-out share, whiteboard, a
+/// focused person without camera): the theme's border tone, which stands out from the
+/// call surface in dark and light alike. High contrast draws white borders, so it takes
+/// its hover tint there instead.
+fn placeholder_hex(palette: &Palette) -> u32 {
+    if palette.shade == Shade::HighContrast {
+        palette.row_hover
+    } else {
+        palette.border
+    }
+}
+
+/// [`placeholder_hex`] of the active theme, so it follows the chosen colour scheme and
+/// dark or light.
+pub(super) fn placeholder_fill() -> Hsla {
+    theme::color(theme::with_active_palette(placeholder_hex))
 }
 
 fn fitted_picture_size(stage_size: (f32, f32), image_size: (f32, f32)) -> (f32, f32) {
@@ -181,7 +200,7 @@ pub fn popped_placeholder(app: &Entity<AppState>) -> AnyElement {
         .justify_center()
         .gap(px(12.))
         .rounded(theme::radius(STAGE_RADIUS))
-        .bg(stage_black())
+        .bg(placeholder_fill())
         .text_size(px(14.))
         .text_color(theme::text_muted())
         .child(POPPED_TEXT)
@@ -347,7 +366,8 @@ pub fn render_stage_overlay(
 
 #[cfg(test)]
 mod tests {
-    use super::{fitted_picture_size, share_stage_size_changed};
+    use super::{fitted_picture_size, placeholder_fill, placeholder_hex, share_stage_size_changed};
+    use crate::theme::{self, Shade};
 
     #[test]
     fn fitted_picture_uses_measured_stage_size_for_wide_and_tall_frames() {
@@ -373,5 +393,39 @@ mod tests {
             Some((800., 600.)),
             Some((1200., 900.)),
         ));
+    }
+
+    /// Stage areas without video take the active theme, dark and light alike, so a
+    /// call window opened after a theme change paints like the main window.
+    #[test]
+    fn placeholder_stage_follows_the_theme() {
+        let mut fills = Vec::new();
+        for shade in [Shade::Dark, Shade::Light] {
+            theme::set_thread_scheme(Some("teams"));
+            theme::set_thread_shade(Some(shade));
+            let expected = theme::color(placeholder_hex(&theme::palette()));
+            fills.push(placeholder_fill());
+            theme::set_thread_scheme(None);
+            theme::set_thread_shade(None);
+            assert_eq!(fills.last().copied(), Some(expected));
+        }
+        assert_ne!(fills[0], fills[1]);
+    }
+
+    /// The placeholder stays visible on the call surface in every built-in shade.
+    #[test]
+    fn placeholder_stage_stands_out_from_the_surface() {
+        let schemes = [
+            theme::default_scheme(),
+            theme::scheme_by_id("teams").unwrap(),
+        ];
+        let palettes = schemes
+            .iter()
+            .flat_map(|scheme| [scheme.palette(Shade::Dark), scheme.palette(Shade::Light)])
+            .chain([&theme::HIGH_CONTRAST]);
+        for palette in palettes {
+            let ratio = theme::contrast_ratio(placeholder_hex(palette), palette.surface);
+            assert!(ratio >= 1.15, "{:?}: {ratio}", palette.shade);
+        }
     }
 }
