@@ -16,6 +16,9 @@ const RETRY: Duration = Duration::from_secs(30);
 /// account's home session waits for a sign-in, asking again every 30 s only fills the log: the
 /// wait doubles up to this.
 const REFUSED_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
+/// While the home session waits for a sign-in, how often a waiting watch looks whether it came:
+/// a local check, so the org is live again soon after the sign-in, not after the long wait.
+const HOME_SIGN_IN_POLL: Duration = Duration::from_secs(5);
 /// Other failures still retry every 30 s; the log gets the first one and then every 20th
 /// (about every 10 minutes), so a change of cause still shows.
 const LOG_EVERY: u32 = 20;
@@ -50,10 +53,11 @@ pub(crate) async fn watch(
     let conversations = Conversations::new(&session);
     let mut muted: HashMap<String, bool> = HashMap::new();
     let mut failures = Failures::default();
-    // Whether the app was told this org needs sign-in; failures of another kind in between
-    // must not leave the sign on.
+    // Whether the app was told this org needs sign-in. Only a start that works takes the sign
+    // off again, whatever failed in between.
     let mut told_sign_in = false;
     loop {
+        let mut waits_for_home = false;
         match Realtime::start_with(&session, RealtimeConfig::default()).await {
             Ok(mut realtime) => {
                 if std::mem::take(&mut told_sign_in)
@@ -111,10 +115,12 @@ pub(crate) async fn watch(
                 }
             }
             Err(error) => {
-                // The account's home session waiting for a sign-in refuses this org as well,
-                // even when its page gives no reason of its own.
-                let refused = crate::backend::live_start_refused(&error) || session.needs_sign_in();
-                if refused
+                let failure = StartFailure::new(
+                    crate::backend::live_start_refused(&error),
+                    session.needs_sign_in(),
+                );
+                waits_for_home = failure.waits_for_home;
+                if failure.tell_sign_in
                     && !std::mem::replace(&mut told_sign_in, true)
                     && events
                         .send(BackendEvent::OrgSignIn {
@@ -125,7 +131,7 @@ pub(crate) async fn watch(
                 {
                     return;
                 }
-                if let Some(tries) = failures.failed(refused) {
+                if let Some(tries) = failures.failed(failure.refused) {
                     crate::diagnostics::record(format!(
                         "orgs: live updates for another org failed (try {tries}, next in {} s): {error}",
                         failures.wait().as_secs()
@@ -133,7 +139,56 @@ pub(crate) async fn watch(
                 }
             }
         }
-        tokio::time::sleep(failures.wait()).await;
+        if waits_for_home {
+            sleep_until_signed_in(failures.wait(), HOME_SIGN_IN_POLL, || {
+                !session.needs_sign_in()
+            })
+            .await;
+        } else {
+            tokio::time::sleep(failures.wait()).await;
+        }
+    }
+}
+
+/// What a failed start of this org's live updates means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StartFailure {
+    /// The org itself refused the session: its row shows that it needs a sign-in. The home
+    /// session waiting for a sign-in is the home account's sign, not this org's.
+    tell_sign_in: bool,
+    /// Ask less and less often: the org refused, or the account's home session waits for a
+    /// sign-in, which refuses this org as well even when its page gives no reason of its own.
+    refused: bool,
+    /// Retry as soon as the home session is signed in again.
+    waits_for_home: bool,
+}
+
+impl StartFailure {
+    fn new(org_refused: bool, home_needs_sign_in: bool) -> Self {
+        Self {
+            tell_sign_in: org_refused,
+            refused: org_refused || home_needs_sign_in,
+            waits_for_home: home_needs_sign_in,
+        }
+    }
+}
+
+/// Sleeps `wait`, but returns early once `signed_in` holds; it is asked every `poll`.
+async fn sleep_until_signed_in(
+    wait: Duration,
+    poll: Duration,
+    mut signed_in: impl FnMut() -> bool,
+) {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return;
+        }
+        tokio::time::sleep(poll.min(deadline - now)).await;
+        if signed_in() {
+            return;
+        }
     }
 }
 
@@ -241,6 +296,47 @@ fn org_message(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_the_orgs_own_refusal_shows_it_needs_a_sign_in() {
+        // The home account waiting for a sign-in backs off, but is not this org's sign.
+        let home = StartFailure::new(false, true);
+        assert!(!home.tell_sign_in);
+        assert!(home.refused);
+        assert!(home.waits_for_home);
+
+        let own = StartFailure::new(true, false);
+        assert!(own.tell_sign_in);
+        assert!(own.refused);
+        assert!(!own.waits_for_home);
+
+        let both = StartFailure::new(true, true);
+        assert!(both.tell_sign_in && both.refused && both.waits_for_home);
+
+        let other = StartFailure::new(false, false);
+        assert!(!other.tell_sign_in && !other.refused && !other.waits_for_home);
+    }
+
+    #[tokio::test]
+    async fn a_watch_waiting_for_the_home_sign_in_retries_once_it_came() {
+        let mut asked = 0;
+        let started = std::time::Instant::now();
+        sleep_until_signed_in(REFUSED_RETRY_MAX, Duration::from_millis(1), || {
+            asked += 1;
+            asked == 3
+        })
+        .await;
+        assert_eq!(asked, 3);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn without_a_sign_in_the_watch_sleeps_the_whole_wait() {
+        let wait = Duration::from_millis(20);
+        let started = std::time::Instant::now();
+        sleep_until_signed_in(wait, Duration::from_millis(1), || false).await;
+        assert!(started.elapsed() >= wait);
+    }
 
     #[test]
     fn a_refused_session_is_asked_less_and_less_often() {
