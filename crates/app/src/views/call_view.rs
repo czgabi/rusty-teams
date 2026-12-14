@@ -78,6 +78,12 @@ const SCREEN_THUMBNAIL: (f32, f32) = (128., 72.);
 const WINDOW_THUMBNAIL: (f32, f32) = (96., 54.);
 const THUMBNAIL_RADIUS: f32 = 6.;
 const THUMBNAIL_ICON: f32 = 22.;
+const TIMER_TEXT_SIZE: f32 = 13.;
+/// Advance of a tabular digit and of a colon in ems, rounded up for the UI font.
+const TIMER_DIGIT_EM: f32 = 0.6;
+const TIMER_COLON_EM: f32 = 0.3;
+/// The widest value the timer shows in a usual meeting (under ten hours).
+const TIMER_WIDEST: &str = "0:00:00";
 pub const LOBBY_TEXT: &str = "Waiting in the lobby...";
 pub const SIDE_PANEL_HANDLE_TAG: &str = "shell/islands/main/call-side-panel-handle";
 const HEADER_END_PADDING: f32 = 8.;
@@ -200,6 +206,41 @@ pub fn status_line(model: &CallModel, now: Instant) -> (String, Hsla) {
     } else {
         (model.timer_text(now), theme::text_muted())
     }
+}
+
+/// The running timer ("04:12", "1:02:03"), as opposed to "Connecting..." and other status text.
+fn is_timer_text(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit() || c == ':')
+}
+
+/// The width the header keeps for the timer, so the icons beside it stay put as it
+/// counts from 9:59 to 10:00 and from 59:59 to 1:00:00.
+fn timer_box_width(text_size: f32) -> f32 {
+    TIMER_WIDEST
+        .chars()
+        .map(|c| {
+            if c == ':' {
+                TIMER_COLON_EM
+            } else {
+                TIMER_DIGIT_EM
+            }
+        })
+        .sum::<f32>()
+        * text_size
+}
+
+fn header_status(status: String, color: Hsla) -> Div {
+    let timer = is_timer_text(&status);
+    div()
+        .flex_none()
+        .text_size(px(TIMER_TEXT_SIZE))
+        .text_color(color)
+        .when(timer, |status| {
+            status
+                .min_w(px(timer_box_width(TIMER_TEXT_SIZE)))
+                .font_features(FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])))
+        })
+        .child(status)
 }
 
 pub fn pulsing(element: impl IntoElement + 'static, id: &'static str) -> AnyElement {
@@ -1460,13 +1501,7 @@ pub fn render_call_view(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(model.title.clone()),
         )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(13.))
-                .text_color(status_color)
-                .child(status),
-        )
+        .child(header_status(status, status_color))
         .children(health_indicator(model))
         .children(recording_chip(model))
         .children(lock_chip(model))
@@ -1835,7 +1870,8 @@ mod tests {
     use store::Store;
 
     use super::{
-        TileSize, mic_processing_items, music_mode_item, name_plate_metrics, share_switch_items,
+        TIMER_TEXT_SIZE, TileSize, is_timer_text, mic_processing_items, music_mode_item,
+        name_plate_metrics, share_switch_items, timer_box_width,
     };
     use crate::app_state::{AppState, Mode};
 
@@ -1913,5 +1949,26 @@ mod tests {
             avatar: 96.,
         });
         assert_eq!((stage.text_size, stage.inset), (12., 8.));
+    }
+
+    /// Only the running timer gets the fixed box; status text keeps its own width.
+    #[test]
+    fn the_timer_box_applies_to_the_timer_only() {
+        assert!(is_timer_text("09:59"));
+        assert!(is_timer_text("1:00:00"));
+        assert!(!is_timer_text(""));
+        assert!(!is_timer_text("Connecting..."));
+        assert!(!is_timer_text("Reconnecting..."));
+    }
+
+    /// The box fits an hour-long timer at the header size, so going from 59:59 to
+    /// 1:00:00 does not push the icons beside it.
+    #[test]
+    fn the_timer_box_fits_hours() {
+        let width = timer_box_width(TIMER_TEXT_SIZE);
+        // Five tabular digits and two colons of the 13 px UI font need about 42 px.
+        assert!(width >= 42., "{width}");
+        assert!(width < 56., "{width}");
+        assert!((timer_box_width(2. * TIMER_TEXT_SIZE) - 2. * width).abs() < 0.01);
     }
 }
