@@ -32,6 +32,8 @@ const CALENDAR_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const CALENDAR_MIN_GAP: Duration = Duration::from_secs(30);
 const ORG_LIST_ATTEMPTS: usize = 5;
 const REALTIME_RETRY: Duration = Duration::from_secs(15);
+/// Failed starts in a row double the wait up to this; each start looks up a token in the tab.
+const REALTIME_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 const ARRIVAL_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(3),
@@ -573,6 +575,7 @@ async fn realtime_loop(
     live_retry: Arc<Notify>,
     live_refused: Arc<AtomicBool>,
 ) {
+    let mut failed_starts = 0u32;
     loop {
         let _ = events.send(BackendEvent::Live(LiveState::Connecting));
         let config = RealtimeConfig {
@@ -582,6 +585,7 @@ async fn realtime_loop(
         };
         match Realtime::start_with(&session, config).await {
             Ok(mut realtime) => {
+                failed_starts = 0;
                 // Signed in again: sync now, so the app shows itself online without waiting.
                 if live_refused.swap(false, Ordering::SeqCst) {
                     let _ = nudge.send(());
@@ -663,7 +667,11 @@ async fn realtime_loop(
                 let _ = link.send(LinkSignal::Disconnected);
             }
             Err(error) => {
-                crate::diagnostics::record(format!("live: start failed: {error}"));
+                failed_starts = failed_starts.saturating_add(1);
+                crate::diagnostics::record(format!(
+                    "live: start failed (try {failed_starts}, next in {} s): {error}",
+                    realtime_retry(failed_starts).as_secs()
+                ));
                 // Microsoft refused the session's renewal: retrying every few seconds cannot heal
                 // it, a sign-in can, so the app asks for one (#297). A guest org's refusal has its
                 // own path in the sync loop. Any other failure clears the mark.
@@ -684,10 +692,15 @@ async fn realtime_loop(
             }
         }
         tokio::select! {
-            _ = tokio::time::sleep(REALTIME_RETRY) => {}
+            _ = tokio::time::sleep(crate::live_backoff::jittered(realtime_retry(failed_starts))) => {}
             _ = live_retry.notified() => {}
         }
     }
+}
+
+/// The wait before the next start; after a start that worked and then ended, the base wait.
+fn realtime_retry(failed_starts: u32) -> Duration {
+    crate::live_backoff::doubling(REALTIME_RETRY, REALTIME_RETRY_MAX, failed_starts)
 }
 
 async fn presence_resubscribe_loop(engine: Arc<Engine>) {

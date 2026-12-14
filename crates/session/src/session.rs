@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -24,6 +23,7 @@ pub(crate) static FETCH_SCRIPT: LazyLock<String> =
 pub(crate) const NOT_GRANTED_PREFIX: &str = "the app is not granted";
 const MAX_DOWNLOAD_BYTES: u64 = 60 * 1024 * 1024;
 const DEFAULT_CONCURRENCY: usize = 6;
+const NATIVE_TOKEN_BODY: &str = "return token;";
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -37,6 +37,9 @@ pub struct SessionConfig {
     pub max_retry_wait: Duration,
     pub default_retry_wait: Duration,
     pub unauthorized_reload_wait: Duration,
+    /// After a forced token refresh did not cure a scope's 401, further 401s on it skip the tab
+    /// reload for this long. The token is still refreshed each time, so a revoked one heals.
+    pub unauthorized_cooldown: Duration,
     pub native_http: bool,
     /// Which Teams surfaces this session attaches to.
     pub apps: &'static [App],
@@ -54,6 +57,7 @@ impl Default for SessionConfig {
             max_retry_wait: Duration::from_secs(30),
             default_retry_wait: Duration::from_secs(2),
             unauthorized_reload_wait: Duration::from_secs(5),
+            unauthorized_cooldown: Duration::from_secs(10 * 60),
             native_http: false,
             apps: &App::ALL,
         }
@@ -92,8 +96,10 @@ pub struct Session {
     pub(crate) transport: Arc<dyn Transport>,
     pub(crate) config: SessionConfig,
     tabs: Arc<HashMap<App, Mutex<Option<TabControl>>>>,
-    /// How many batches currently retry a 401 and need a forced token refresh.
-    force_refresh: Arc<AtomicUsize>,
+    /// Scope -> how many batches currently retry a 401 on it and need a forced token refresh.
+    force_refresh: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    /// Scope -> end of the reload cooldown after a 401 that a forced refresh did not cure.
+    unauthorized_until: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// Scope -> end of the cooldown after a token wait that found nothing.
     no_token_until: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// Scope -> lock held by the one caller that reloads and waits for its token.
@@ -131,7 +137,8 @@ impl Session {
             config,
             // The personal path runs a narrower app set, so the queue follows the config.
             tabs,
-            force_refresh: Arc::new(AtomicUsize::new(0)),
+            force_refresh: Arc::default(),
+            unauthorized_until: Arc::default(),
             no_token_until: Arc::default(),
             token_waits: Arc::default(),
         })
@@ -160,7 +167,8 @@ impl Session {
     pub fn in_tenant(&self, tenant_id: &str) -> Session {
         Session {
             native: native_http(&self.config),
-            force_refresh: Arc::new(AtomicUsize::new(0)),
+            force_refresh: Arc::default(),
+            unauthorized_until: Arc::default(),
             no_token_until: Arc::default(),
             token_waits: Arc::default(),
             tenant: Some(tenant_id.to_ascii_lowercase().into()),
@@ -228,7 +236,7 @@ impl Session {
             }
         }
         // A batch dropped during the reload wait must not leave every later request refreshing its token.
-        let mut forced = ForcedRefresh::new(&self.force_refresh);
+        let mut forced = ForcedRefresh::new(&self.force_refresh, scope.to_string());
         let cancellation = trace.map(RequestTrace::cancellation);
         for attempt in 0..=self.config.max_throttle_retries {
             if pending.is_empty() {
@@ -256,20 +264,29 @@ impl Session {
                 trace.finish(&statuses, path == Path::Page);
                 trace.set_phase(Phase::RetryWait);
             }
-            let unauthorized_first_try =
-                attempt == 0 && answers.iter().any(|answer| answer.status == 401);
+            let unauthorized = answers.iter().any(|answer| answer.status == 401);
+            let unauthorized_first_try = attempt == 0 && unauthorized;
+            if attempt == 1 && forced.armed() {
+                self.note_forced_outcome(scope, unauthorized);
+            }
             if unauthorized_first_try {
                 // A CAE-revoked token stays unexpired in the app cache, so only a refresh-token grant replaces it.
                 forced.arm();
-                if let Some(trace) = trace {
-                    trace.record(format!(
-                        "401: reload + {} s",
-                        seconds(self.config.unauthorized_reload_wait)
-                    ));
+                if self.unauthorized_cooling_down(scope) {
+                    if let Some(trace) = trace {
+                        trace.record("401: forced token, reload skipped (cooldown)".to_owned());
+                    }
+                } else {
+                    if let Some(trace) = trace {
+                        trace.record(format!(
+                            "401: reload + {} s",
+                            seconds(self.config.unauthorized_reload_wait)
+                        ));
+                    }
+                    self.reload_all().await;
+                    sleep(self.config.unauthorized_reload_wait).await;
+                    self.drop_all().await;
                 }
-                self.reload_all().await;
-                sleep(self.config.unauthorized_reload_wait).await;
-                self.drop_all().await;
             }
             let mut retry = Vec::new();
             let mut throttled_any = false;
@@ -316,6 +333,55 @@ impl Session {
         Ok(results.into_iter().flatten().collect())
     }
 
+    /// An access token for `scope` from `app`'s tab. With native requests on, it is held in Rust
+    /// until shortly before it expires, and callers that miss together share one lookup.
+    pub async fn access_token(
+        &self,
+        app: App,
+        scope: &Scope,
+        force_refresh: bool,
+    ) -> Result<String> {
+        if let Some(native) = &self.native {
+            return native.token_in(self, app, scope, force_refresh).await;
+        }
+        match self
+            .run_with_token(app, scope, NATIVE_TOKEN_BODY, &json!({}), force_refresh)
+            .await?
+        {
+            Value::String(token) => Ok(token),
+            _ => Err(Error::Cdp("token lookup gave no text".into())),
+        }
+    }
+
+    /// Whether a batch on `scope` is retrying a 401 and needs a refresh-token grant.
+    fn forced(&self, scope: &Scope) -> bool {
+        self.force_refresh
+            .lock()
+            .unwrap()
+            .get(&scope.to_string())
+            .is_some_and(|count| *count > 0)
+    }
+
+    fn unauthorized_cooling_down(&self, scope: &Scope) -> bool {
+        self.unauthorized_until
+            .lock()
+            .unwrap()
+            .get(&scope.to_string())
+            .is_some_and(|until| Instant::now() < *until)
+    }
+
+    /// After a retry on a forced token: a 401 again means the token was not the cause.
+    fn note_forced_outcome(&self, scope: &Scope, still_unauthorized: bool) {
+        let mut until = self.unauthorized_until.lock().unwrap();
+        if still_unauthorized {
+            until
+                .entry(scope.to_string())
+                .or_insert_with(|| Instant::now() + self.config.unauthorized_cooldown);
+        } else {
+            until.remove(&scope.to_string());
+        }
+    }
+
     /// Keeps the app tab where it is until the guard drops, e.g. for the length of a call.
     pub fn hold_tab(&self, app: App) -> TabHold {
         self.transport.hold(app, true);
@@ -348,14 +414,7 @@ impl Session {
         scope: &Scope,
     ) -> Result<(Vec<ApiResponse>, Path)> {
         if let Some(native) = &self.native
-            && let Some(results) = native
-                .run(
-                    self,
-                    requests,
-                    scope,
-                    self.force_refresh.load(Ordering::SeqCst) > 0,
-                )
-                .await
+            && let Some(results) = native.run(self, requests, scope, self.forced(scope)).await
         {
             return Ok((results, Path::Native));
         }
@@ -512,7 +571,7 @@ impl Session {
             "marginMs": self.config.refresh_margin.as_millis() as u64,
             "concurrency": DEFAULT_CONCURRENCY,
             "maxBytes": MAX_DOWNLOAD_BYTES,
-            "forceRefresh": self.force_refresh.load(Ordering::SeqCst) > 0,
+            "forceRefresh": self.forced(scope),
             "tenant": self.tenant(),
         })
         .to_string()
@@ -625,28 +684,48 @@ enum Path {
     Page,
 }
 
-/// One batch's share of the session-wide forced token refresh for its 401 retry; given back on
+/// One batch's share of its scope's forced token refresh for its 401 retry; given back on
 /// every exit, drop included. A count, so one batch ending does not lift another batch's refresh.
 struct ForcedRefresh<'a> {
-    flag: &'a AtomicUsize,
+    counts: &'a std::sync::Mutex<HashMap<String, usize>>,
+    scope: String,
     armed: bool,
 }
 
 impl<'a> ForcedRefresh<'a> {
-    fn new(flag: &'a AtomicUsize) -> Self {
-        ForcedRefresh { flag, armed: false }
+    fn new(counts: &'a std::sync::Mutex<HashMap<String, usize>>, scope: String) -> Self {
+        ForcedRefresh {
+            counts,
+            scope,
+            armed: false,
+        }
+    }
+
+    fn armed(&self) -> bool {
+        self.armed
     }
 
     fn arm(&mut self) {
         if !self.armed {
-            self.flag.fetch_add(1, Ordering::SeqCst);
+            *self
+                .counts
+                .lock()
+                .unwrap()
+                .entry(self.scope.clone())
+                .or_default() += 1;
             self.armed = true;
         }
     }
 
     fn release(&mut self) {
         if self.armed {
-            self.flag.fetch_sub(1, Ordering::SeqCst);
+            let mut counts = self.counts.lock().unwrap();
+            if let Some(count) = counts.get_mut(&self.scope) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    counts.remove(&self.scope);
+                }
+            }
             self.armed = false;
         }
     }
@@ -792,17 +871,136 @@ mod tests {
 
     #[test]
     fn one_batch_ending_keeps_the_forced_refresh_another_batch_still_needs() {
-        let flag = std::sync::atomic::AtomicUsize::new(0);
-        let mut first = ForcedRefresh::new(&flag);
-        let mut second = ForcedRefresh::new(&flag);
+        let counts = std::sync::Mutex::new(HashMap::new());
+        let mut first = ForcedRefresh::new(&counts, "a".into());
+        let mut second = ForcedRefresh::new(&counts, "a".into());
         first.arm();
         first.arm();
         second.arm();
         first.release();
-        assert_eq!(flag.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.lock().unwrap().get("a"), Some(&1));
         drop(first);
         drop(second);
-        assert_eq!(flag.load(Ordering::SeqCst), 0);
+        assert!(counts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_401_forces_a_refresh_for_its_own_scope_only() {
+        let session =
+            Session::with_transport(Arc::new(HoldRecorder::default()), SessionConfig::default())
+                .await
+                .unwrap();
+        let failing = Scope::graph("User.Read");
+        let other = Scope::new(crate::scope::IC3, "Teams.AccessAsUser.All");
+        let mut forced = ForcedRefresh::new(&session.force_refresh, failing.to_string());
+        forced.arm();
+        assert!(session.forced(&failing));
+        assert!(!session.forced(&other));
+        drop(forced);
+        assert!(!session.forced(&failing));
+    }
+
+    fn token_expiring_in(seconds: u64) -> String {
+        use base64::Engine as _;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let claims = format!("{{\"exp\":{}}}", now + seconds);
+        format!(
+            "e30.{}.sig",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims)
+        )
+    }
+
+    #[tokio::test]
+    async fn token_lookups_for_one_scope_are_shared_and_held() {
+        let token = token_expiring_in(3600);
+        let tab = ScriptedTab::answering(vec![json!(token), json!(token_expiring_in(3000))]);
+        let config = SessionConfig {
+            native_http: true,
+            ..SessionConfig::default()
+        };
+        let session = Session::with_transport(tab.clone(), config).await.unwrap();
+        let scope = Scope::new(crate::scope::IC3, "Teams.AccessAsUser.All");
+        let (first, second) = tokio::join!(
+            session.access_token(App::Teams, &scope, false),
+            session.access_token(App::Teams, &scope, false),
+        );
+        assert_eq!(first.unwrap(), token);
+        assert_eq!(second.unwrap(), token);
+        assert_eq!(
+            session
+                .access_token(App::Teams, &scope, false)
+                .await
+                .unwrap(),
+            token
+        );
+        assert_eq!(tab.expressions().len(), 1, "one lookup for three callers");
+        let refreshed = session
+            .access_token(App::Teams, &scope, true)
+            .await
+            .unwrap();
+        assert_ne!(
+            refreshed, token,
+            "a forced call does not take the held token"
+        );
+        assert_eq!(tab.expressions().len(), 2);
+        assert!(forced_in(&tab.expressions()[1]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_401_a_fresh_token_does_not_cure_skips_the_reload_but_still_refreshes() {
+        let tab = ScriptedTab::answering(vec![
+            page_result(401, None),
+            page_result(401, None),
+            page_result(401, None),
+            page_result(200, None),
+        ]);
+        let session = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let request = [Request::get("https://graph.microsoft.com/v1.0/me")];
+        let scope = Scope::graph("User.Read");
+        let (first, first_lines) = crate::trace::collecting("GET me");
+        let answers = session
+            .batch_traced(&request, &scope, &first)
+            .await
+            .unwrap();
+        assert_eq!(answers[0].status, 401);
+        assert!(
+            first_lines
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.ends_with("401: reload + 5 s"))
+        );
+        assert!(session.unauthorized_cooling_down(&scope));
+        assert!(!session.unauthorized_cooling_down(&Scope::graph("Chat.Read")));
+
+        let (second, second_lines) = crate::trace::collecting("GET me");
+        let answers = session
+            .batch_traced(&request, &scope, &second)
+            .await
+            .unwrap();
+        assert_eq!(answers[0].status, 200);
+        let lines = second_lines.lock().unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with("reload skipped (cooldown)"))
+        );
+        assert!(!lines.iter().any(|line| line.contains("reload +")));
+        let expressions = tab.expressions();
+        assert!(forced_in(&expressions[1]));
+        assert!(
+            forced_in(&expressions[3]),
+            "a revoked token still gets replaced"
+        );
+        assert!(
+            !session.unauthorized_cooling_down(&scope),
+            "a cured 401 ends it"
+        );
     }
 
     #[tokio::test(start_paused = true)]

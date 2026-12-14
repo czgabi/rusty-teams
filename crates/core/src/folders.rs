@@ -3,14 +3,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use chatsvc::settings::{
     parse_chat_sections, parse_default_reactions, parse_skin_tone, parse_teams_order,
 };
 use chatsvc::{
-    ChannelEdit, ChannelNotificationLevel, ChannelNotifications, ChannelSettings, ChannelTarget,
-    ChannelVisibility, ChatSection, ChatSectionSettings, ExistingChannel, Mailbox, NewChannel,
-    Pins, TeamAdmin, UserSettings, pins::SessionTransport,
+    AppConsumptionHorizon, ChannelEdit, ChannelNotificationLevel, ChannelNotifications,
+    ChannelSettings, ChannelTarget, ChannelVisibility, ChatSection, ChatSectionSettings,
+    ExistingChannel, Mailbox, NewChannel, Pins, TeamAdmin, UserSettings, pins::SessionTransport,
 };
 use chrono::Utc;
 use serde_json::Value;
@@ -69,6 +70,11 @@ pub trait FolderSource: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn preferred_skin_tone(&self) -> Option<u8> {
+        None
+    }
+    /// The mark-all-as-read horizon from the same user properties the folder refresh reads, so
+    /// one sync cycle fetches them once. `None`: the remote reads it on its own.
+    fn app_consumption_horizon(&self) -> Option<BoxFuture<'_, Result<AppConsumptionHorizon>>> {
         None
     }
     fn set_skin_tone(&self, _tone: u8) -> BoxFuture<'_, Result<()>> {
@@ -156,6 +162,8 @@ pub struct ChatsvcFolderSource {
     settings: UserSettings,
     channel_settings: ChannelSettings,
     properties: Mutex<Option<Value>>,
+    /// User properties read for the sidebar's horizon, kept for the folder refresh right after.
+    recent_properties: Mutex<Option<(Instant, Value)>>,
     skin_tone: Mutex<Option<u8>>,
     default_reactions: Mutex<Option<Vec<String>>>,
     group_ids: Mutex<HashMap<String, String>>,
@@ -170,6 +178,7 @@ impl ChatsvcFolderSource {
             settings: UserSettings::new(session),
             channel_settings: ChannelSettings::new(session),
             properties: Mutex::new(None),
+            recent_properties: Mutex::new(None),
             skin_tone: Mutex::new(None),
             default_reactions: Mutex::new(None),
             group_ids: Mutex::new(HashMap::new()),
@@ -286,7 +295,11 @@ impl FolderSource for ChatsvcFolderSource {
 
     fn section_settings(&self) -> BoxFuture<'_, Result<ChatSectionSettings>> {
         Box::pin(async {
-            let properties = self.settings.properties().await?;
+            let recent = take_recent(&self.recent_properties, Instant::now());
+            let properties = match recent {
+                Some(properties) => properties,
+                None => self.settings.properties().await?,
+            };
             let sections = parse_chat_sections(&properties);
             *self.skin_tone.lock().unwrap() = parse_skin_tone(&properties);
             *self.default_reactions.lock().unwrap() = parse_default_reactions(&properties);
@@ -299,7 +312,17 @@ impl FolderSource for ChatsvcFolderSource {
         *self.skin_tone.lock().unwrap()
     }
 
+    fn app_consumption_horizon(&self) -> Option<BoxFuture<'_, Result<AppConsumptionHorizon>>> {
+        Some(Box::pin(async {
+            let properties = self.settings.properties().await?;
+            let horizon = chatsvc::parse_app_consumption_horizon(&properties);
+            *self.recent_properties.lock().unwrap() = Some((Instant::now(), properties));
+            Ok(horizon)
+        }))
+    }
+
     fn set_skin_tone(&self, tone: u8) -> BoxFuture<'_, Result<()>> {
+        self.recent_properties.lock().unwrap().take();
         Box::pin(async move { Ok(self.settings.set_skin_tone(tone).await?) })
     }
 
@@ -311,6 +334,7 @@ impl FolderSource for ChatsvcFolderSource {
         &'a self,
         reaction_ids: &'a [String],
     ) -> BoxFuture<'a, Result<()>> {
+        self.recent_properties.lock().unwrap().take();
         Box::pin(async move { Ok(self.settings.set_default_reactions(reaction_ids).await?) })
     }
 
@@ -339,6 +363,7 @@ impl FolderSource for ChatsvcFolderSource {
         section: ChatSection,
         enabled: bool,
     ) -> BoxFuture<'_, Result<()>> {
+        self.recent_properties.lock().unwrap().take();
         Box::pin(async move { Ok(self.settings.set_chat_section(section, enabled).await?) })
     }
 
@@ -794,9 +819,36 @@ impl<R: Remote> SyncEngine<R> {
     }
 }
 
+/// How long user properties read for the sidebar stand in for the folder refresh's own read.
+const RECENT_PROPERTIES_REUSE: Duration = Duration::from_secs(30);
+
+/// The kept user properties, once, if they were read within [`RECENT_PROPERTIES_REUSE`].
+fn take_recent(slot: &Mutex<Option<(Instant, Value)>>, now: Instant) -> Option<Value> {
+    let (read_at, properties) = slot.lock().unwrap().take()?;
+    (now.saturating_duration_since(read_at) < RECENT_PROPERTIES_REUSE).then_some(properties)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn properties_read_for_the_sidebar_serve_one_folder_refresh_soon_after() {
+        let slot = Mutex::new(None);
+        let read_at = Instant::now();
+        *slot.lock().unwrap() = Some((read_at, serde_json::json!({"a": 1})));
+        assert_eq!(
+            take_recent(&slot, read_at + Duration::from_secs(2)),
+            Some(serde_json::json!({"a": 1}))
+        );
+        assert_eq!(take_recent(&slot, read_at), None, "used once");
+        *slot.lock().unwrap() = Some((read_at, serde_json::json!({"a": 1})));
+        assert_eq!(
+            take_recent(&slot, read_at + RECENT_PROPERTIES_REUSE),
+            None,
+            "too old: read them again"
+        );
+    }
 
     fn channel(
         notifications: Option<ChannelNotifications>,
