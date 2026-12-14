@@ -521,6 +521,14 @@ impl ConversationView {
             .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
+    /// Root post of the channel conversation on screen.
+    pub(in crate::views) fn open_thread_root(&self) -> Option<String> {
+        match &self.current.as_ref()?.mode {
+            ViewMode::Thread(root_id) => Some(root_id.clone()),
+            ViewMode::Flat | ViewMode::ThreadList => None,
+        }
+    }
+
     pub(super) fn back_to_threads(&mut self, cx: &mut Context<Self>) {
         self.stop_typing(cx);
         let restored = self.enter_feed_mode();

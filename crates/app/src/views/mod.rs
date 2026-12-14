@@ -67,6 +67,7 @@ pub mod image_viewer;
 pub mod image_viewer_host;
 pub mod join_dialog;
 pub mod jumbo_emoji;
+pub mod lightbox;
 pub mod link_preview;
 pub mod manage_team_page;
 pub mod meeting_proposal_card;
@@ -109,6 +110,7 @@ pub mod title_bar;
 pub mod toolbar_placement;
 pub mod transfer_picker;
 pub mod translation_line;
+pub mod video_viewer;
 pub mod window_zoom;
 
 pub use app_ui_kit::{

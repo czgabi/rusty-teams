@@ -95,6 +95,11 @@ pub enum BackendEvent {
         scope: String,
     },
     OrgMessage(crate::org_watch::OrgMessage),
+    /// Another org refuses to renew its session (`needed`), or works again.
+    OrgSignIn {
+        org_id: String,
+        needed: bool,
+    },
     /// Work path refused a personal MSA; the UI should relaunch into the personal profile.
     SwitchToPersonal,
     /// Work path refused a consumer token once; the UI should relaunch the work window with
@@ -139,6 +144,7 @@ impl BackendEvent {
             BackendEvent::Orgs(_) => "Orgs",
             BackendEvent::GuestOrgRefused { .. } => "GuestOrgRefused",
             BackendEvent::OrgMessage(_) => "OrgMessage",
+            BackendEvent::OrgSignIn { .. } => "OrgSignIn",
             BackendEvent::SwitchToPersonal => "SwitchToPersonal",
             BackendEvent::RetryWithoutOsSso => "RetryWithoutOsSso",
             BackendEvent::PersonalSession(_) => "PersonalSession",

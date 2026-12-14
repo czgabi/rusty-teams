@@ -18,7 +18,7 @@ use crate::call::{ActiveCall, CallLauncher, CallMedia, MissedCall, Rings};
 use crate::card_state::{CardState, TaskDialogState};
 use crate::data::{self, Directory, PresenceKind};
 use crate::forward_selection::ForwardSelection;
-use crate::image_view_gallery::ViewerRequest;
+use crate::image_view_gallery::MediaViewerRequest;
 use crate::local_previews::{LocalPreview, load_local_previews};
 use crate::message_actions::{ForwardSource, SavedSet};
 use crate::notice::Notice;
@@ -93,7 +93,10 @@ pub enum AppEvent {
     Translation,
     Forward,
     ForwardSelection,
-    ImageViewer,
+    MediaViewer {
+        window: WindowId,
+        video: bool,
+    },
     StatusMessage,
     CalendarEventPeek,
     Settings(crate::settings_section::SettingsSection),
@@ -173,6 +176,8 @@ pub struct AppState {
     pub orgs: app_base::orgs::Orgs,
     /// Chats with new messages per org that is not open, for the account menu badge.
     pub org_unread: HashMap<String, HashSet<String>>,
+    /// Tenant ids of the other orgs that refuse to renew their session until the user signs in.
+    pub org_sign_in: HashSet<String>,
     /// Tenant id of the guest org this start left because Microsoft refused its sign-in; told once online.
     pub refused_org: Option<String>,
     /// A failed org restart is told once; the refused guest org asks for it again on every retry.
@@ -222,7 +227,7 @@ pub struct AppState {
     pub forward_request: Option<ForwardSource>,
     pub forward_selection: Option<ForwardSelection>,
     // the window that asked, so the viewer opens there and not behind a call window
-    pub image_viewer_request: Option<(WindowId, ViewerRequest)>,
+    pub media_viewer_request: Option<(WindowId, MediaViewerRequest)>,
     pub own_status: PresenceStatus,
     pub notifications_paused_until: Option<chrono::DateTime<chrono::Utc>>,
     pub own_email: String,
@@ -240,6 +245,7 @@ pub struct AppState {
     /// row observes it, so the call window does not redraw with the level.
     pub call_mic_level: Option<Entity<CallMedia>>,
     pub call_launcher: Option<Arc<CallLauncher>>,
+    pub system_mic: crate::call::system_mic::SystemMic,
     pub call_count: u64,
     pub call_share_sound: bool,
     pub recording_policy: teams_core::RecordingPolicy,
@@ -416,6 +422,7 @@ impl AppState {
             start_on_channels: false,
             orgs: app_base::orgs::Orgs::default(),
             org_unread: HashMap::new(),
+            org_sign_in: HashSet::new(),
             refused_org: None,
             org_restart_failure_shown: false,
             org_handover: None,
@@ -457,7 +464,7 @@ impl AppState {
             post_follows: Default::default(),
             forward_request: None,
             forward_selection: None,
-            image_viewer_request: None,
+            media_viewer_request: None,
             own_status: PresenceStatus::default(),
             notifications_paused_until,
             own_email: String::new(),
@@ -473,6 +480,7 @@ impl AppState {
             call_media: None,
             call_mic_level: None,
             call_launcher: None,
+            system_mic: Default::default(),
             call_count: 0,
             call_share_sound: false,
             recording_policy: teams_core::RecordingPolicy::default(),
@@ -926,6 +934,57 @@ impl AppState {
     }
 
     pub fn request_images(&mut self, images: Vec<ImageRef>, cx: &mut Context<Self>) {
+        self.request_images_by(images, data::fetch_image, cx);
+    }
+
+    /// Whether public card pictures come from the engine: only with an image folder, as the view draws
+    /// them from a file. Otherwise, and once a download failed, the view loads them itself.
+    pub fn loads_public_images(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.has_image_dir())
+    }
+
+    /// Fetches the pictures of a card outside a message row (a task dialog): the account's ones and,
+    /// see [`Self::request_public_card_images`], the public ones.
+    pub fn request_card_images(
+        &mut self,
+        cards: &[teams_core::AdaptiveCard],
+        cx: &mut Context<Self>,
+    ) {
+        let account: Vec<ImageRef> = data::account_card_images(cards)
+            .filter(|image| self.directory.image(&image.url).is_none())
+            .collect();
+        if !account.is_empty() {
+            self.request_images(account, cx);
+        }
+        self.request_public_card_images(cards, cx);
+    }
+
+    /// Public pictures (a card's hero image) that are not in yet: fetched without the account's token,
+    /// so the row knows their size and is measured again once they are in.
+    pub fn request_public_card_images(
+        &mut self,
+        cards: &[teams_core::AdaptiveCard],
+        cx: &mut Context<Self>,
+    ) {
+        if !self.loads_public_images() {
+            return;
+        }
+        let missing: Vec<ImageRef> = data::public_card_images(cards)
+            .filter(|image| self.directory.image(&image.url).is_none())
+            .collect();
+        if !missing.is_empty() {
+            self.request_images_by(missing, data::fetch_public_image, cx);
+        }
+    }
+
+    fn request_images_by(
+        &mut self,
+        images: Vec<ImageRef>,
+        fetch: fn(&Arc<Engine>, ImageRef) -> data::Done,
+        cx: &mut Context<Self>,
+    ) {
         let Some(engine) = self.engine.clone() else {
             if self.mode.demo {
                 self.request_demo_emoticons(images, cx);
@@ -947,7 +1006,7 @@ impl AppState {
                 }
                 None => {
                     let started = Instant::now();
-                    let done = data::fetch_image(&engine, image.clone());
+                    let done = fetch(&engine, image.clone());
                     cx.spawn(async move |this, cx| {
                         let failure = match done.await {
                             Ok(Ok(())) => None,
@@ -972,6 +1031,8 @@ impl AppState {
                             log::warn!("image from {host} not loaded: {failure}");
                             this.update(cx, |state, cx| {
                                 state.directory.mark_image_failed(&image.url);
+                                // A failed public picture now loads in the view in another box: measure again.
+                                cx.emit(AppEvent::Images(vec![image.url.clone()]));
                                 state.changed(cx);
                             })
                             .ok();
@@ -1775,6 +1836,8 @@ impl AppState {
                     && let Some(tenant_id) = self.refused_org.clone()
                     && self.announce_refused_org(&tenant_id, cx)
                 {
+                    // It gets no live watch this start, so nothing would mark it later.
+                    self.org_sign_in.insert(tenant_id);
                     self.refused_org = None;
                 }
                 self.refresh_connection_banner(cx);
@@ -1796,6 +1859,10 @@ impl AppState {
                 launcher.set_default_mic(self.call_mic);
                 self.call_launcher = Some(launcher);
                 self.load_own_time_zone(cx);
+                // A conversation reopened at start asked before calls were ready.
+                if let Some(selection) = self.selection.clone() {
+                    self.refresh_live_meeting(selection.conversation_id(), cx);
+                }
             }
             BackendEvent::Calendar(events) => {
                 self.apply_calendar(events, cx);
@@ -1865,6 +1932,10 @@ impl AppState {
                 }
                 if !keys.is_empty() {
                     cx.emit(AppEvent::Images(keys));
+                    // The shell draws an open task dialog and does not listen to image events.
+                    if self.task_dialog.is_some() {
+                        cx.emit(AppEvent::TaskDialog);
+                    }
                 }
             }
             BackendEvent::Core(CoreEvent::PresenceChanged) => {
@@ -1911,6 +1982,16 @@ impl AppState {
             }
             BackendEvent::GuestOrgRefused { tenant_id, .. } => {
                 self.leave_refused_guest_org(&tenant_id, cx)
+            }
+            BackendEvent::OrgSignIn { org_id, needed } => {
+                let changed = if needed {
+                    self.org_sign_in.insert(org_id)
+                } else {
+                    self.org_sign_in.remove(&org_id)
+                };
+                if changed {
+                    cx.notify();
+                }
             }
             BackendEvent::OrgMessage(message) => {
                 self.org_unread

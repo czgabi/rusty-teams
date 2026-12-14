@@ -124,22 +124,49 @@ fn profile_lock_pid(profile: &str) -> Option<u32> {
     target.to_str()?.rsplit('-').next()?.parse().ok()
 }
 
-/// Whether the browser listening on `port` is the Chromium that holds `profile`. `None` when
-/// nothing listens or that cannot be told: Firefox, Windows, WSL, or `ss`/`lsof` failed.
+/// Whether the browser listening on `port` runs `profile`. `None` when nothing listens or that
+/// cannot be told: Windows, WSL, `ss`/`lsof` failed, or a Firefox whose command line cannot be
+/// read. Chromium is told by the pid in its profile lock, Firefox by its `--profile` argument.
 pub(crate) fn listener_runs_profile(
     platform: Platform,
     port: u16,
     engine: Engine,
     profile: &str,
 ) -> Option<bool> {
-    if engine != Engine::Chromium {
+    let pid = match localhost_listener(platform, port).ok()? {
+        Listener::Nobody => return None,
+        Listener::Hidden => return Some(false),
+        Listener::Pid(pid) => pid,
+    };
+    match engine {
+        Engine::Chromium => Some(profile_lock_pid(profile) == Some(pid)),
+        Engine::Firefox => firefox_runs_profile(platform, pid, profile),
+    }
+}
+
+/// A Firefox runs `profile` when its command line has `--profile <profile>`, the way the app
+/// starts it. Without a readable command line a Chromium (the user's Chrome with remote
+/// debugging on) is still known not to; anything else cannot be told.
+fn firefox_runs_profile(platform: Platform, pid: u32, profile: &str) -> Option<bool> {
+    let pid = pid.to_string();
+    if let Some(command) = process_command_line(platform, &pid) {
+        return Some(command_runs_firefox_profile(&command, profile));
+    }
+    is_chrome_image(&process_image_name(platform, &pid).ok()?).then_some(false)
+}
+
+fn process_command_line(platform: Platform, pid: &str) -> Option<String> {
+    if !matches!(platform, Platform::Linux | Platform::Macos) {
         return None;
     }
-    match localhost_listener(platform, port).ok()? {
-        Listener::Nobody => None,
-        Listener::Hidden => Some(false),
-        Listener::Pid(pid) => Some(profile_lock_pid(profile) == Some(pid)),
-    }
+    let command = run("ps", &["-ww", "-p", pid, "-o", "command="]).ok()?;
+    let command = command.trim();
+    (!command.is_empty()).then(|| command.to_owned())
+}
+
+fn command_runs_firefox_profile(command: &str, profile: &str) -> bool {
+    let flag = format!("--profile {profile}");
+    command.ends_with(&flag) || command.contains(&format!("{flag} "))
 }
 
 /// Lowercased basename: macOS `ps -o comm=` may return a full path.
@@ -184,34 +211,60 @@ fn process_image_name(platform: Platform, pid: &str) -> Result<String, BrowserEr
     Ok(output.split(',').next().unwrap_or_default().to_owned())
 }
 
-const EXIT_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const EXIT_WAIT: Duration = Duration::from_secs(10);
 const EXIT_POLL: Duration = Duration::from_millis(100);
 
 /// Asks the browser holding `port` to quit with SIGTERM and waits until the process is gone, so
-/// its profile is free again. Firefox on macOS keeps running after WebDriver BiDi `browser.close`.
+/// its profile is free again.
 pub(crate) fn terminate_listener(platform: Platform, port: u16) -> Result<(), BrowserError> {
     let pid = browser_listener_pid(platform, port)?;
+    let now = Instant::now();
+    stop_pid(platform, &pid, now, now + EXIT_WAIT)
+}
+
+/// The PID of the browser listening on `port`; `None` when nothing listens or it is no browser.
+pub(crate) fn browser_pid(platform: Platform, port: u16) -> Option<String> {
+    browser_listener_pid(platform, port).ok()
+}
+
+/// Gives `pid` until `term_at` to exit by itself, then sends SIGTERM and waits until `give_up`.
+/// Firefox on macOS keeps running after WebDriver BiDi `browser.close`, so the signal still follows.
+pub(crate) fn stop_pid(
+    platform: Platform,
+    pid: &str,
+    term_at: Instant,
+    give_up: Instant,
+) -> Result<(), BrowserError> {
     if !platform.uses_unix_paths() {
-        return kill_pid(platform, &pid);
+        return kill_pid(platform, pid);
     }
-    crate::host::command("kill")
-        .args(["-TERM", &pid])
-        .output()?;
-    let deadline = Instant::now() + EXIT_WAIT;
-    while Instant::now() < deadline {
-        let alive = crate::host::command("kill")
-            .args(["-0", &pid])
-            .output()?
-            .status
-            .success();
-        if !alive {
-            return Ok(());
-        }
-        std::thread::sleep(EXIT_POLL);
+    if exited_by(pid, term_at)? {
+        return Ok(());
+    }
+    crate::host::command("kill").args(["-TERM", pid]).output()?;
+    if exited_by(pid, give_up)? {
+        return Ok(());
     }
     Err(BrowserError::Cdp(format!(
         "pid {pid} did not exit after SIGTERM"
     )))
+}
+
+fn exited_by(pid: &str, deadline: Instant) -> Result<bool, BrowserError> {
+    loop {
+        let alive = crate::host::command("kill")
+            .args(["-0", pid])
+            .output()?
+            .status
+            .success();
+        if !alive {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(EXIT_POLL);
+    }
 }
 
 pub(crate) fn kill_listener(platform: Platform, port: u16) -> Result<(), BrowserError> {
@@ -298,6 +351,96 @@ mod tests {
         assert!(is_firefox_image("librewolf"));
         assert!(!is_firefox_image("/usr/bin/chromium"));
         assert!(!is_firefox_image(""));
+    }
+
+    #[test]
+    fn a_firefox_runs_the_profile_its_command_line_names() {
+        let profile = "/Users/joe/Library/Application Support/rusty-teams-firefox";
+        let own = format!(
+            "/Applications/Zen.app/Contents/MacOS/zen --remote-debugging-port=9221 --profile {profile} --no-remote https://teams.cloud.microsoft/"
+        );
+        assert!(command_runs_firefox_profile(&own, profile));
+        assert!(command_runs_firefox_profile(
+            &format!("firefox --profile {profile}"),
+            profile
+        ));
+        assert!(!command_runs_firefox_profile(
+            &format!("firefox --profile {profile}-work --no-remote"),
+            profile
+        ));
+        assert!(!command_runs_firefox_profile(
+            "/Applications/Zen.app/Contents/MacOS/zen --remote-debugging-port=9222",
+            profile
+        ));
+        assert!(!command_runs_firefox_profile(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=9222",
+            profile
+        ));
+    }
+
+    /// A process that init adopts at once, so it is reaped when it exits.
+    #[cfg(unix)]
+    fn orphan(script: &str) -> String {
+        let output = std::process::Command::new("sh")
+            .args(["-c", &format!("({script}) >/dev/null 2>&1 & echo $!")])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_quits_by_itself_gets_no_signal() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("signalled");
+        let pid = orphan(&format!(
+            "trap 'touch {}; exit 3' TERM; sleep 0.3 & wait",
+            marker.display()
+        ));
+        let start = Instant::now();
+        stop_pid(
+            Platform::Linux,
+            &pid,
+            start + Duration::from_secs(5),
+            start + Duration::from_secs(6),
+        )
+        .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(!marker.exists(), "the process got SIGTERM");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_still_running_at_the_grace_end_gets_sigterm() {
+        let pid = orphan("exec sleep 30");
+        let start = Instant::now();
+        stop_pid(
+            Platform::Linux,
+            &pid,
+            start + Duration::from_millis(300),
+            start + Duration::from_secs(5),
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_millis(300) && elapsed < Duration::from_secs(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_ignores_sigterm_is_an_error_at_the_deadline() {
+        let pid = orphan("trap '' TERM; exec sleep 30");
+        std::thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        let outcome = stop_pid(
+            Platform::Linux,
+            &pid,
+            start,
+            start + Duration::from_millis(500),
+        );
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid])
+            .status();
+        assert!(outcome.is_err());
     }
 
     #[cfg(unix)]

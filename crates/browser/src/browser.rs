@@ -19,6 +19,13 @@ use crate::targets::{self, APPS, App, LoginState, Mode, PERSONAL_APPS, Tab, Vers
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const OPEN_TAB_TIMEOUT: Duration = Duration::from_secs(10);
 const CDP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a fresh browser may take to show its first tab.
+const START_TAB_WAIT: Duration = Duration::from_secs(3);
+/// How long Firefox gets to answer `browser.close`.
+const QUIT_ANSWER: Duration = Duration::from_secs(2);
+/// How long Firefox gets to quit by itself after `browser.close` before SIGTERM. Firefox 162 on
+/// Linux quit in about 2 s and had written its cookies after 5 s.
+const QUIT_GRACE: Duration = Duration::from_secs(5);
 /// Personal ready check (ADR 0031): a still-valid auth.fl.teams access token in the page
 /// MSAL cache (needed for consumer authz → SkypeToken). Cookie-only probes against /me
 /// return 401 even when the SPA shell is painted.
@@ -853,15 +860,16 @@ impl Browser {
     }
 
     async fn open_tab(&self, app: App) -> Result<(), BrowserError> {
+        self.open_url(&app.start_url(self.behind_mcas())).await
+    }
+
+    async fn open_url(&self, url: &str) -> Result<(), BrowserError> {
         if let Some(bidi) = &self.inner.bidi {
-            return tokio::time::timeout(
-                OPEN_TAB_TIMEOUT,
-                bidi.open_tab(app.start_url(self.behind_mcas())),
-            )
-            .await
-            .map_err(|_| BrowserError::Cdp("opening the app tab timed out".into()))?;
+            return tokio::time::timeout(OPEN_TAB_TIMEOUT, bidi.open_tab(url))
+                .await
+                .map_err(|_| BrowserError::Cdp("opening the app tab timed out".into()))?;
         }
-        let path = format!("/json/new?{}", app.start_url(self.behind_mcas()));
+        let path = format!("/json/new?{url}");
         let response =
             http::request(self.inner.config.port, "PUT", &path, OPEN_TAB_TIMEOUT).await?;
         if response.status != 200 {
@@ -909,6 +917,43 @@ impl Browser {
         }
         std::fs::write(&config.mode_file, mode.file_content())?;
         self.wait_until_running().await?;
+        self.open_ignored_start_urls(&request.start_urls).await
+    }
+
+    /// Opens the start URLs as tabs when the browser showed its own startup page instead.
+    /// Best effort: the browser is already up, so a failure here only logs; `ensure_tabs` and the
+    /// watchdog open a missing app tab later.
+    async fn open_ignored_start_urls(&self, start_urls: &[String]) -> Result<(), BrowserError> {
+        if let Err(error) = self.try_open_ignored_start_urls(start_urls).await {
+            log::warn!("could not check the browser's start tabs: {error}");
+        }
+        Ok(())
+    }
+
+    async fn try_open_ignored_start_urls(&self, start_urls: &[String]) -> Result<(), BrowserError> {
+        let deadline = tokio::time::Instant::now() + START_TAB_WAIT;
+        let poll = self.inner.timeouts.poll;
+        let tabs = loop {
+            let tabs = self.tabs().await?;
+            if targets::start_tabs_settled(&tabs) || tokio::time::Instant::now() >= deadline {
+                break tabs;
+            }
+            tokio::time::sleep(poll).await;
+        };
+        if !targets::start_urls_ignored(&tabs) {
+            return Ok(());
+        }
+        // A browser may list its own page a moment before the command-line tabs: look again.
+        tokio::time::sleep(poll * 2).await;
+        if !targets::start_urls_ignored(&self.tabs().await?) {
+            return Ok(());
+        }
+        log::info!("the browser ignored its start URLs: opening them as tabs");
+        for url in start_urls {
+            if let Err(error) = self.open_url(url).await {
+                log::warn!("could not open a start URL as a tab: {error}");
+            }
+        }
         Ok(())
     }
 
@@ -951,11 +996,11 @@ impl Browser {
         }
     }
 
-    /// Asks the browser to quit: Chromium over CDP, Firefox with SIGTERM, which also works while
-    /// another process holds its BiDi session.
+    /// Asks the browser to quit: Chromium over CDP, Firefox through its BiDi session and then
+    /// SIGTERM, which also stops a Firefox whose session another process holds.
     async fn close_gracefully(&self) {
         if let Some(bidi) = &self.inner.bidi {
-            // The window that just signed in is killed to go headless: keep its MSAL key first.
+            // The window that just signed in is stopped to go headless: keep its MSAL key first.
             let budget = self.inner.timeouts.msal_key;
             match tokio::time::timeout(budget, crate::bidi_transport::keep_msal_cache_key(bidi))
                 .await
@@ -968,7 +1013,45 @@ impl Browser {
             }
             let launcher = self.inner.launcher.clone();
             let port = self.inner.config.port;
-            let _ = tokio::task::spawn_blocking(move || launcher.terminate_listener(port)).await;
+            let pid = {
+                let launcher = launcher.clone();
+                tokio::task::spawn_blocking(move || launcher.browser_pid(port))
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            let asked_at = std::time::Instant::now();
+            // NOTE: https://w3c.github.io/webdriver-bidi/#command-browser-close closes the
+            // connections in parallel with the answer, so a dropped connection still means a quit.
+            let asked =
+                match tokio::time::timeout(QUIT_ANSWER, crate::bidi_transport::quit(bidi)).await {
+                    Ok(Ok(())) => true,
+                    Ok(Err(BrowserError::SessionTaken(_) | BrowserError::NoBrowser(_))) => false,
+                    Ok(Err(error)) => {
+                        log::info!("browser.close: {error}");
+                        true
+                    }
+                    Err(_) => {
+                        log::warn!("browser.close got no answer within {QUIT_ANSWER:?}");
+                        true
+                    }
+                };
+            let term_at = if asked {
+                asked_at + QUIT_GRACE
+            } else {
+                asked_at
+            };
+            let give_up = asked_at + crate::process::EXIT_WAIT;
+            let _ = tokio::task::spawn_blocking(move || match pid {
+                Some(pid) => launcher.stop_pid(&pid, term_at, give_up),
+                None => {
+                    std::thread::sleep(
+                        term_at.saturating_duration_since(std::time::Instant::now()),
+                    );
+                    launcher.terminate_listener(port)
+                }
+            })
+            .await;
         } else if let Some(info) = self.version().await {
             let budget = self.inner.timeouts.msal_key;
             if let Err(error) =

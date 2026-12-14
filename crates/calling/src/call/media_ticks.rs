@@ -551,8 +551,7 @@ pub(super) async fn on_glare(
             ),
         };
         match offer_same_peer(
-            &s.current.peer,
-            &s.current.gathered,
+            &s.current,
             s.local_video.share_mid(),
             &s.layout_plan,
             s.layout,
@@ -570,6 +569,9 @@ pub(super) async fn on_glare(
         {
             Ok((browser_offer, signaled, reply_tags)) => {
                 timeline.record_sdp("local offer", &signaled.sdp);
+                if let Err(error) = s.local_video.apply_pending_share_parameters() {
+                    timeline.record("share parameters failed", error.to_string());
+                }
                 s.same_peer = Some(SamePeerOffer {
                     browser_offer,
                     signaled,
@@ -696,8 +698,7 @@ pub(super) async fn restart_ice(
         "requesting a new transport on the current media leg",
     );
     let restart = offer_same_peer(
-        &s.current.peer,
-        &s.current.gathered,
+        &s.current,
         s.local_video.share_mid(),
         &s.layout_plan,
         s.layout,

@@ -51,6 +51,8 @@ Statuses: `proposed`, `accepted`, `superseded`.
 | [0033](0033-windows-starts-the-teams-view-parked.md) | Windows starts the Teams view on its park page |
 | [0034](0034-os-sso-retry-after-consumer-refusal.md) | A refused consumer token retries OS single sign-on off once |
 | [0035](0035-app-wide-settings-file.md) | App-wide UI preferences live in app-settings.json beside orgs.json |
+| [0037](0037-linux-call-follows-the-system-microphone-switch.md) | On Linux a call follows the system microphone switch |
+| [0038](0038-in-app-video-clips-use-libmpv.md) | In-app video clips use libmpv, loaded at runtime |
 | [0039](0039-chat-list-line-placeholder.md) | A faint bar stands in for a chat list line that is being looked up |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031`, `0033` to `0035` and `0039` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

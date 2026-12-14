@@ -159,7 +159,7 @@ mod frames {
     use app_ui_kit::layout::{COMFY_RUNWAY_WIDTH, ISLAND_GAP, ROW_PADDING};
     use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Bounds, FocusHandle, Pixels, Role, ScrollDelta, ScrollWheelEvent,
+        App, AppContext as _, Bounds, FocusHandle, Pixels, Role, ScrollDelta, ScrollWheelEvent,
         TestAppContext, VisualTestContext, WindowOptions, point, px, size,
     };
     use store::Store;
@@ -172,7 +172,7 @@ mod frames {
     };
     use gpui_kit::Entity;
 
-    use crate::app_state::{AppHandle, AppState, Mode, Selection};
+    use crate::app_state::{AppHandle, AppState, Mode, QuickView, Selection};
     use crate::call::side_panel::{SIDE_PANEL_WIDTH, SIDE_PANELS_MAX_SHARE};
     use crate::call::{ActiveCall, CallModel, ConsultCall, ZoomStep};
     use crate::channel_files::DownloadSource;
@@ -761,6 +761,14 @@ mod frames {
         cx: &mut TestAppContext,
         agent_api: bool,
     ) -> (gpui_kit::AnyWindowHandle, Entity<AppState>) {
+        mount_prepared(cx, agent_api, |_, _| {})
+    }
+
+    fn mount_prepared(
+        cx: &mut TestAppContext,
+        agent_api: bool,
+        prepare: impl FnOnce(&Entity<AppState>, &mut App),
+    ) -> (gpui_kit::AnyWindowHandle, Entity<AppState>) {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             crate::theme::apply(cx);
@@ -781,6 +789,7 @@ mod frames {
             install_globals(&state, UserInput::new(), cx);
             crate::agents::install(state.clone(), cx);
             demo::start_session(&state, cx);
+            prepare(&state, cx);
             let shared_state = state.clone();
             let startup = Startup {
                 switcher_query: None,
@@ -1356,6 +1365,10 @@ mod frames {
 
     #[gpui_kit::test]
     fn title_search_is_centered_on_the_window(cx: &mut TestAppContext) {
+        // The update button's label sets how much room the search has. Other tests switch the
+        // process-wide language to German, whose label is wider; hold the language on English.
+        let _locale = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
         let (handle, _) = mount(cx);
         let mut visual = VisualTestContext::from_window(handle, cx);
         let shell = visual.update(|window, cx| {
@@ -3942,6 +3955,59 @@ mod frames {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
+    /// A popped-out chat keeps its own selection, so its header's call button must call
+    /// that chat and not the one the main window shows.
+    #[gpui_kit::test]
+    fn a_popped_out_chat_calls_its_own_chat(cx: &mut TestAppContext) {
+        use crate::views::call_controls::HEADER_CALL_TAG;
+        const POPPED_OUT: &str = "demo-chat-mara";
+        // A meeting chat cannot be called: a call that went to it is refused. Of the two
+        // chats, only the popped-out one gets as far as placing a call.
+        const IN_MAIN_WINDOW: &str = "demo-chat-meeting-standup";
+        const TRIED_TO_CALL: &str = "Not connected to Teams yet";
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.update(|_, cx| {
+            let state = state.read(cx);
+            let in_main_window = state
+                .sidebar
+                .chats
+                .iter()
+                .find(|chat| chat.id == IN_MAIN_WINDOW)
+                .expect("the meeting chat");
+            let callable =
+                crate::call::plan_for_chat(in_main_window, state.directory.me.as_ref()).is_some();
+            assert!(!callable, "the test needs a chat that cannot be called");
+        });
+        visual.update(|_, cx| {
+            crate::views::chat_pop_out::pop_out_chat(&state, POPPED_OUT, cx);
+            state.update(cx, |state, cx| {
+                // Outside demo mode a test has no connection, so no call starts. The
+                // notice tells whether the app tried to place the call or refused the chat.
+                state.mode.demo = false;
+                state.select(Selection::Chat(IN_MAIN_WINDOW.to_owned()), cx)
+            });
+        });
+        collect(&mut visual, None);
+        let pop_out = visual
+            .update(|window, cx| {
+                let main = window.window_handle();
+                cx.windows().into_iter().find(|handle| *handle != main)
+            })
+            .expect("pop-out window");
+        let mut popped = VisualTestContext::from_window(pop_out, &visual);
+        collect(&mut popped, Some(HEADER_CALL_TAG));
+        let button = popped.debug_bounds(HEADER_CALL_TAG).expect("call button");
+        popped.simulate_click(button.center(), Default::default());
+        popped.run_until_parked();
+        let notice = popped.update(|_, cx| {
+            let state = state.read(cx);
+            assert!(state.call.is_none());
+            state.notice.as_ref().map(|notice| notice.text.clone())
+        });
+        assert_eq!(notice.as_deref(), Some(TRIED_TO_CALL));
+    }
+
     #[gpui_kit::test]
     fn channels_show_no_pin_banner_like_teams(cx: &mut TestAppContext) {
         let (handle, state) = mount(cx);
@@ -5195,6 +5261,28 @@ mod frames {
             call_window.debug_bounds(MUSIC_MODE_ROW).is_some(),
             "Enter on the blocked noise switch closed the microphone menu"
         );
+    }
+    #[gpui_kit::test]
+    fn collapsed_quick_view_shortcut_opens_without_expanding(cx: &mut TestAppContext) {
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1200.), px(800.)));
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| state.toggle_collapsed("quick-views", cx))
+        });
+        collect(&mut visual, None);
+        let shortcut = visual
+            .debug_bounds("quick-view/Saved")
+            .expect("collapsed Quick views header shows the Saved shortcut");
+        visual.simulate_click(shortcut.center(), Default::default());
+        let (open_view, still_collapsed) = visual.update(|_, cx| {
+            (
+                state.read(cx).quick_view,
+                state.read(cx).collapsed.contains("quick-views"),
+            )
+        });
+        assert_eq!(open_view, Some(QuickView::Saved));
+        assert!(still_collapsed, "the shortcut must not expand Quick views");
     }
 }
 

@@ -155,8 +155,9 @@ impl ConversationView {
             _ => self.begin_reply(message_id, window, cx),
         }
     }
-    /// Escape in the chat composer drops the quote and keeps the text. It comes last: the composer's own popups,
-    /// an edit, forward selection and the view's Escape (feed reply box, new post, thread view) take it first.
+    /// Escape in the chat composer drops the quote and keeps the text, as in Teams. It comes last: the composer's own
+    /// popups, an edit, forward selection and the view's Escape (feed reply box, new post, thread view) take it
+    /// first. While an IME is composing, Escape belongs to the IME (it cancels the candidate) and the quote stays.
     pub(super) fn drop_reply_on_escape(
         &mut self,
         window: &mut Window,
@@ -172,10 +173,14 @@ impl ConversationView {
                 && !composer.is_editing()
                 && composer.has_focus(window, cx)
         };
-        if quoted {
-            composer.update(cx, |composer, cx| composer.set_reply(None, cx));
-        }
         quoted
+            && composer.update(cx, |composer, cx| {
+                let composing = composer.is_composing(window, cx);
+                if !composing {
+                    composer.set_reply(None, cx);
+                }
+                !composing
+            })
     }
     pub(super) fn clear_pending(&mut self) {
         self.pending.clear();

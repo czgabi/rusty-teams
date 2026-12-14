@@ -8,6 +8,7 @@ use gpui_kit::base::{TextSelection, TextSelectionRegistration, TextSelectionRun,
 use gpui_kit::*;
 
 use super::blocks::CODE_PADDING;
+use super::link_menu::LinkContextMenu;
 use super::link_tooltip::LinkTooltip;
 use super::selectable::{HIT_SLOP, PILL_INSET_Y, PILL_OUTSET, Participant, Pill, TIME_ROOM};
 
@@ -508,6 +509,7 @@ pub struct FlowPrepaint {
     fragments: Vec<PaintedFragment>,
     lines: Vec<Line>,
     tooltip: Option<LinkTooltip>,
+    menu: Option<LinkContextMenu>,
 }
 
 impl IntoElement for FlowText {
@@ -773,11 +775,15 @@ impl Element for FlowText {
             .participant
             .handle
             .register(registration, window, cx);
+        let has_links = !self.links.is_empty();
+        let menu = LinkContextMenu::prepaint(global_id, has_links, window, cx);
+        let menu_open = menu.as_ref().is_some_and(LinkContextMenu::is_open);
         FlowPrepaint {
             hitbox,
             fragments,
             lines: layout.lines.clone(),
-            tooltip: LinkTooltip::prepaint(global_id, !self.links.is_empty(), window),
+            tooltip: LinkTooltip::prepaint(global_id, has_links && !menu_open, window),
+            menu,
         }
     }
 
@@ -885,37 +891,7 @@ impl Element for FlowText {
             CursorStyle::IBeam
         };
         window.set_cursor_style(cursor, &prepaint.hitbox);
-        if !self.links.is_empty() {
-            let hover_layouts: Vec<(TextLayout, usize)> = prepaint
-                .fragments
-                .iter()
-                .map(|painted| (painted.layout.clone(), painted.fragment.range.start))
-                .collect();
-            if let Some(tooltip) = &prepaint.tooltip {
-                let (tooltip_layouts, tooltip_links) = (hover_layouts.clone(), self.links.clone());
-                tooltip.paint(
-                    &prepaint.hitbox,
-                    move |position| url_at(&tooltip_layouts, &tooltip_links, position),
-                    window,
-                );
-            }
-            let (hover_links, hover_hitbox) = (self.links.clone(), prepaint.hitbox.clone());
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                let over_link = hover_hitbox.is_hovered(window)
-                    && hover_layouts.iter().any(|(layout, start)| {
-                        layout
-                            .index_for_position(event.position)
-                            .is_ok_and(|index| {
-                                hover_links
-                                    .iter()
-                                    .any(|(range, _)| range.contains(&(start + index)))
-                            })
-                    });
-                if phase.bubble() && over_link != hovered_link {
-                    window.refresh();
-                }
-            });
-        }
+        // gpui-base updates the selection on drag without notifying a view, so nothing redraws.
         window.on_mouse_event(|event: &MouseMoveEvent, phase, window, _| {
             if phase.bubble() && event.pressed_button == Some(MouseButton::Left) {
                 window.refresh();
@@ -924,19 +900,34 @@ impl Element for FlowText {
         if self.links.is_empty() {
             return;
         }
-        let links = Rc::new(std::mem::take(&mut self.links));
-        let hitbox = prepaint.hitbox.clone();
         let layouts: Rc<[(TextLayout, usize)]> = prepaint
             .fragments
             .iter()
             .map(|painted| (painted.layout.clone(), painted.fragment.range.start))
             .collect();
-        let (drag_layouts, drag_links) = (layouts.clone(), links.clone());
-        super::link_drag::listen(
-            &hitbox,
-            move |position| url_at(&drag_layouts, &drag_links, position),
-            window,
-        );
+        let links = Rc::new(std::mem::take(&mut self.links));
+        let link_under = {
+            let (layouts, links) = (layouts.clone(), links.clone());
+            move |position| url_at(&layouts, &links, position)
+        };
+        if let Some(tooltip) = &prepaint.tooltip {
+            tooltip.paint(&prepaint.hitbox, link_under.clone(), window);
+        }
+        // A left press that closes the open menu lands on the menu's backdrop, not on this text,
+        // so `link_click` never sees it and the link stays closed.
+        if let Some(menu) = &mut prepaint.menu {
+            menu.paint(&prepaint.hitbox, link_under.clone(), window, cx);
+        }
+        let hover_hitbox = prepaint.hitbox.clone();
+        let hover_url = link_under.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            let over_link = hover_hitbox.is_hovered(window) && hover_url(event.position).is_some();
+            if phase.bubble() && over_link != hovered_link {
+                window.refresh();
+            }
+        });
+        let hitbox = prepaint.hitbox.clone();
+        super::link_drag::listen(&hitbox, link_under, window);
         super::link_click::listen(
             &hitbox,
             Rc::new(move |position| indexed_url_at(&layouts, &links, position)),

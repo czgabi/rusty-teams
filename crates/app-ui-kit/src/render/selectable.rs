@@ -8,6 +8,7 @@ use gpui_kit::base::{
 use gpui_kit::*;
 
 use super::blocks::{CODE_PADDING, EMOJI_PLACEHOLDER};
+use super::link_menu::LinkContextMenu;
 use super::link_tooltip::LinkTooltip;
 use super::{link_click, link_drag};
 
@@ -359,7 +360,7 @@ impl IntoElement for SelectableRichText {
 
 impl Element for SelectableRichText {
     type RequestLayoutState = Participant;
-    type PrepaintState = (Hitbox, Option<LinkTooltip>);
+    type PrepaintState = (Hitbox, Option<LinkTooltip>, Option<LinkContextMenu>);
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
@@ -405,8 +406,11 @@ impl Element for SelectableRichText {
             .with_text_bounds(vec![bounds])
             .with_rendered_element(handle, window, cx);
         handle.register(registration, window, cx);
-        let tooltip = LinkTooltip::prepaint(global_id, !self.links.is_empty(), window);
-        (hitbox, tooltip)
+        let has_links = !self.links.is_empty();
+        let menu = LinkContextMenu::prepaint(global_id, has_links, window, cx);
+        let menu_open = menu.as_ref().is_some_and(LinkContextMenu::is_open);
+        let tooltip = LinkTooltip::prepaint(global_id, has_links && !menu_open, window);
+        (hitbox, tooltip, menu)
     }
 
     fn paint(
@@ -415,7 +419,7 @@ impl Element for SelectableRichText {
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         participant: &mut Self::RequestLayoutState,
-        (hitbox, tooltip): &mut Self::PrepaintState,
+        (hitbox, tooltip, menu): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -491,25 +495,6 @@ impl Element for SelectableRichText {
             CursorStyle::IBeam
         };
         window.set_cursor_style(cursor, hitbox);
-        if let Some(tooltip) = tooltip {
-            let (tooltip_layout, tooltip_links) = (layout.clone(), self.links.clone());
-            tooltip.paint(
-                hitbox,
-                move |position| link_at(&tooltip_layout, &tooltip_links, position),
-                window,
-            );
-        }
-        if !self.links.is_empty() {
-            let (hover_layout, hover_links, hover_hitbox) =
-                (layout.clone(), self.links.clone(), hitbox.clone());
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                let over_link = hover_hitbox.is_hovered(window)
-                    && link_at(&hover_layout, &hover_links, event.position).is_some();
-                if phase.bubble() && over_link != hovered_link {
-                    window.refresh();
-                }
-            });
-        }
         // gpui-base updates the selection on drag without notifying a view, so nothing redraws.
         window.on_mouse_event(|event: &MouseMoveEvent, phase, window, _| {
             if phase.bubble() && event.pressed_button == Some(MouseButton::Left) {
@@ -520,12 +505,27 @@ impl Element for SelectableRichText {
             return;
         }
         let links = Rc::new(std::mem::take(&mut self.links));
-        let (drag_layout, drag_links) = (layout.clone(), links.clone());
-        link_drag::listen(
-            hitbox,
-            move |position| link_at(&drag_layout, &drag_links, position),
-            window,
-        );
+        let url_at = {
+            let (layout, links) = (layout.clone(), links.clone());
+            move |position| link_at(&layout, &links, position)
+        };
+        if let Some(tooltip) = tooltip {
+            tooltip.paint(hitbox, url_at.clone(), window);
+        }
+        // A left press that closes the open menu lands on the menu's backdrop, not on this text,
+        // so `link_click` never sees it and the link stays closed.
+        if let Some(menu) = menu {
+            menu.paint(hitbox, url_at.clone(), window, cx);
+        }
+        let hover_hitbox = hitbox.clone();
+        let hover_url = url_at.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            let over_link = hover_hitbox.is_hovered(window) && hover_url(event.position).is_some();
+            if phase.bubble() && over_link != hovered_link {
+                window.refresh();
+            }
+        });
+        link_drag::listen(hitbox, url_at, window);
         link_click::listen(
             hitbox,
             Rc::new(move |position| indexed_link_at(&layout, &links, position)),

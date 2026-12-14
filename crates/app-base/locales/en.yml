@@ -863,6 +863,7 @@ shell:
   restarting: Restarting...
 status_menu:
   guest_org: "%{name} (Guest)"
+  org_sign_in: There was a problem with this organization. Switch to learn more.
   view_account: View account
   sign_out: "Sign out"
   switch_account: Switch account
@@ -991,6 +992,21 @@ text_viewer:
   open_in_browser: Open in browser
   cant_preview: This file can't be previewed.
   failed: "Could not load the file: %{detail}"
+  preview: Preview
+  diagram_failed: Diagram could not be rendered
+  block_too_large: This block is too large to preview.
+  over_limit: Over the preview limit.
+  external_image_blocked: External image blocked. Please use an image from the same tenant.
+video_viewer:
+  open_externally: Open externally
+  full_screen: "Full screen (F11)"
+  close: "Close (Esc)"
+  play: "Play (Space)"
+  pause: "Pause (Space)"
+  replay: "Replay (Space)"
+  mute: "Mute (M)"
+  unmute: "Unmute (M)"
+  failed: "Could not play the video: %{detail}"
 group_picture:
   change_picture: Change picture
   wrong_type: Choose a PNG or JPEG picture.
@@ -1056,6 +1072,7 @@ proposal:
   edit: Edit
   discard: Discard
 composer:
+  emoji_gifs_stickers: "Emoji, GIFs and Stickers"
   placeholder: Type a message
   message_to: "Message %{name}"
   reply_in_thread: Reply in thread

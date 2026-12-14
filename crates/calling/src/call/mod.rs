@@ -1347,6 +1347,7 @@ mod tests {
             true,
             true,
             &camera_mid,
+            None,
             Some(local_share_mid.clone()),
             None,
         )
@@ -1640,6 +1641,7 @@ mod tests {
                 CAMERA_MID,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1703,7 +1705,7 @@ mod tests {
                 false,
                 CAMERA_MID,
                 Some(ONE_TO_ONE_SHARE_MID),
-                false,
+                RemoteSends::default(),
                 BROWSER_OFFER
             )),
             vec!["sendrecv", "inactive", "inactive"]
@@ -1716,7 +1718,7 @@ mod tests {
                 false,
                 CAMERA_MID,
                 Some(ONE_TO_ONE_SHARE_MID),
-                false,
+                RemoteSends::default(),
                 BROWSER_OFFER
             )),
             vec!["sendrecv", "sendrecv", "inactive"]
@@ -1729,10 +1731,30 @@ mod tests {
                 true,
                 CAMERA_MID,
                 Some(ONE_TO_ONE_SHARE_MID),
-                false,
+                RemoteSends::default(),
                 BROWSER_OFFER
             )),
             vec!["sendrecv", "inactive", "sendonly"]
+        );
+    }
+
+    #[test]
+    fn a_share_offer_keeps_receiving_the_other_camera() {
+        assert_eq!(
+            directions(&directions_for(
+                Layout::OneToOne,
+                false,
+                false,
+                true,
+                CAMERA_MID,
+                Some(ONE_TO_ONE_SHARE_MID),
+                RemoteSends {
+                    camera: true,
+                    share: false,
+                },
+                BROWSER_OFFER
+            )),
+            vec!["sendrecv", "recvonly", "sendonly"]
         );
     }
 
@@ -1747,7 +1769,7 @@ mod tests {
                     false,
                     CAMERA_MID,
                     None,
-                    false,
+                    RemoteSends::default(),
                     BROWSER_OFFER
                 )),
                 vec!["inactive", "inactive", "inactive"]
@@ -1761,7 +1783,7 @@ mod tests {
                 false,
                 CAMERA_MID,
                 None,
-                false,
+                RemoteSends::default(),
                 BROWSER_OFFER
             ),
             BROWSER_OFFER
@@ -1777,7 +1799,7 @@ mod tests {
             false,
             CAMERA_MID,
             None,
-            false,
+            RemoteSends::default(),
             BROWSER_OFFER,
         );
         let mut numbers = || 7;

@@ -10,6 +10,7 @@ pub(super) enum PeerEvent {
 
 pub(super) struct PeerSession {
     pub(super) peer: PeerConnection,
+    pub(super) held_camera_mid: Option<String>,
     pub(super) events: mpsc::UnboundedReceiver<PeerEvent>,
     pub(super) _data_channel: Option<DataChannel>,
     pub(super) gathered: Gathered,
@@ -86,7 +87,6 @@ pub(super) struct OfferedMedia {
 
 #[derive(Clone, Copy)]
 pub(super) enum AnswerVideo<'a> {
-    Reject,
     Receive,
     Send(&'a RtcVideoTrack),
 }
@@ -182,6 +182,7 @@ pub(super) fn open_peer(
     })));
     Ok(PeerSession {
         peer,
+        held_camera_mid: None,
         events,
         _data_channel: data_channel,
         gathered,
@@ -206,17 +207,50 @@ pub(super) fn one_to_one_directions<'a>(
     share: bool,
     camera_mid: &'a str,
     share_mid: Option<&'a str>,
-    remote_shares: bool,
+    remote: RemoteSends,
 ) -> impl Fn(MediaLine<'_>) -> Option<&'static str> + 'a {
     move |line| match line.kind {
-        "video" if line.mid == camera_mid => Some(if camera { "sendrecv" } else { INACTIVE }),
-        "video" if Some(line.mid) == share_mid => Some(match (share, remote_shares) {
+        "video" if line.mid == camera_mid => Some(match (camera, remote.camera) {
+            (true, _) => "sendrecv",
+            (false, true) => "recvonly",
+            (false, false) => INACTIVE,
+        }),
+        "video" if Some(line.mid) == share_mid => Some(match (share, remote.share) {
             (true, true) => "sendrecv",
             (true, false) => "sendonly",
             (false, true) => "recvonly",
             (false, false) => INACTIVE,
         }),
         _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct RemoteSends {
+    pub(super) camera: bool,
+    pub(super) share: bool,
+}
+
+impl RemoteSends {
+    fn of(
+        peer: &PeerConnection,
+        camera_mid: &str,
+        share_mid: Option<&str>,
+        held_camera_mid: Option<&str>,
+    ) -> Self {
+        let Some(remote) = peer
+            .current_remote_description()
+            .map(|remote| remote.to_string())
+        else {
+            return RemoteSends::default();
+        };
+        let sends = |direction: Option<&str>| matches!(direction, Some("sendonly" | "sendrecv"));
+        let camera = direction_of(&remote, camera_mid);
+        RemoteSends {
+            camera: sends(camera.as_deref())
+                || (camera.as_deref() == Some(INACTIVE) && held_camera_mid == Some(camera_mid)),
+            share: share_mid.is_some_and(|mid| sends(direction_of(&remote, mid).as_deref())),
+        }
     }
 }
 
@@ -242,14 +276,14 @@ pub(super) fn directions_for(
     share: bool,
     camera_mid: &str,
     share_mid: Option<&str>,
-    remote_shares: bool,
+    remote: RemoteSends,
     text: &str,
 ) -> String {
     match (hold, layout) {
         (true, _) => rewrite_directions(text, |_| Some(INACTIVE)),
         (false, Layout::OneToOne) => rewrite_directions(
             text,
-            one_to_one_directions(camera, share, camera_mid, share_mid, remote_shares),
+            one_to_one_directions(camera, share, camera_mid, share_mid, remote),
         ),
         (false, Layout::Conference) => text.to_owned(),
     }
@@ -288,7 +322,7 @@ pub(super) async fn create_offer(
         false,
         CAMERA_MID,
         Some(ONE_TO_ONE_SHARE_MID),
-        false,
+        RemoteSends::default(),
         &offer.to_string(),
     );
     let description = parse_sdp(&browser_offer, SdpType::Offer)?;
@@ -361,6 +395,36 @@ pub(super) fn share_carrier_mid(remote: &RemoteOffer) -> Option<String> {
         .and_then(|line| line.browser_mids.last().cloned())
 }
 
+pub(super) fn remember_share_mids(plan: &mut OfferPlan, remote: &RemoteOffer) {
+    for mid in share_mids(remote) {
+        if !plan.screen_share_mids.contains(&mid) {
+            plan.screen_share_mids.push(mid);
+        }
+    }
+}
+
+pub(super) fn adopt_negotiated_share(
+    peer: &PeerConnection,
+    remote: &RemoteOffer,
+    video: &mut LocalVideo,
+) -> Result<()> {
+    let mids = share_mids(remote);
+    let [mid] = mids.as_slice() else {
+        return Ok(());
+    };
+    if let Some(line) = peer_transceiver(peer, mid)
+        && matches!(
+            line.current_direction(),
+            Some(RtpTransceiverDirection::RecvOnly | RtpTransceiverDirection::Inactive)
+        )
+        && line.direction() != RtpTransceiverDirection::Stopped
+    {
+        video.replace_unbound_share(line)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(super) async fn answer_offer(
     peer: &PeerConnection,
     track: Option<&RtcAudioTrack>,
@@ -412,12 +476,8 @@ pub(super) async fn answer_offer_with(
                 .collect();
             Error::Webrtc(format!("{error} (offer lines: {})", lines.join(" ")))
         })?;
-    let camera_mid = main_video_mid(&remote).filter(|_| !matches!(video, AnswerVideo::Reject));
-    let kept_share_mids = if matches!(video, AnswerVideo::Reject) {
-        Vec::new()
-    } else {
-        share_mids(&remote)
-    };
+    let camera_mid = main_video_mid(&remote);
+    let kept_share_mids = share_mids(&remote);
     if !keep_receive_slots {
         for transceiver in peer.transceivers() {
             let is_video = matches!(
@@ -552,8 +612,7 @@ pub(super) fn peer_transceiver(peer: &PeerConnection, mid: &str) -> Option<RtpTr
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn offer_same_peer(
-    peer: &PeerConnection,
-    gathered: &Gathered,
+    session: &PeerSession,
     own_share_mid: Option<String>,
     plan: &OfferPlan,
     layout: Layout,
@@ -578,15 +637,16 @@ pub(super) async fn offer_same_peer(
         ));
     }
     let offered = build_same_peer_offer(
-        peer,
+        &session.peer,
         plan,
         layout,
         hold,
         camera,
         share,
         camera_mid,
+        session.held_camera_mid.as_deref(),
         own_share_mid,
-        direct.then_some(gathered),
+        direct.then_some(&session.gathered),
     )
     .await;
     let (text, signaled) = match offered {
@@ -616,7 +676,7 @@ pub(super) async fn offer_same_peer(
         .await
     {
         negotiator.same_peer_offer_failed();
-        rollback_offer(peer).await;
+        rollback_offer(&session.peer).await;
         return Err(error);
     }
     Ok((text, signaled, reply_tags))
@@ -631,6 +691,7 @@ pub(super) async fn build_same_peer_offer(
     camera: bool,
     share: bool,
     camera_mid: &str,
+    held_camera_mid: Option<&str>,
     own_share_mid: Option<String>,
     gathered: Option<&Gathered>,
 ) -> Result<(String, SignaledOffer)> {
@@ -644,11 +705,7 @@ pub(super) async fn build_same_peer_offer(
         .map_err(|error| Error::Webrtc(error.to_string()))?;
     let offer_text = offer.to_string();
     let share_mid = own_share_mid.or_else(|| share_mid_in(&offer_text));
-    let remote_shares = share_mid.as_deref().is_some_and(|mid| {
-        peer.current_remote_description()
-            .and_then(|remote| direction_of(&remote.to_string(), mid))
-            .is_some_and(|direction| matches!(direction.as_str(), "sendonly" | "sendrecv"))
-    });
+    let remote = RemoteSends::of(peer, camera_mid, share_mid.as_deref(), held_camera_mid);
     let text = directions_for(
         layout,
         false,
@@ -656,7 +713,7 @@ pub(super) async fn build_same_peer_offer(
         share,
         camera_mid,
         share_mid.as_deref(),
-        remote_shares,
+        remote,
         &offer_text,
     );
     let description = parse_sdp(&text, SdpType::Offer)?;
@@ -679,7 +736,7 @@ pub(super) async fn build_same_peer_offer(
             share,
             camera_mid,
             share_mid.as_deref(),
-            remote_shares,
+            remote,
             &text,
         ),
         &plan,
@@ -788,9 +845,36 @@ pub(super) async fn apply_hold_answer(
     teams_answer: &str,
     signaled: &SignaledOffer,
     browser_offer: &str,
+    change: Change,
+    direct_camera_mid: Option<&str>,
+    held_camera_mid: &mut Option<String>,
 ) -> Result<()> {
     let answer = to_browser_answer(teams_answer, signaled, browser_offer)?;
-    set_browser_answer(peer, &keep_media_running(&answer, browser_offer)).await
+    let mut running = keep_media_running(&answer, browser_offer);
+    let mut sending_camera = None;
+    if let Change::Hold(hold) = change
+        && let Some(mid) = direct_camera_mid
+    {
+        // A hold answer is always inactive. On resume the answer is authoritative again.
+        let sends = if hold {
+            RemoteSends::of(peer, mid, None, None).camera
+        } else {
+            !matches!(
+                direction_of(&answer, mid).as_deref(),
+                Some("recvonly" | INACTIVE)
+            )
+        };
+        if !sends {
+            running = stop_sending_on(&running, mid);
+        } else if hold {
+            sending_camera = Some(mid.to_owned());
+        }
+    }
+    set_browser_answer(peer, &running).await?;
+    if let Change::Hold(_) = change {
+        *held_camera_mid = sending_camera;
+    }
+    Ok(())
 }
 
 pub(super) async fn set_browser_answer(peer: &PeerConnection, answer: &str) -> Result<()> {
@@ -1056,5 +1140,758 @@ mod re_offer_tests {
                     .all(|(_, direction)| direction == "inactive"),
             "answer to Teams during hold: {signaled:?}"
         );
+    }
+
+    fn video_codecs(sdp: &str) -> Vec<(String, Vec<String>)> {
+        crate::sdp::parse(sdp)
+            .unwrap()
+            .media
+            .iter()
+            .filter(|line| line.kind == "video")
+            .map(|line| {
+                let mut codecs: Vec<String> = line
+                    .values("rtpmap")
+                    .filter_map(|value| value.split(' ').nth(1)?.split('/').next())
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+                codecs.sort();
+                codecs.dedup();
+                (line.mid().unwrap_or_default().to_owned(), codecs)
+            })
+            .collect()
+    }
+
+    struct IncomingDirectCall {
+        factory: PeerConnectionFactory,
+        peer: PeerConnection,
+        plan: OfferPlan,
+        camera_mid: String,
+        local_video: crate::video_send::LocalVideo,
+        control: CallControl,
+    }
+
+    impl IncomingDirectCall {
+        async fn answered() -> Self {
+            let factory = devices::shared_factory();
+            let peer = factory
+                .create_peer_connection(RtcConfiguration::default())
+                .unwrap();
+            let source = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, 100);
+            let microphone = factory.create_audio_track("microphone", source);
+            let mut answered = None;
+            for (offer, microphone) in [
+                (OFFER.to_owned(), Some(&microphone)),
+                (with_line(OFFER, "data_2", DATA_LINE), None),
+            ] {
+                answered = Some(
+                    answer_offer_with(
+                        &peer,
+                        microphone,
+                        &offer,
+                        AnswerVideo::Receive,
+                        None,
+                        None,
+                        false,
+                        None,
+                        true,
+                        false,
+                        false,
+                    )
+                    .await
+                    .unwrap(),
+                );
+            }
+            let answered = answered.unwrap();
+            let (handle, control) = crate::control::call_channel();
+            let local_video = crate::video_send::LocalVideo::new(
+                &factory,
+                crate::video_send::VideoMode::Pattern,
+                handle.video.clone(),
+                control.updates(),
+            );
+            Self {
+                plan: answered.remote.plan(),
+                camera_mid: answered.camera_mid.unwrap_or_else(|| "video_1".to_owned()),
+                factory,
+                peer,
+                local_video,
+                control,
+            }
+        }
+
+        fn start_share(&mut self) {
+            if !self.local_video.has_share_line() {
+                super::super::attach_share_line(
+                    &self.peer,
+                    &self.factory,
+                    &mut self.local_video,
+                    &self.plan,
+                    Some(&self.camera_mid),
+                )
+                .unwrap();
+            }
+            let screen = crate::screen::ShareSource {
+                id: 1,
+                kind: crate::screen::ShareKind::Screen,
+                title: "Synthetic screen".into(),
+            };
+            self.local_video.start_share(&screen).unwrap();
+        }
+
+        async fn share(&mut self) -> (String, SignaledOffer) {
+            self.start_share();
+            self.offer_share().await
+        }
+
+        async fn offer_share(&mut self) -> (String, SignaledOffer) {
+            let offered = build_same_peer_offer(
+                &self.peer,
+                &self.plan,
+                Layout::OneToOne,
+                false,
+                false,
+                true,
+                &self.camera_mid,
+                None,
+                self.local_video.share_mid(),
+                None,
+            )
+            .await
+            .unwrap();
+            self.local_video.apply_pending_share_parameters().unwrap();
+            offered
+        }
+    }
+
+    fn directions_labelled(sdp: &str, label: &str) -> Vec<String> {
+        crate::sdp::parse(sdp)
+            .unwrap()
+            .media
+            .iter()
+            .filter(|line| line.value("label") == Some(label))
+            .map(|line| line.direction().unwrap_or("none").to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_share_on_an_incoming_direct_call_offers_teams_codecs_and_can_retry_after_a_rejection()
+     {
+        let mut call = IncomingDirectCall::answered().await;
+        let (_, signaled) = call.share().await;
+        assert_eq!(
+            directions_labelled(&signaled.sdp, "main-video"),
+            ["recvonly"],
+            "the caller's camera keeps coming"
+        );
+        let codecs = video_codecs(&signaled.sdp);
+        assert_eq!(codecs.len(), 2, "camera and sharing lines: {codecs:?}");
+        for (mid, codecs) in &codecs {
+            assert!(
+                codecs.contains(&"h264".to_owned())
+                    && codecs
+                        .iter()
+                        .all(|codec| ["h264", "av1", "rtx"].contains(&codec.as_str())),
+                "video codecs offered on {mid}: {codecs:?}"
+            );
+        }
+
+        rollback_offer(&call.peer).await;
+        undo_change(Change::Share(true), &mut call.local_video, &call.control);
+
+        let (_, signaled) = call.share().await;
+        assert_eq!(
+            directions_labelled(&signaled.sdp, "applicationsharing-video"),
+            ["sendonly"],
+            "one sharing line in the retried offer"
+        );
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn a_share_refused_in_the_answer_can_start_again() {
+        for rejected_before in [false, true] {
+            a_share_refused_in_the_answer(rejected_before).await;
+        }
+    }
+
+    async fn a_share_refused_in_the_answer(rejected_before: bool) {
+        let mut call = IncomingDirectCall::answered().await;
+        if rejected_before {
+            call.share().await;
+            call.reject_share().await;
+        }
+        refuse_with_port_zero(&mut call).await;
+        let (_, signaled) = call.share().await;
+        assert_eq!(
+            directions_labelled(&signaled.sdp, "applicationsharing-video"),
+            ["sendonly"],
+            "one live sharing line in the new offer"
+        );
+        call.peer.close();
+    }
+
+    async fn refuse_with_port_zero(call: &mut IncomingDirectCall) {
+        let (browser_offer, signaled) = call.share().await;
+        let mut answer = crate::sdp::parse(&signaled.sdp).unwrap();
+        for media in &mut answer.media {
+            for attribute in &mut media.attributes {
+                match attribute.name.as_str() {
+                    "setup" => attribute.value = Some("passive".into()),
+                    "recvonly" => attribute.name = "sendonly".into(),
+                    "sendonly" => attribute.name = "inactive".into(),
+                    _ => {}
+                }
+            }
+            if media.value("label") == Some("applicationsharing-video") {
+                media.port = "0".into();
+            }
+        }
+        apply_answer(
+            &call.peer,
+            &crate::sdp::write(&answer),
+            &signaled,
+            &browser_offer,
+        )
+        .await
+        .unwrap();
+        assert!(!call.local_video.share_sending());
+        assert_eq!(
+            finish_share_answer(
+                &mut call.local_video,
+                Change::Share(true),
+                false,
+                &Timeline::new(false)
+            )
+            .as_deref(),
+            Some(SHARE_REFUSED_NOTICE)
+        );
+    }
+
+    /// The caller's sharing line, on and then off (synthetic values).
+    const REMOTE_SHARE: &str = "m=video 1234 RTP/SAVP 107 99\r\nc=IN IP4 192.0.2.1\r\na=mid:video_2\r\na=sendonly\r\na=label:applicationsharing-video\r\na=rtpmap:107 H264/90000\r\na=rtpmap:99 rtx/90000\r\na=fmtp:99 apt=107\r\na=ssrc:99001 cname:remote-share\r\n";
+
+    impl IncomingDirectCall {
+        async fn receive(&mut self, offer: &str) {
+            self.receive_with_hold(offer, false).await;
+        }
+
+        async fn receive_with_hold(&mut self, offer: &str, hold: bool) {
+            let answered = answer_offer_with(
+                &self.peer,
+                None,
+                offer,
+                AnswerVideo::Receive,
+                self.local_video
+                    .share_live()
+                    .then(|| self.local_video.share_mid())
+                    .flatten(),
+                self.local_video
+                    .share_live()
+                    .then_some(&self.local_video.share_track()),
+                false,
+                None,
+                false,
+                false,
+                hold,
+            )
+            .await
+            .unwrap();
+            remember_share_mids(&mut self.plan, &answered.remote);
+            adopt_negotiated_share(&self.peer, &answered.remote, &mut self.local_video).unwrap();
+        }
+
+        async fn hold_offer(
+            &self,
+            hold: bool,
+            camera: bool,
+            held_mid: Option<&str>,
+        ) -> (String, SignaledOffer) {
+            build_same_peer_offer(
+                &self.peer,
+                &self.plan,
+                Layout::OneToOne,
+                hold,
+                camera,
+                false,
+                &self.camera_mid,
+                held_mid,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn accept(&mut self, browser_offer: &str, signaled: &SignaledOffer) {
+            let mut answer = crate::sdp::parse(&signaled.sdp).unwrap();
+            for media in &mut answer.media {
+                for attribute in &mut media.attributes {
+                    match attribute.name.as_str() {
+                        "setup" => attribute.value = Some("passive".into()),
+                        "recvonly" => attribute.name = "sendonly".into(),
+                        "sendonly" => attribute.name = "recvonly".into(),
+                        _ => {}
+                    }
+                }
+            }
+            apply_answer(
+                &self.peer,
+                &crate::sdp::write(&answer),
+                signaled,
+                browser_offer,
+            )
+            .await
+            .unwrap();
+        }
+
+        async fn reject_share(&mut self) {
+            rollback_offer(&self.peer).await;
+            undo_change(Change::Share(true), &mut self.local_video, &self.control);
+        }
+
+        fn assert_sharing(&self, case: &str) {
+            assert!(self.local_video.share_sending(), "{case}: sending");
+            let mid = self.local_video.share_mid().expect("a negotiated line");
+            let parameters = peer_transceiver(&self.peer, &mid)
+                .unwrap()
+                .sender()
+                .parameters();
+            assert_eq!(
+                parameters.degradation_preference(),
+                Some(libwebrtc::rtp_parameters::DegradationPreference::MaintainResolution),
+                "{case}: share parameters"
+            );
+            assert!(
+                parameters
+                    .encodings
+                    .iter()
+                    .all(|encoding| encoding.active && encoding.max_framerate.is_some()),
+                "{case}: share encodings"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_share_teams_rejected_sends_when_teams_accepts_the_next_one() {
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        call.reject_share().await;
+        let (browser_offer, signaled) = call.share().await;
+        call.accept(&browser_offer, &signaled).await;
+        call.assert_sharing("added line");
+        call.peer.close();
+
+        let mut call = IncomingDirectCall::answered().await;
+        let base = with_line(OFFER, "data_2", DATA_LINE);
+        call.receive(&with_line(&base, "video_2", REMOTE_SHARE))
+            .await;
+        call.receive(&with_line(
+            &base,
+            "video_2",
+            &REMOTE_SHARE.replace("a=sendonly", "a=inactive"),
+        ))
+        .await;
+        call.share().await;
+        assert_eq!(call.local_video.share_mid().as_deref(), Some("video_2"));
+        call.reject_share().await;
+        let (browser_offer, signaled) = call.share().await;
+        call.accept(&browser_offer, &signaled).await;
+        call.assert_sharing("caller's stopped sharing line");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn resume_restores_only_a_previously_sending_camera() {
+        let cases = [
+            ("sendrecv", false, false, "recvonly"),
+            ("sendrecv", true, false, "recvonly"),
+            ("sendonly", false, false, "recvonly"),
+            ("recvonly", true, false, "inactive"),
+            ("inactive", false, false, "inactive"),
+            ("sendrecv", true, true, "sendrecv"),
+        ];
+        for ((remote, camera_before, camera_after, expected), re_offer) in cases
+            .into_iter()
+            .flat_map(|case| [(case, true), (case, false)])
+        {
+            let mut call = IncomingDirectCall::answered().await;
+            let offer = with_line(OFFER, "data_2", DATA_LINE);
+            let camera = |direction: &str| {
+                offer.replace("a=mid:video_1", &format!("a=mid:video_1\na={direction}"))
+            };
+            call.receive(&camera(remote)).await;
+            let mut held_mid = None;
+            let (browser, held) = call.hold_offer(true, camera_before, None).await;
+            assert_eq!(directions_labelled(&held.sdp, "main-video"), ["inactive"]);
+            let answer = held.sdp.replace("a=setup:actpass", "a=setup:passive");
+            apply_hold_answer(
+                &call.peer,
+                &answer,
+                &held,
+                &browser,
+                Change::Hold(true),
+                Some(&call.camera_mid),
+                &mut held_mid,
+            )
+            .await
+            .unwrap();
+            if re_offer {
+                call.receive_with_hold(&camera("inactive"), true).await;
+            }
+            let (browser, resumed) = call
+                .hold_offer(false, camera_after, held_mid.as_deref())
+                .await;
+            assert_eq!(
+                directions_labelled(&resumed.sdp, "main-video"),
+                [expected],
+                "{remote}, camera {camera_before} -> {camera_after}, re-offer {re_offer}"
+            );
+            assert_eq!(
+                direction_of(&browser, &call.camera_mid).as_deref(),
+                Some(expected)
+            );
+            let answer = resumed.sdp.replace("a=setup:actpass", "a=setup:passive");
+            let answer = if re_offer {
+                answer.replace("a=recvonly", "a=sendonly")
+            } else {
+                rewrite_directions(&answer, |line| {
+                    (line.kind == "video").then_some(if camera_after {
+                        "recvonly"
+                    } else {
+                        INACTIVE
+                    })
+                })
+            };
+            apply_hold_answer(
+                &call.peer,
+                &answer,
+                &resumed,
+                &browser,
+                Change::Hold(false),
+                Some(&call.camera_mid),
+                &mut held_mid,
+            )
+            .await
+            .unwrap();
+            if re_offer {
+                call.receive(&camera("inactive")).await;
+            }
+            let (_, next) = call.hold_offer(false, false, held_mid.as_deref()).await;
+            assert_eq!(
+                directions_labelled(&next.sdp, "main-video"),
+                ["inactive"],
+                "after resume: {remote}, camera {camera_before} -> {camera_after}, re-offer {re_offer}"
+            );
+            call.peer.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_share_reuses_the_callers_active_line() {
+        assert_active_share_reused(IncomingDirectCall::answered().await).await;
+    }
+
+    #[tokio::test]
+    async fn a_share_after_port_zero_reuses_the_callers_active_line() {
+        let mut call = IncomingDirectCall::answered().await;
+        refuse_with_port_zero(&mut call).await;
+        assert_active_share_reused(call).await;
+    }
+
+    async fn assert_active_share_reused(mut call: IncomingDirectCall) {
+        let base = with_line(OFFER, "data_2", DATA_LINE);
+        call.receive(&with_line(&base, "video_2", REMOTE_SHARE))
+            .await;
+        let (browser, signaled) = call.share().await;
+        assert_eq!(
+            directions_labelled(&signaled.sdp, "applicationsharing-video"),
+            ["sendrecv"]
+        );
+        call.accept(&browser, &signaled).await;
+        assert_eq!(call.local_video.share_mid().as_deref(), Some("video_2"));
+        call.assert_sharing("active caller");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn removing_the_shared_line_stops_capture_and_notifies_once() {
+        let mut call = IncomingDirectCall::answered().await;
+        let base = with_line(OFFER, "data_2", DATA_LINE);
+        let offer = with_line(&base, "video_2", REMOTE_SHARE);
+        call.receive(&offer).await;
+        let (browser, signaled) = call.share().await;
+        call.accept(&browser, &signaled).await;
+        call.assert_sharing("before removal");
+        assert!(stop_removed_share(&mut call.local_video).is_none());
+        call.receive(&offer.replace("m=video 1234 ", "m=video 0 "))
+            .await;
+        assert_eq!(
+            stop_removed_share(&mut call.local_video).as_deref(),
+            Some(SHARE_REFUSED_NOTICE)
+        );
+        assert!(!call.local_video.sharing());
+        assert!(stop_removed_share(&mut call.local_video).is_none());
+        let next = offer.replace("video_2", "video_3");
+        call.receive(&next).await;
+        let (browser, signaled) = call.share().await;
+        assert_eq!(
+            directions_labelled(&signaled.sdp, "applicationsharing-video"),
+            ["sendrecv"]
+        );
+        call.accept(&browser, &signaled).await;
+        call.assert_sharing("replacement line");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn a_mixer_parameter_failure_keeps_the_share_live_for_retry() {
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        call.reject_share().await;
+        call.start_share();
+        assert!(call.local_video.apply_pending_share_parameters().is_err());
+        assert!(
+            finish_share_answer(
+                &mut call.local_video,
+                Change::IceRestart,
+                true,
+                &Timeline::new(false)
+            )
+            .is_none()
+        );
+        assert!(call.local_video.share_live());
+        let (browser, signaled) = call.offer_share().await;
+        call.accept(&browser, &signaled).await;
+        call.assert_sharing("mixer retry");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn a_refused_share_reuses_the_callers_new_sharing_line() {
+        for active in [true, false] {
+            let mut call = IncomingDirectCall::answered().await;
+            call.share().await;
+            call.reject_share().await;
+            let base = with_line(OFFER, "data_2", DATA_LINE);
+            let offer = with_line(&base, "video_2", REMOTE_SHARE);
+            call.receive(&offer).await;
+            if !active {
+                call.receive(&offer.replace("a=sendonly", "a=inactive"))
+                    .await;
+            }
+            let (browser, signaled) = call.share().await;
+            assert_eq!(
+                directions_labelled(&signaled.sdp, "applicationsharing-video"),
+                [if active { "sendrecv" } else { "sendonly" }]
+            );
+            call.accept(&browser, &signaled).await;
+            assert_eq!(call.local_video.share_mid().as_deref(), Some("video_2"));
+            call.assert_sharing("caller's new line");
+            call.peer.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_share_resent_after_glare_uses_the_callers_new_line() {
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        rollback_offer(&call.peer).await;
+        call.local_video.share_offer_rolled_back();
+        let base = with_line(OFFER, "data_2", DATA_LINE);
+        call.receive(&with_line(&base, "video_2", REMOTE_SHARE))
+            .await;
+        let (browser, signaled) = call.offer_share().await;
+        assert_eq!(
+            directions_labelled(&signaled.sdp, "applicationsharing-video"),
+            ["sendrecv"]
+        );
+        call.accept(&browser, &signaled).await;
+        call.assert_sharing("glare on caller's line");
+        assert!(
+            call.local_video
+                .share_line()
+                .unwrap()
+                .sender()
+                .track()
+                .is_some()
+        );
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn a_failed_parameter_write_is_retried_when_the_offer_unlocks_the_sender() {
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        call.reject_share().await;
+        call.start_share();
+        assert!(call.local_video.apply_pending_share_parameters().is_err());
+        let (browser, signaled) = call.offer_share().await;
+        call.accept(&browser, &signaled).await;
+        call.assert_sharing("retried parameters");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn a_persistent_parameter_failure_stops_the_capture_and_reports_it() {
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        call.reject_share().await;
+        call.start_share();
+        assert!(call.local_video.apply_pending_share_parameters().is_err());
+        let notice = finish_share_answer(
+            &mut call.local_video,
+            Change::Camera(true),
+            false,
+            &Timeline::new(false),
+        )
+        .expect("the sender is still locked");
+        assert!(notice.starts_with(SHARING_START_NOTICE));
+        assert!(!call.local_video.sharing());
+        let (browser, signaled) = call.share().await;
+        call.accept(&browser, &signaled).await;
+        call.assert_sharing("new attempt");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn a_share_offer_sent_again_after_glare_keeps_its_share_parameters() {
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        rollback_offer(&call.peer).await;
+        call.local_video.share_offer_rolled_back();
+        let (browser_offer, signaled) = build_same_peer_offer(
+            &call.peer,
+            &call.plan,
+            Layout::OneToOne,
+            false,
+            false,
+            true,
+            &call.camera_mid,
+            None,
+            call.local_video.share_mid(),
+            None,
+        )
+        .await
+        .unwrap();
+        call.local_video.apply_pending_share_parameters().unwrap();
+        call.accept(&browser_offer, &signaled).await;
+        call.assert_sharing("glare resend");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn a_share_starts_on_a_new_line_after_teams_stops_the_kept_one() {
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        call.reject_share().await;
+        super::super::start_camera_line(
+            &mut call.local_video,
+            &call.peer,
+            Some(&call.camera_mid),
+            &crate::devices::DeviceChoice::SystemDefault,
+        )
+        .unwrap();
+        let (browser_offer, signaled) = build_same_peer_offer(
+            &call.peer,
+            &call.plan,
+            Layout::OneToOne,
+            false,
+            true,
+            false,
+            &call.camera_mid,
+            None,
+            call.local_video.share_mid(),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut answer = crate::sdp::parse(&signaled.sdp).unwrap();
+        for media in &mut answer.media {
+            for attribute in &mut media.attributes {
+                match attribute.name.as_str() {
+                    "setup" => attribute.value = Some("passive".into()),
+                    "recvonly" => attribute.name = "sendonly".into(),
+                    "sendonly" => attribute.name = "recvonly".into(),
+                    _ => {}
+                }
+            }
+            if media.value("label") == Some("applicationsharing-video") {
+                media.port = "0".into();
+            }
+        }
+        apply_answer(
+            &call.peer,
+            &crate::sdp::write(&answer),
+            &signaled,
+            &browser_offer,
+        )
+        .await
+        .unwrap();
+        call.local_video.apply_pending_share_parameters().unwrap();
+
+        let (browser_offer, signaled) = call.share().await;
+        call.accept(&browser_offer, &signaled).await;
+        call.assert_sharing("new line");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn a_kept_sharing_line_stays_when_the_caller_moves_their_camera() {
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        call.reject_share().await;
+        let base = with_line(OFFER, "data_2", DATA_LINE);
+        let video = &OFFER[OFFER.find("m=video").unwrap()..];
+        let moved = video
+            .replace("a=mid:video_1", "a=mid:video_2\na=sendrecv")
+            .replace("60083-60182", "60400-60499")
+            .replace("FID 60083 60133", "FID 60400 60450");
+        let re_offer = with_line(
+            &base.replace("a=mid:video_1", "a=mid:video_1\na=inactive"),
+            "video_2",
+            &moved,
+        );
+        let answered = answer_offer_with(
+            &call.peer,
+            None,
+            &re_offer,
+            AnswerVideo::Receive,
+            None,
+            None,
+            false,
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let (mid, camera) = moved_camera_line(
+            &call.peer,
+            Some(&call.camera_mid),
+            answered.camera_mid.as_deref(),
+        )
+        .expect("the camera moved to video_2");
+        let share = call.local_video.share_line();
+        assert!(share.is_some(), "the rolled-back line is kept");
+        call.camera_mid = mid;
+        call.local_video
+            .set_lines(crate::video_layout::VideoLines { camera, share })
+            .unwrap();
+        call.plan = answered.remote.plan();
+
+        let (browser_offer, signaled) = call.share().await;
+        assert_eq!(
+            directions_labelled(&signaled.sdp, "applicationsharing-video"),
+            ["sendonly"]
+        );
+        assert_eq!(
+            directions(&signaled.sdp, "video").len(),
+            3,
+            "no orphaned line"
+        );
+        call.accept(&browser_offer, &signaled).await;
+        call.assert_sharing("kept line");
+        call.peer.close();
     }
 }

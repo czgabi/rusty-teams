@@ -21,6 +21,21 @@ pub trait Launcher: Send + Sync {
         self.kill_listener(port)
     }
 
+    /// The PID of the browser on `port`, when this launcher can signal it by PID.
+    fn browser_pid(&self, _port: u16) -> Option<String> {
+        None
+    }
+
+    /// Gives `pid` until `term_at` to quit by itself, then SIGTERM, and waits until `give_up`.
+    fn stop_pid(
+        &self,
+        _pid: &str,
+        _term_at: std::time::Instant,
+        _give_up: std::time::Instant,
+    ) -> Result<(), BrowserError> {
+        Ok(())
+    }
+
     /// Whether the browser on `port` runs this launcher's profile; `None` when that cannot be told.
     fn runs_own_profile(&self, _port: u16) -> Option<bool> {
         None
@@ -33,14 +48,31 @@ const LISTEN_PROBE: Duration = Duration::from_millis(200);
 /// nothing listens on. A port held by a browser of another profile is never chosen; one whose
 /// owner cannot be told is taken as this profile's.
 pub fn own_port(launcher: &dyn Launcher, candidates: &[u16]) -> Option<u16> {
-    let listening = |port: u16| {
-        TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), LISTEN_PROBE).is_ok()
-    };
     candidates
         .iter()
         .copied()
         .find(|port| listening(*port) && launcher.runs_own_profile(*port) != Some(false))
         .or_else(|| candidates.iter().copied().find(|port| !listening(*port)))
+}
+
+/// [`own_port`] of `candidates`, but this profile's browser already running on a `fallbacks`
+/// port wins, and when every candidate is held by another profile the first free fallback is
+/// taken. A fallback port is adopted only when its listener is known to run this profile.
+pub fn own_port_with_fallbacks(
+    launcher: &dyn Launcher,
+    candidates: &[u16],
+    fallbacks: &[u16],
+) -> Option<u16> {
+    fallbacks
+        .iter()
+        .copied()
+        .find(|port| listening(*port) && launcher.runs_own_profile(*port) == Some(true))
+        .or_else(|| own_port(launcher, candidates))
+        .or_else(|| fallbacks.iter().copied().find(|port| !listening(*port)))
+}
+
+fn listening(port: u16) -> bool {
+    TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), LISTEN_PROBE).is_ok()
 }
 
 pub struct ArgumentSpec<'a> {
@@ -270,6 +302,19 @@ impl Launcher for SystemLauncher {
         crate::process::terminate_listener(self.config.platform, port)
     }
 
+    fn browser_pid(&self, port: u16) -> Option<String> {
+        crate::process::browser_pid(self.config.platform, port)
+    }
+
+    fn stop_pid(
+        &self,
+        pid: &str,
+        term_at: std::time::Instant,
+        give_up: std::time::Instant,
+    ) -> Result<(), BrowserError> {
+        crate::process::stop_pid(self.config.platform, pid, term_at, give_up)
+    }
+
     fn runs_own_profile(&self, port: u16) -> Option<bool> {
         crate::process::listener_runs_profile(
             self.config.platform,
@@ -351,6 +396,39 @@ mod tests {
         let held = listeners(1);
         let taken = held[0].local_addr().unwrap().port();
         assert_eq!(own_port(&Owners(vec![(taken, false)]), &[taken]), None);
+    }
+
+    #[test]
+    fn a_fallback_is_used_only_when_another_profile_holds_the_port() {
+        let held = listeners(2);
+        let primary = held[0].local_addr().unwrap().port();
+        let unknown = held[1].local_addr().unwrap().port();
+        let free = free_port();
+        let launcher = Owners(vec![(primary, false)]);
+        assert_eq!(
+            own_port_with_fallbacks(&launcher, &[primary], &[unknown, free]),
+            Some(free)
+        );
+        assert_eq!(
+            own_port_with_fallbacks(&Owners(Vec::new()), &[free], &[unknown]),
+            Some(free)
+        );
+        assert_eq!(
+            own_port_with_fallbacks(&launcher, &[primary], &[unknown]),
+            None
+        );
+    }
+
+    #[test]
+    fn its_browser_on_a_fallback_wins_over_a_free_port() {
+        let held = listeners(1);
+        let own = held[0].local_addr().unwrap().port();
+        let free = free_port();
+        let launcher = Owners(vec![(own, true)]);
+        assert_eq!(
+            own_port_with_fallbacks(&launcher, &[free], &[own]),
+            Some(own)
+        );
     }
 
     #[test]
