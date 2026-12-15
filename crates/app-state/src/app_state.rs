@@ -1273,10 +1273,11 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.pending_jump = Some((selection.conversation_id().to_owned(), message_id));
-        if self.selection.as_ref() == Some(&selection) {
+        let already_open = !self.new_chat && self.selection.as_ref() == Some(&selection);
+        // Also when it is open: it may be covered by Saved, Manage team or the call-end screen.
+        self.select(selection, cx);
+        if already_open {
             cx.emit(AppEvent::Jump);
-        } else {
-            self.select(selection, cx);
         }
     }
 
@@ -1856,11 +1857,14 @@ impl AppState {
     }
 
     /// [`Self::select`] for a click on a notification: a conversation that is already open comes out
-    /// from under whatever covers it, and its view scrolls and refreshes.
+    /// from under whatever covers it, and a chat scrolls and refreshes. A channel does not: opening
+    /// it again would drop a half-written reply or subject.
     pub fn select_or_refresh(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        let already_open = !self.new_chat && self.selection.as_ref() == Some(&selection);
+        let refresh = !self.new_chat
+            && matches!(selection, Selection::Chat(_))
+            && self.selection.as_ref() == Some(&selection);
         self.select(selection, cx);
-        if already_open {
+        if refresh {
             cx.emit(AppEvent::Selection);
             cx.notify();
         }

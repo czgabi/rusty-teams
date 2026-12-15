@@ -1318,7 +1318,7 @@ impl AppShell {
 
     fn press_tab_key(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
         // Behind the image viewer or a dialog the list must not move unseen.
-        let list_covered = self.lightbox.is_some() || self.open_dialogs(cx) > 0;
+        let list_covered = self.lightbox.is_some() || self.navigation_blocked(cx);
         self.close_lightbox(window, cx);
         self.sidebar.update(cx, |sidebar, cx| {
             if list_covered {
