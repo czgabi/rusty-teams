@@ -2088,6 +2088,13 @@ impl Render for ConversationView {
         if newest_on_top && rows_seen != usize::MAX {
             self.feed_at_top = rows_seen == 0;
         }
+        // Once the reader scrolls away the list no longer follows its end, so the strip can open fully
+        // without moving the messages. An open message menu stays where it opened, so its message must not
+        // glide away from it.
+        if self.context_menu.is_some() || !self.scroller.read(cx).is_following_tail() {
+            self.composer
+                .update(cx, |composer, _| composer.end_reply_glide());
+        }
         let forward_selection = self.active_forward_selection(cx);
         let rows = self.rows.clone();
         let rows_seen = self.feed_rows_seen.clone();
@@ -2718,10 +2725,14 @@ mod tests {
     };
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, Pixels, ScrollDelta, ScrollWheelEvent, TestAppContext,
+        VisualTestContext, WindowOptions, point, px,
+    };
     use store::Store;
 
     use super::ConversationView;
+    use super::paging::MessageScroll;
     use crate::app_state::{AppState, Mode, Selection};
     use crate::image_view_gallery::MediaViewerRequest;
     use crate::rows::Row;
@@ -2938,6 +2949,285 @@ mod tests {
 
         finish(cx, Ok(Vec::new()));
         assert_eq!(notice(cx), None);
+    }
+
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+
+    /// A long demo chat at its newest message, in a window that draws frame by frame.
+    struct ReplyChat {
+        visual: VisualTestContext,
+        view: Entity<ConversationView>,
+        chat_id: String,
+    }
+
+    impl ReplyChat {
+        fn open(cx: &mut TestAppContext) -> Self {
+            let (view, chat_id, _) = long_cached_chat(cx);
+            let window = cx.windows()[0];
+            let mut chat = ReplyChat {
+                visual: VisualTestContext::from_window(window, cx),
+                view,
+                chat_id,
+            };
+            chat.frames(3);
+            chat.scroll(MessageScroll::Bottom);
+            chat
+        }
+
+        fn frames(&mut self, count: usize) {
+            for _ in 0..count {
+                self.visual.executor().advance_clock(FRAME);
+                self.visual.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                });
+                self.visual.run_until_parked();
+                self.visual.update(|window, cx| window.render_frame(cx));
+            }
+        }
+
+        fn scroll(&mut self, scroll: MessageScroll) {
+            let view = self.view.clone();
+            self.visual
+                .update(|_, cx| view.update(cx, |this, cx| this.scroll_messages(scroll, cx)));
+            self.frames(2);
+        }
+
+        /// Quotes the loaded message `from_end` places before the newest one.
+        fn reply(&mut self, from_end: usize) {
+            let view = self.view.clone();
+            self.visual.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    let key = this
+                        .rows
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .flat_map(Row::messages)
+                        .nth(from_end)
+                        .map(|message| message.key.clone())
+                        .expect("a loaded message");
+                    this.begin_reply(&key, window, cx);
+                    assert_eq!(this.composer.read(cx).reply_target_id(), Some(key.as_str()));
+                })
+            });
+            self.visual.run_until_parked();
+            self.visual.update(|window, cx| window.render_frame(cx));
+        }
+
+        fn gliding(&mut self) -> bool {
+            let view = self.view.clone();
+            self.visual
+                .update(|_, cx| view.read(cx).composer.read(cx).reply_glides(cx))
+        }
+
+        /// The top edge of the first drawn row, as (row, position).
+        fn top_row(&mut self) -> (usize, Pixels) {
+            let view = self.view.clone();
+            self.visual.update(|_, cx| {
+                let scroller = view.read(cx).scroller.read(cx);
+                let top = scroller.top_item();
+                (top, scroller.item_bounds(top).expect("drawn row").top())
+            })
+        }
+
+        fn last_row_bottom(&mut self) -> Pixels {
+            let view = self.view.clone();
+            self.visual.update(|_, cx| {
+                let scroller = view.read(cx).scroller.read(cx);
+                let last = scroller.item_count() - 1;
+                scroller.item_bounds(last).expect("drawn row").bottom()
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_reply_at_the_bottom_moves_the_chat_up_in_steps_and_then_rests(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        let resting = chat.last_row_bottom();
+        chat.reply(1);
+        assert_eq!(chat.last_row_bottom(), resting, "nothing jumps at first");
+        let mut positions = vec![resting];
+        while chat.gliding() {
+            chat.frames(1);
+            positions.push(chat.last_row_bottom());
+            assert!(positions.len() < 20, "the glide never ended");
+        }
+        assert!(positions.len() > 5, "{positions:?}");
+        assert!(
+            positions.windows(2).all(|pair| pair[1] <= pair[0]),
+            "{positions:?}"
+        );
+        let moved = resting - *positions.last().unwrap();
+        assert!((moved - px(60.)).abs() <= px(1.), "{positions:?}");
+        let last = chat.last_row_bottom();
+        chat.frames(3);
+        assert_eq!(chat.last_row_bottom(), last, "the chat rests");
+    }
+
+    #[gpui_kit::test]
+    fn a_reply_while_scrolled_up_moves_nothing(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.scroll(MessageScroll::PageUp);
+        let before = chat.top_row();
+        chat.reply(10);
+        assert!(!chat.gliding());
+        assert_eq!(chat.top_row(), before);
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_up_ends_the_glide_and_keeps_the_place(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.reply(1);
+        chat.frames(2);
+        assert!(chat.gliding());
+        let position = chat
+            .visual
+            .debug_bounds(super::TIMELINE_TAG)
+            .expect("timeline")
+            .center();
+        chat.visual.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        });
+        chat.visual.update(|window, cx| window.render_frame(cx));
+        assert!(!chat.gliding());
+        let after = chat.top_row();
+        chat.frames(12);
+        assert_eq!(chat.top_row(), after);
+    }
+
+    #[gpui_kit::test]
+    fn a_paging_key_ends_the_glide_and_keeps_the_place(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.reply(1);
+        chat.frames(2);
+        assert!(chat.gliding());
+        chat.scroll(MessageScroll::PageUp);
+        assert!(!chat.gliding());
+        let after = chat.top_row();
+        chat.frames(12);
+        assert_eq!(chat.top_row(), after);
+    }
+
+    #[gpui_kit::test]
+    fn an_open_message_menu_ends_the_glide(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.reply(1);
+        chat.frames(2);
+        assert!(chat.gliding());
+        let view = chat.view.clone();
+        chat.visual.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.open_context_menu("a-message", point(px(400.), px(300.)), cx)
+            })
+        });
+        chat.visual.update(|window, cx| window.render_frame(cx));
+        assert!(!chat.gliding());
+        let after = chat.last_row_bottom();
+        chat.frames(12);
+        assert_eq!(chat.last_row_bottom(), after);
+    }
+
+    #[gpui_kit::test]
+    fn a_row_change_above_the_last_row_ends_the_glide(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.reply(1);
+        chat.frames(2);
+        assert!(chat.gliding());
+        let view = chat.view.clone();
+        chat.visual.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                // The same rows without the second to last one: the last row stays what it was.
+                let mut rows = this.rows.borrow().clone();
+                rows.remove(rows.len() - 2);
+                this.apply_rows(rows, false, cx);
+            })
+        });
+        assert!(!chat.gliding());
+    }
+
+    #[gpui_kit::test]
+    fn a_new_message_ends_the_glide_at_the_bottom(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.reply(1);
+        chat.frames(2);
+        assert!(chat.gliding());
+        let (view, chat_id) = (chat.view.clone(), chat.chat_id.clone());
+        chat.visual.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.app
+                    .read(cx)
+                    .store
+                    .upsert_messages(&[store::MessageRecord {
+                        conversation_id: chat_id,
+                        message_id: "newest".into(),
+                        sender_id: Some("user-older".into()),
+                        sender_name: Some("Older Example".into()),
+                        created_at: chrono::Utc::now() + chrono::Duration::days(1),
+                        body_html: "<p>new</p>".into(),
+                        links_json: "[]".into(),
+                        attachments_json: "[]".into(),
+                        reactions_json: "[]".into(),
+                        mentions_json: "[]".into(),
+                        ..Default::default()
+                    }])
+                    .unwrap();
+                this.rebuild(false, cx);
+            })
+        });
+        assert!(!chat.gliding());
+        chat.frames(1);
+        let after = chat.last_row_bottom();
+        chat.frames(12);
+        assert_eq!(chat.last_row_bottom(), after);
+    }
+
+    #[gpui_kit::test]
+    fn only_an_opening_strip_glides(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.reply(1);
+        chat.frames(12);
+        assert!(!chat.gliding());
+        chat.reply(2);
+        assert!(!chat.gliding(), "the strip was already open");
+
+        let view = chat.view.clone();
+        let drop_quote = |chat: &mut ReplyChat| {
+            chat.visual.update(|_, cx| {
+                let composer = view.read(cx).composer.clone();
+                composer.update(cx, |composer, cx| composer.set_reply(None, cx));
+            });
+        };
+        drop_quote(&mut chat);
+        chat.frames(1);
+        chat.reply(1);
+        assert!(chat.gliding());
+        drop_quote(&mut chat);
+        assert!(!chat.gliding(), "a closed strip has nothing left to open");
+        chat.frames(1);
+
+        chat.reply(1);
+        assert!(chat.gliding());
+        chat.visual.update(|window, cx| {
+            let composer = view.read(cx).composer.clone();
+            composer.update(cx, |composer, cx| {
+                composer.set_conversation("another-chat", window, cx)
+            });
+        });
+        assert!(!chat.gliding(), "another chat starts at rest");
+    }
+
+    #[gpui_kit::test]
+    fn reduced_motion_opens_the_strip_at_once(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.visual.update(|_, cx| cx.set_reduce_motion(true));
+        let resting = chat.last_row_bottom();
+        chat.reply(1);
+        assert!(!chat.gliding());
+        let moved = resting - chat.last_row_bottom();
+        assert!((moved - px(60.)).abs() <= px(1.), "{moved:?}");
     }
 
     #[gpui_kit::test]

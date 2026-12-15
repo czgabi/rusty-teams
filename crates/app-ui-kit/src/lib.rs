@@ -4,6 +4,7 @@ pub mod draft_style;
 pub mod layout;
 pub mod long_press;
 pub mod middle_autoscroll;
+pub mod motion;
 pub mod reaction_proposal_pill;
 pub mod render;
 pub mod scroll_edge;

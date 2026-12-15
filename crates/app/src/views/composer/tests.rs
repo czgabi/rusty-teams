@@ -702,6 +702,43 @@ mod keys {
         assert!(outgoing.html().starts_with("Thanks @Ada Example"));
     }
 
+    /// Draws only when something asks for it, unlike `render_frame`.
+    #[gpui_kit::test]
+    fn an_opening_reply_strip_asks_for_frames_until_it_is_open(cx: &mut TestAppContext) {
+        let mut typist = typist(cx);
+        let next_frame = |typist: &mut Typist| {
+            typist
+                .cx
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            let mut callbacks = 0;
+            typist.act(|window, cx| callbacks = window.simulate_next_frame(cx));
+            callbacks
+        };
+        while next_frame(&mut typist) > 0 {}
+        let composer = typist.composer.clone();
+        typist.act(|_, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_reply(
+                    Some(super::super::ReplyPreview {
+                        message_id: "m1".into(),
+                        author: "Bo".into(),
+                        excerpt: "question".into(),
+                    }),
+                    cx,
+                );
+                composer.glide_reply_in(cx);
+            });
+        });
+        let mut frames = 0;
+        while next_frame(&mut typist) > 0 {
+            frames += 1;
+            assert!(frames < 30, "the open strip still asks for frames");
+        }
+        assert!(frames >= 9, "the strip stopped after {frames} frames");
+        assert_eq!(next_frame(&mut typist), 0);
+    }
+
     #[gpui_kit::test]
     fn a_mention_at_the_start_of_a_line_is_placed_on_send(cx: &mut TestAppContext) {
         use crate::views::proposal_card::sample_entry;

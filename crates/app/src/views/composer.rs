@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use app_ui_kit::motion::{CONTENT_GLIDE, Glide};
 use chrono::{DateTime, Utc};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -210,6 +211,7 @@ pub struct Composer {
     /// Counts reply target changes and when the last one was; the reply strip pops once per change from one message
     /// to another, not when a reply starts from nothing or a restored draft brings the strip back.
     reply_pop: (u64, Option<Instant>),
+    reply_glide: Option<Glide>,
     editing: Option<EditPreview>,
     mention_inputs: HashMap<String, MentionInput>,
     mention_counter: usize,
@@ -358,6 +360,7 @@ impl Composer {
             inline: false,
             reply: None,
             reply_pop: (0, None),
+            reply_glide: None,
             editing: None,
             mention_inputs: HashMap::new(),
             mention_counter: 0,
@@ -1052,6 +1055,7 @@ impl Composer {
             self.discard_uploaded(dropped, cx);
             self.remove_orphan_image_tokens(window, cx);
             self.reply = None;
+            self.reply_glide = None;
             self.link.reset();
             if self.editing.take().is_some() {
                 self.load_draft(Draft::default(), InputContent::new(""), window, cx);
@@ -1074,18 +1078,48 @@ impl Composer {
     /// The draft's images follow the user into this chat; any other switch clears the tray.
 
     pub fn set_reply(&mut self, reply: Option<ReplyPreview>, cx: &mut Context<Self>) {
-        self.reply_pop = next_reply_pop(
-            self.reply_pop,
-            self.reply_target_id(),
-            reply.as_ref().map(|reply| reply.message_id.as_str()),
-            Instant::now(),
-        );
+        // A strip that is still opening already moves: one animation at a time.
+        let opening = self
+            .reply_glide
+            .is_some_and(|glide| glide.progress(cx).is_some());
+        if !opening {
+            self.reply_pop = next_reply_pop(
+                self.reply_pop,
+                self.reply_target_id(),
+                reply.as_ref().map(|reply| reply.message_id.as_str()),
+                Instant::now(),
+            );
+        }
         self.reply = reply;
         if self.reply.is_some() {
             self.editing = None;
+        } else {
+            self.reply_glide = None;
         }
         self.schedule_draft_save(cx);
         cx.notify();
+    }
+
+    /// Opens the reply strip over a few frames. The message list follows its end while the composer grows, so the
+    /// chat moves up with the strip.
+    pub fn glide_reply_in(&mut self, cx: &mut Context<Self>) {
+        self.reply_glide = Glide::start(CONTENT_GLIDE, cx);
+        cx.notify();
+    }
+
+    /// Shows the rest of the strip with the next draw.
+    pub fn end_reply_glide(&mut self) {
+        self.reply_glide = None;
+    }
+
+    #[cfg(test)]
+    pub fn reply_glides(&self, cx: &App) -> bool {
+        self.reply_glide
+            .is_some_and(|glide| glide.progress(cx).is_some())
+    }
+
+    pub fn shows_reply_or_edit_strip(&self) -> bool {
+        self.reply.is_some() || self.editing.is_some()
     }
 
     /// The message the reply strip quotes.
@@ -1350,6 +1384,7 @@ impl Composer {
         let content = self.with_mention_tokens(content, &outgoing.draft, &outgoing.mentions);
         self.load_draft(outgoing.draft.clone(), content, window, cx);
         self.reply = outgoing.reply.clone();
+        self.reply_glide = None;
         self.editing = outgoing.edit.clone();
         self.link.restore(outgoing.link_preview.clone());
         if outgoing.edit.is_none() {
