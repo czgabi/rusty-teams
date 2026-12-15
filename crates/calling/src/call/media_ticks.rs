@@ -8,6 +8,16 @@ use super::*;
 // Direct calls may spend five seconds gathering ICE candidates before the signaling POST.
 const ICE_RESTART_OFFER_LIMIT: Duration = Duration::from_secs(7);
 
+pub(super) fn report_effects_failure(s: &DriveState, timeline: &Timeline, control: &CallControl) {
+    if s.local_video.take_effects_failure() {
+        timeline.record(
+            "camera effects failed",
+            "no mask from the segmentation model",
+        );
+        control.send(CallUpdate::Notice(CAMERA_EFFECTS_FAILED_NOTICE.into()));
+    }
+}
+
 #[allow(unused_variables, unreachable_code, clippy::too_many_arguments)]
 pub(super) async fn on_stats(
     s: &mut DriveState,
@@ -20,10 +30,7 @@ pub(super) async fn on_stats(
     state: &mut CallState,
     report: &mut CallReport,
 ) -> Result<DriveStep> {
-    if s.local_video.take_effects_failure() {
-        timeline.record("camera effects failed", "segmentation model did not load");
-        control.send(CallUpdate::Notice(CAMERA_EFFECTS_FAILED_NOTICE.into()));
-    }
+    report_effects_failure(s, timeline, control);
     let speaking =
         active_speakers::speaking_sources(&active_speakers::audio_sources(&s.current.peer));
     if speaking != s.speaking_sources {

@@ -313,6 +313,9 @@ impl PrejoinView {
             (_, true) if self.preview.background_failed() => {
                 centered_note(&tr(calling::notices::BACKGROUND_IMAGE_FAILED_NOTICE))
             }
+            (_, true) if self.preview.effects_failed() => {
+                centered_note(&tr(calling::notices::CAMERA_EFFECTS_FAILED_NOTICE))
+            }
             (Some(image), _) => img(ImageSource::Render(image.clone()))
                 .size_full()
                 .object_fit(ObjectFit::Contain)

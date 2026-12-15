@@ -19,6 +19,8 @@ pub const SOFT_FOCUS_DEFAULT: u8 = 50;
 const AVERAGE_WEIGHT: f64 = 0.1;
 const FIRST_FRAME_GAP: Duration = Duration::from_millis(33);
 const MAX_THREADS: usize = 4;
+/// Loading the models can take seconds; a camera covered for longer than this needs an explanation.
+const COVER_UNEXPLAINED: Duration = Duration::from_secs(10);
 const GAMMA_NEUTRAL: f32 = 1.;
 const GAMMA_VISIBLE: f32 = 0.01;
 
@@ -85,11 +87,14 @@ impl CameraEffects {
 
 /// Runs on the effects thread: brightness, soft focus, background and auto framing share one mask per frame.
 pub struct EffectsStage {
+    camera: u64,
     settings: Arc<BlurSettings>,
     blur: BlurStage,
     masks: Option<MaskSource>,
     shown: Mask,
     unavailable: bool,
+    /// Since when a chosen background has had no mask to show the person with.
+    covered_since: Option<Instant>,
     subject: Option<Subject>,
     planner: CropPlanner,
     gamma: f32,
@@ -118,12 +123,15 @@ enum GpuState {
 
 impl EffectsStage {
     pub fn new(settings: Arc<BlurSettings>) -> Self {
+        settings.set_failing(false);
         EffectsStage {
+            camera: settings.camera(),
             blur: BlurStage::new(settings.clone()),
             settings,
             masks: None,
             shown: Mask::default(),
             unavailable: false,
+            covered_since: None,
             subject: None,
             planner: CropPlanner::default(),
             gamma: GAMMA_NEUTRAL,
@@ -133,6 +141,16 @@ impl EffectsStage {
             #[cfg(target_os = "linux")]
             gpu: GpuState::default(),
         }
+    }
+
+    /// A background chosen while the frame was in work covers that frame too.
+    fn process(&mut self, buffer: I420Buffer) -> I420Buffer {
+        let uncovered = !self.settings.enabled();
+        let mut buffer = self.apply_i420(buffer);
+        if uncovered && self.settings.enabled() {
+            self.blur.background_only(&mut buffer);
+        }
+        buffer
     }
 
     pub fn apply_i420(&mut self, mut buffer: I420Buffer) -> I420Buffer {
@@ -150,6 +168,10 @@ impl EffectsStage {
         }
         if background != BackgroundMode::Enabled {
             self.settings.set_composed_on_gpu(false);
+            self.covered_since = None;
+        }
+        if !blur {
+            self.settings.set_failing(false);
         }
         if pending && !standout {
             self.previous_frame = None;
@@ -186,8 +208,13 @@ impl EffectsStage {
                 // Segment the original frame above, but never deliver it while unprotected.
                 self.settings.set_composed_on_gpu(false);
                 self.blur.background_only(&mut buffer);
+                if !pending {
+                    self.explain_cover();
+                }
                 return buffer;
             }
+            self.covered_since = None;
+            self.settings.set_failing(false);
             buffer = self.compose_background(buffer, mask_time);
         }
         buffer = self.frame(buffer, effects.auto_framing, elapsed);
@@ -211,20 +238,39 @@ impl EffectsStage {
         }
     }
 
+    /// Inference that keeps failing hides the camera as surely as a model that did not load.
+    fn explain_cover(&mut self) {
+        let since = *self.covered_since.get_or_insert_with(Instant::now);
+        if !self.unavailable && since.elapsed() < COVER_UNEXPLAINED {
+            return;
+        }
+        if !self.settings.set_failing(true) {
+            self.settings.mark_unavailable();
+        }
+    }
+
+    fn report_failure(&self) {
+        self.settings.set_failing(true);
+        self.settings.mark_unavailable();
+    }
+
     fn load_masks(&mut self) -> bool {
         if self.masks.is_none() && !self.unavailable {
             match MaskSource::new() {
                 Ok(masks) => self.masks = Some(masks),
                 Err(_) => {
                     self.unavailable = true;
-                    self.settings.mark_unavailable();
+                    self.report_failure();
                 }
             }
         }
         if !self.unavailable && self.masks.as_ref().is_some_and(MaskSource::failed) {
             self.unavailable = true;
             self.masks = None;
-            self.settings.mark_unavailable();
+            self.shown = Mask::default();
+            self.subject = None;
+            self.settings.publish_cutout(self.camera, None);
+            self.report_failure();
         }
         !self.unavailable
     }
@@ -252,8 +298,10 @@ impl EffectsStage {
     }
 
     fn publish_cutout(&self, buffer: &mut I420Buffer) {
-        self.settings
-            .set_cutout(Cutout::from_camera(buffer, &self.shown).map(Arc::new));
+        self.settings.publish_cutout(
+            self.camera,
+            Cutout::from_camera(buffer, &self.shown).map(Arc::new),
+        );
     }
 
     fn soften(&self, buffer: &mut I420Buffer, width: usize, height: usize, strength: u8) {
@@ -401,13 +449,16 @@ impl EffectsThread {
     ) -> std::io::Result<Self> {
         let frames = Arc::new(Latest::default());
         let worker_frames = frames.clone();
+        // Read before the thread starts, which can be after this camera stopped.
+        let camera = settings.camera();
         let worker = std::thread::Builder::new()
             .name("camera effects".to_owned())
             .spawn(move || {
                 let run = move || {
                     let mut stage = EffectsStage::new(settings);
+                    stage.camera = camera;
                     while let Some(frame) = worker_frames.take() {
-                        deliver(stage.apply_i420(frame));
+                        deliver(stage.process(frame));
                     }
                 };
                 match effects_pool() {
@@ -532,6 +583,66 @@ mod tests {
             recovered.data().0[63] > 220,
             "old mask leaked into recovery"
         );
+    }
+
+    #[test]
+    fn a_crashed_segmenter_hides_the_camera_and_says_so() {
+        struct Crashing(u32);
+        impl crate::blur::MaskInference for Crashing {
+            fn infer(&mut self, _: I420Buffer) -> crate::error::Result<Mask> {
+                self.0 += 1;
+                assert!(self.0 < 3, "the model crashed");
+                Ok(Mask::filled(16, 9, 1.).into_matte())
+            }
+        }
+        let settings = Arc::new(BlurSettings::default());
+        settings.set_enabled(true);
+        settings.set_standout(true);
+        let mut stage = EffectsStage::new(settings.clone());
+        stage.masks = Some(MaskSource::with_inference(Crashing(0)));
+        frame_until(&mut stage, |stage| !stage.shown.is_empty());
+        assert!(!settings.covered_by_failure());
+        assert_black(frame_until(&mut stage, |stage| stage.unavailable));
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(settings.cutout().is_none());
+        assert!(settings.covered_by_failure());
+        assert!(settings.take_unavailable());
+    }
+
+    #[test]
+    fn a_chosen_background_covers_the_camera_before_its_command_arrives() {
+        let chosen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let settings = Arc::new(BlurSettings::waiting_for(chosen.clone()));
+        let mut stage = EffectsStage::new(settings.clone());
+        assert_eq!(stage.process(camera_frame()).data(), camera_frame().data());
+        chosen.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_black(stage.process(camera_frame()));
+        // An older "no background" that arrives late does not uncover the camera.
+        settings.set_background(false, None);
+        assert_black(stage.process(camera_frame()));
+        chosen.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(stage.process(camera_frame()).data(), camera_frame().data());
+    }
+
+    #[test]
+    fn inference_that_keeps_failing_is_reported_once_until_it_recovers() {
+        let settings = Arc::new(BlurSettings::default());
+        settings.set_enabled(true);
+        let model = TestSegmenter::default();
+        let mut stage = EffectsStage::new(settings.clone());
+        stage.masks = Some(MaskSource::with_inference(model.clone()));
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(!settings.covered_by_failure(), "still starting");
+        stage.covered_since = Instant::now().checked_sub(COVER_UNEXPLAINED);
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(settings.covered_by_failure());
+        assert!(settings.take_unavailable());
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(!settings.take_unavailable(), "one notice is enough");
+
+        *model.0.lock().unwrap() = Some(Mask::filled(16, 9, 1.).into_matte());
+        frame_until(&mut stage, |stage| !stage.shown.is_empty());
+        assert!(!settings.covered_by_failure());
     }
 
     #[test]

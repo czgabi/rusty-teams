@@ -604,7 +604,9 @@ async fn drive(
             Some(event) = session.current.events.recv() => DriveWake::Peer(event),
             Some(event) = next_peer_event(&mut session.next) => DriveWake::NextPeer(event),
             command = control.recv() => DriveWake::Command(command),
-            _ = session.stats_tick.tick(), if remote_set => DriveWake::Stats,
+            _ = session.stats_tick.tick() => {
+                if remote_set { DriveWake::Stats } else { DriveWake::Ringing }
+            }
             Some(device_id) = session.device_changes.recv() => DriveWake::Device(device_id),
             _ = sleep_until(device_deadline.unwrap_or_else(far_future)), if device_deadline.is_some() => {
                 DriveWake::DeviceSettle
@@ -706,6 +708,10 @@ async fn drive(
                     command,
                 )
                 .await?
+            }
+            DriveWake::Ringing => {
+                media_ticks::report_effects_failure(&session, timeline, control);
+                setup::DriveStep::Stay
             }
             DriveWake::Stats => {
                 media_ticks::on_stats(
@@ -887,6 +893,8 @@ enum DriveWake {
     NextPeer(PeerEvent),
     Command(Option<CallCommand>),
     Stats,
+    /// A tick before the others answered; the own camera already runs.
+    Ringing,
     Device(Option<String>),
     DeviceSettle,
     RestartIce,

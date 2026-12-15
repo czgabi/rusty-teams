@@ -1,4 +1,4 @@
-use calling::{CallCommand, CallHandle, CallSpec, CallUpdate, Callee, VideoKey};
+use calling::{BackgroundChoice, CallCommand, CallHandle, CallSpec, CallUpdate, Callee, VideoKey};
 use gpui_kit::*;
 
 use super::demo::{DemoCall, start_demo_call};
@@ -11,6 +11,10 @@ const CONSULT_REPORT_NOTE: &str = "consult call, the first call is on hold";
 pub(super) fn send_to(call: &ActiveCall, command: CallCommand) {
     if let Some(report) = &call.report {
         report.borrow_mut().command(&command);
+    }
+    if let CallCommand::SetBackground(choice) = &command {
+        call.video
+            .set_background_chosen(*choice != BackgroundChoice::None);
     }
     let _ = call.commands.send(command);
 }
@@ -225,6 +229,23 @@ mod tests {
             since: Instant::now(),
         }));
         model
+    }
+
+    #[gpui_kit::test]
+    fn a_background_chosen_while_consulting_reaches_the_held_call(cx: &mut TestAppContext) {
+        let (app, mut held, mut consult) = consulting(cx);
+        let blur = Some(CallCommand::SetBackground(calling::BackgroundChoice::Blur));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.set_call_background(crate::call::BackgroundPick::Blur, cx);
+                assert_eq!(
+                    state.held_call.as_ref().unwrap().model.background,
+                    crate::call::BackgroundPick::Blur
+                );
+            })
+        });
+        assert_eq!(consult.try_recv_command(), blur);
+        assert_eq!(held.try_recv_command(), blur);
     }
 
     #[gpui_kit::test]

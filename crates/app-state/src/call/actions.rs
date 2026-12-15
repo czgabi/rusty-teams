@@ -13,6 +13,7 @@ use gpui_kit::*;
 use super::background::{
     BACKGROUND_META_KEY, BackgroundPick, SHOWN_IMAGES, is_image_file, save_custom_backgrounds,
 };
+use super::consult::send_to;
 use super::demo::{
     DemoCall, DemoScene, demo_caller, demo_guests, demo_ring, demo_video_ring, start_demo_call,
     start_demo_scene_call,
@@ -844,10 +845,14 @@ impl AppState {
 
     pub(super) fn send_call_command(&self, command: CallCommand) {
         if let Some(call) = &self.call {
-            if let Some(report) = &call.report {
-                report.borrow_mut().command(&command);
-            }
-            let _ = call.commands.send(command);
+            send_to(call, command);
+        }
+    }
+
+    /// A held call can get its camera back, so it follows the choice too.
+    fn send_background(&self, choice: calling::BackgroundChoice) {
+        for call in self.call.iter().chain(&self.held_call) {
+            send_to(call, CallCommand::SetBackground(choice.clone()));
         }
     }
 
@@ -999,7 +1004,7 @@ impl AppState {
         }
         self.leave_call(cx);
         if let Some(held) = &self.held_call {
-            super::consult::send_to(held, CallCommand::Hangup);
+            send_to(held, CallCommand::Hangup);
         }
     }
 
@@ -1261,8 +1266,8 @@ impl AppState {
         // Reselecting the same picture retries a failed preview decode.
         self.call_backgrounds.selection_revision += 1;
         self.call_background = pick.clone();
-        if let Some(call) = self.call.as_mut() {
-            call.model.background = pick;
+        for call in self.call.iter_mut().chain(&mut self.held_call) {
+            call.model.background = pick.clone();
         }
         self.send_background_command(cx);
         cx.notify();
@@ -1282,12 +1287,10 @@ impl AppState {
 
     pub(super) fn send_background_command(&mut self, cx: &mut Context<Self>) {
         if let Some(choice) = self.call_backgrounds.choice_for(&self.call_background) {
-            self.send_call_command(CallCommand::SetBackground(choice));
+            self.send_background(choice);
             return;
         }
-        self.send_call_command(CallCommand::SetBackground(
-            calling::BackgroundChoice::Pending,
-        ));
+        self.send_background(calling::BackgroundChoice::Pending);
         self.download_selected_background(cx);
     }
 
@@ -1325,9 +1328,7 @@ impl AppState {
                     return;
                 }
                 if let Some(path) = path {
-                    state.send_call_command(CallCommand::SetBackground(
-                        calling::BackgroundChoice::Image(path),
-                    ));
+                    state.send_background(calling::BackgroundChoice::Image(path));
                     // The camera previews in settings and before joining wait for the picture too.
                     cx.notify();
                 } else {
@@ -1344,7 +1345,11 @@ impl AppState {
     }
 
     fn refresh_call_backgrounds(&mut self, cx: &mut Context<Self>) {
-        if self.mode.demo || !self.call_backgrounds.needs_refresh() {
+        if self.mode.demo || self.call_backgrounds.refreshing {
+            return;
+        }
+        if !self.call_backgrounds.needs_refresh() {
+            self.explain_missing_background(cx);
             return;
         }
         let Some(launcher) = self.call_launcher.clone() else {
@@ -1370,11 +1375,26 @@ impl AppState {
                         state.send_background_command(cx);
                     }
                 }
+                state.explain_missing_background(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Without its catalog entry the picture never arrives, and the camera stays covered.
+    fn explain_missing_background(&mut self, cx: &mut Context<Self>) {
+        if let BackgroundPick::Default(id) = &self.call_background
+            && self.call_backgrounds.find(id).is_none()
+        {
+            self.call_backgrounds.note_unavailable(id);
+            self.raise_notice(
+                app_base::ui_locale::tr(calling::notices::BACKGROUND_IMAGE_FAILED_NOTICE),
+                None,
+                cx,
+            );
+        }
     }
 
     pub fn add_call_background(&mut self, cx: &mut Context<Self>) {

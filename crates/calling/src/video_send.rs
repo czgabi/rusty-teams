@@ -236,6 +236,7 @@ impl LocalVideo {
         hub: Arc<VideoHub>,
         updates: UnboundedSender<CallUpdate>,
     ) -> Self {
+        let blur = Arc::new(BlurSettings::waiting_for(hub.background_chosen()));
         LocalVideo {
             mode,
             hub,
@@ -246,7 +247,7 @@ impl LocalVideo {
             camera: Outgoing::new(factory, CAMERA_LABEL, PatternKind::Camera, false),
             screen: Outgoing::new(factory, SCREEN_LABEL, PatternKind::Screen, true),
             lines: None,
-            blur: Arc::new(BlurSettings::default()),
+            blur,
             share_fps: Arc::new(AtomicU32::new(SCREEN_SHARE_FPS)),
             camera_preview: false,
             quality: VideoQuality::default(),
@@ -1065,6 +1066,7 @@ impl LocalVideo {
     }
 
     fn capture_camera(&mut self, choice: &DeviceChoice) -> Result<Capture> {
+        self.blur.end_camera();
         self.camera_target = Arc::default();
         let mut sink = self.camera_sink();
         Ok(match self.mode {
@@ -1147,7 +1149,7 @@ impl LocalVideo {
         self.camera_generation.fetch_add(1, Ordering::SeqCst);
         self.camera_preview = false;
         self.camera.capture = None;
-        self.blur.set_cutout(None);
+        self.blur.end_camera();
         if let Some(lines) = &self.lines {
             let _ = Self::set_active(&lines.camera.sender(), false);
         }

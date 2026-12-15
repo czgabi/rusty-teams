@@ -21,6 +21,7 @@ const FPS_WINDOW: Duration = Duration::from_millis(900);
 #[derive(Debug, Default, PartialEq, Eq)]
 enum BackgroundStatus {
     WaitingForDownload,
+    DownloadFailed,
     Loading,
     #[default]
     Applied,
@@ -123,10 +124,12 @@ impl CameraPreview {
         let choice = library
             .choice_for(pick)
             .unwrap_or(BackgroundChoice::Pending);
-        if choice == BackgroundChoice::Pending
-            && &latest.pick == pick
-            && latest.status == BackgroundStatus::WaitingForDownload
-        {
+        let waiting = if library.is_unavailable(pick) {
+            BackgroundStatus::DownloadFailed
+        } else {
+            BackgroundStatus::WaitingForDownload
+        };
+        if choice == BackgroundChoice::Pending && &latest.pick == pick && latest.status == waiting {
             return false;
         }
         latest.id += 1;
@@ -139,7 +142,7 @@ impl CameraPreview {
             }
             BackgroundChoice::Pending => {
                 self.blur.wait_for_background();
-                BackgroundStatus::WaitingForDownload
+                waiting
             }
             BackgroundChoice::Image(path) => {
                 self.blur.wait_for_background();
@@ -171,7 +174,15 @@ impl CameraPreview {
             .background_request
             .lock()
             .expect("background request lock");
-        matches!(latest.status, BackgroundStatus::Failed(_))
+        matches!(
+            latest.status,
+            BackgroundStatus::Failed(_) | BackgroundStatus::DownloadFailed
+        )
+    }
+
+    /// The picture is black because the effects do not work.
+    pub fn effects_failed(&self) -> bool {
+        self.capture.is_some() && self.blur.covered_by_failure()
     }
 
     pub fn set_effects(&self, effects: CameraEffects) {
@@ -265,7 +276,12 @@ mod tests {
         assert_eq!(library.begin_download(&pick), Some(image.clone()));
         assert_eq!(library.begin_download(&pick), None, "already downloading");
         library.finish_download(&image.id);
+        assert!(preview.sync_background(&library, &pick));
+        assert!(preview.background_failed(), "says why it is black");
+        assert!(preview.blur.enabled());
         assert_eq!(library.begin_download(&pick), Some(image.clone()), "retry");
+        assert!(preview.sync_background(&library, &pick));
+        assert!(!preview.background_failed());
         let path = library.cache.image_path(&image);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         image::RgbImage::new(2, 2).save(&path).unwrap();

@@ -242,6 +242,9 @@ impl DevicesView {
             None if self.preview.background_failed() => {
                 tr(calling::notices::BACKGROUND_IMAGE_FAILED_NOTICE)
             }
+            None if self.preview.effects_failed() => {
+                tr(calling::notices::CAMERA_EFFECTS_FAILED_NOTICE)
+            }
             None => self
                 .preview
                 .fps()

@@ -189,11 +189,15 @@ impl LadderSegmenter {
         let behind =
             self.timings.len() == TIMING_WINDOW && median(self.timings.iter().copied()) > BEHIND;
         if behind && self.active > 0 {
-            self.runners[self.active] = None;
-            self.active -= 1;
-            self.next_probe = self.rungs.len();
-            self.timings.clear();
+            self.step_down();
         }
+    }
+
+    fn step_down(&mut self) {
+        self.runners[self.active] = None;
+        self.active -= 1;
+        self.next_probe = self.rungs.len();
+        self.timings.clear();
     }
 }
 
@@ -215,9 +219,16 @@ impl MaskInference for LadderSegmenter {
             .as_mut()
             .ok_or_else(|| Error::Webrtc("segmentation: runner missing".into()))?;
         let started = Instant::now();
-        let output = runner
-            .run(input)
-            .map_err(|error| Error::Webrtc(format!("segmentation: {error}")))?;
+        let output = match runner.run(input) {
+            Ok(output) => output,
+            Err(error) => {
+                // A lost GPU stays lost; the first model runs without it.
+                if self.active > 0 {
+                    self.step_down();
+                }
+                return Err(Error::Webrtc(format!("segmentation: {error}")));
+            }
+        };
         let elapsed = started.elapsed();
         self.served += 1;
         if self.active > 0 {
@@ -311,6 +322,22 @@ mod tests {
         }
         assert_eq!(ladder.active(), MEDIAPIPE);
         assert!(ladder.runners[1].is_none());
+    }
+
+    #[test]
+    fn a_model_that_fails_hands_over_to_the_first_one() {
+        struct Broken;
+        impl Runner for Broken {
+            fn run(&mut self, _input: Vec<f32>) -> std::result::Result<Vec<f32>, String> {
+                Err("device removed".into())
+            }
+        }
+        let mut ladder = ladder([Duration::ZERO, Duration::ZERO]);
+        ladder.runners[1] = Some(Box::new(Broken));
+        ladder.active = 1;
+        ladder.next_probe = 2;
+        assert!(ladder.infer(frame()).is_err());
+        assert_eq!(ladder.infer(frame()).unwrap().width, MEDIAPIPE.width);
     }
 
     fn finished_probe(ladder: &mut LadderSegmenter, typical: Duration) {
