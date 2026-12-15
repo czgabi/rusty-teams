@@ -64,18 +64,23 @@ impl Error {
 /// AADSTS50076/50079), an ended session (`login_required`, e.g. AADSTS50058), and a refresh token
 /// that is expired or revoked (`invalid_grant`, e.g. AADSTS70043/700082).
 const SIGN_IN_CODES: [&str; 3] = ["invalid_grant", "interaction_required", "login_required"];
-/// Missing consent refuses one scope; the account's other scopes still renew.
-const SCOPE_REFUSAL: &str = "consent_required";
+/// Missing consent refuses one scope; the account's other scopes still renew. Microsoft's token
+/// endpoint words it as `invalid_grant` with AADSTS65001.
+const SCOPE_REFUSALS: [&str; 2] = ["consent_required", "AADSTS65001"];
 
 /// Whether a token refresh failure, as the page or Microsoft words it, needs the user to sign in
 /// again: no reload or retry can renew the session.
 pub fn needs_sign_in(reason: &str) -> bool {
-    SIGN_IN_CODES.iter().any(|code| reason.contains(code))
+    !lacks_consent(reason) && SIGN_IN_CODES.iter().any(|code| reason.contains(code))
+}
+
+fn lacks_consent(reason: &str) -> bool {
+    SCOPE_REFUSALS.iter().any(|code| reason.contains(code))
 }
 
 /// Microsoft refused the refresh for this scope: the account's sign-in or the scope's consent.
 pub(crate) fn is_refusal(reason: &str) -> bool {
-    needs_sign_in(reason) || reason.contains(SCOPE_REFUSAL)
+    needs_sign_in(reason) || lacks_consent(reason)
 }
 
 #[cfg(test)]
@@ -140,12 +145,16 @@ mod tests {
 
     #[test]
     fn missing_consent_refuses_the_scope_but_not_the_account() {
-        let consent = Error::NoFreshToken {
-            scope: "s".into(),
-            detail: " (token refresh failed in teams: consent_required: AADSTS65001)".into(),
-        };
-        assert!(consent.refresh_refused());
-        assert!(!consent.needs_sign_in());
+        for code in ["consent_required", "invalid_grant"] {
+            let consent = Error::NoFreshToken {
+                scope: "s".into(),
+                detail: format!(
+                    " (token refresh failed in teams: {code}: AADSTS65001: no consent)"
+                ),
+            };
+            assert!(consent.refresh_refused(), "{code}");
+            assert!(!consent.needs_sign_in(), "{code}");
+        }
         let mfa = Error::NoFreshToken {
             scope: "s".into(),
             detail: " (token refresh failed in teams: interaction_required: AADSTS50076)".into(),
