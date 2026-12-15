@@ -284,6 +284,25 @@ impl CallControl {
         !muted
     }
 
+    /// Whether a command that still waits for the call loop silences the microphone. `muted` is
+    /// the state before those commands.
+    pub fn silence_waits(&mut self, mut muted: bool) -> bool {
+        while let Ok(command) = self.commands.try_recv() {
+            self.deferred.push(command);
+        }
+        for command in &self.deferred {
+            match command {
+                CallCommand::Mute(mute) => muted = mute.target(muted),
+                CallCommand::DisableAudio
+                | CallCommand::Hold(true)
+                | CallCommand::Hangup
+                | CallCommand::EndMeeting => return true,
+                _ => {}
+            }
+        }
+        muted
+    }
+
     pub fn try_recv_command(&mut self) -> Option<CallCommand> {
         if !self.deferred.is_empty() {
             return Some(self.deferred.remove(0));
@@ -303,6 +322,13 @@ impl CallControl {
         let CallControl {
             commands, deferred, ..
         } = self;
+        // `silence_waits` may already have taken it out of the channel.
+        if deferred
+            .iter()
+            .any(|command| matches!(command, CallCommand::Hangup))
+        {
+            return Err(Error::Cancelled);
+        }
         let hangup = async {
             loop {
                 match commands.recv().await {
@@ -330,6 +356,26 @@ mod tests {
         assert!(control.unmute_waits());
         control.defer(CallCommand::DisableAudio);
         assert!(!control.unmute_waits());
+    }
+
+    #[tokio::test]
+    async fn a_waiting_mute_hold_or_hangup_silences_before_the_call_loop_sees_it() {
+        use crate::mute::MuteCommand;
+        let (handle, mut control) = call_channel();
+        assert!(!control.silence_waits(false));
+        assert!(control.silence_waits(true));
+        let _ = handle.commands.send(CallCommand::Mute(MuteCommand::Mute));
+        assert!(control.silence_waits(false));
+        let _ = handle.commands.send(CallCommand::Mute(MuteCommand::Unmute));
+        assert!(!control.silence_waits(false));
+        let _ = handle.commands.send(CallCommand::Hold(true));
+        assert!(control.silence_waits(false));
+        let (handle, mut control) = call_channel();
+        let _ = handle.commands.send(CallCommand::Hangup);
+        assert!(control.silence_waits(false));
+        // Looking at the hangup must not hide it from a step that a hangup cancels.
+        let step = control.until_hangup(std::future::pending::<()>()).await;
+        assert!(matches!(step, Err(Error::Cancelled)));
     }
 
     #[tokio::test]

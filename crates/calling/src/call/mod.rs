@@ -604,6 +604,7 @@ async fn drive(
             && session.next.is_none()
             && session.glare_resend.is_none()
             && reconnect_deadline.is_some_and(|end| end > Instant::now());
+        let hold_ready = session.hold_waits && !session.renegotiates();
         let wake = tokio::select! {
             Some(callback) = session.callbacks.recv() => DriveWake::Callback(callback),
             Some(result) = session.echo_add_rx.recv(), if echo_add_pending => DriveWake::EchoAdd(result),
@@ -617,6 +618,7 @@ async fn drive(
                 DriveWake::DeviceSettle
             }
             _ = std::future::ready(()), if restart_ready => DriveWake::RestartIce,
+            _ = std::future::ready(()), if hold_ready => DriveWake::Command(Some(CallCommand::Hold(true))),
             _ = sleep_until(reconnect_deadline.unwrap_or_else(far_future)), if reconnect_deadline.is_some() => {
                 DriveWake::Reconnect
             }

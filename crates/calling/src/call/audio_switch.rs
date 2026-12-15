@@ -18,6 +18,7 @@ pub(super) fn withhold_media(
     *muted = apply_mute(
         MuteCommand::Mute,
         *muted,
+        false,
         audio,
         software_audio,
         remote,
@@ -135,16 +136,14 @@ pub(super) fn record_missing_input(
 pub(super) fn apply_mute(
     command: MuteCommand,
     currently_muted: bool,
+    on_hold: bool,
     audio: &AudioSetup,
     software_audio: Option<&SoftwareAudio>,
     remote: &RemoteCall,
     control: &CallControl,
 ) -> bool {
     let effect = MuteEffect::for_muted(command.target(currently_muted));
-    audio.set_device_tracks_enabled(effect.track_enabled);
-    if let Some(software_audio) = software_audio {
-        software_audio.set_microphone_muted(effect.muted);
-    }
+    silence_for_hold(on_hold, effect.muted, Some(audio), software_audio);
     control.send(CallUpdate::Muted(effect.muted));
     let remote = remote.clone();
     tokio::spawn(async move {

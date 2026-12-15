@@ -77,17 +77,13 @@ pub(super) async fn on_command(
                 s.muted = apply_mute(
                     mute,
                     s.muted,
+                    s.on_hold(),
                     live.audio.as_ref().expect("audio set above"),
                     s.software_audio.as_ref(),
                     &s.remote,
                     control,
                 );
-                silence_for_hold(
-                    s.local_hold,
-                    s.muted,
-                    live.audio.as_ref(),
-                    s.software_audio.as_ref(),
-                );
+                s.sent_silent = None;
             }
         }
         Some(CallCommand::DisableAudio) => {
@@ -95,6 +91,7 @@ pub(super) async fn on_command(
             s.muted = apply_mute(
                 MuteCommand::Mute,
                 s.muted,
+                s.on_hold(),
                 audio,
                 s.software_audio.as_ref(),
                 &s.remote,
@@ -106,7 +103,7 @@ pub(super) async fn on_command(
                 &s.factory,
                 options,
                 &s.input,
-                s.muted || s.local_hold,
+                s.silent(),
                 s.remote_audio.clone(),
                 &s.current.peer,
                 &s.track,
@@ -161,7 +158,7 @@ pub(super) async fn on_command(
                     &s.factory,
                     options,
                     &s.input,
-                    s.muted || s.local_hold,
+                    s.silent(),
                     s.remote_audio.clone(),
                     &s.current.peer,
                     &s.track,
@@ -200,7 +197,7 @@ pub(super) async fn on_command(
                 &s.factory,
                 options,
                 &s.input,
-                s.muted || s.local_hold,
+                s.silent(),
                 s.remote_audio.clone(),
                 &s.current.peer,
                 &s.track,
@@ -524,7 +521,7 @@ pub(super) async fn on_command(
                     &s.factory,
                     options,
                     &s.input,
-                    s.muted || s.local_hold,
+                    s.silent(),
                     s.remote_audio.clone(),
                     &s.current.peer,
                     &s.track,
@@ -555,7 +552,7 @@ pub(super) async fn on_command(
                         &s.factory,
                         options,
                         &s.input,
-                        s.muted || s.local_hold,
+                        s.silent(),
                         s.remote_audio.clone(),
                         &s.current.peer,
                         &s.track,
@@ -615,7 +612,7 @@ pub(super) async fn on_command(
                             &s.factory,
                             options,
                             &s.input,
-                            s.muted || s.local_hold,
+                            s.silent(),
                             s.remote_audio.clone(),
                             &s.current.peer,
                             &s.track,
@@ -709,7 +706,7 @@ pub(super) async fn on_command(
                             &s.factory,
                             options,
                             &s.input,
-                            s.muted || s.local_hold,
+                            s.silent(),
                             s.remote_audio.clone(),
                             &s.current.peer,
                             &s.track,
@@ -740,7 +737,7 @@ pub(super) async fn on_command(
                     &s.factory,
                     options,
                     &s.input,
-                    s.muted || s.local_hold,
+                    s.silent(),
                     s.remote_audio.clone(),
                     &s.current.peer,
                     &s.track,
@@ -767,7 +764,7 @@ pub(super) async fn on_command(
                     &s.factory,
                     options,
                     &s.input,
-                    s.muted || s.local_hold,
+                    s.silent(),
                     s.remote_audio.clone(),
                     &s.current.peer,
                     &s.track,
@@ -795,7 +792,7 @@ pub(super) async fn on_command(
                     &s.factory,
                     options,
                     &s.input,
-                    s.muted || s.local_hold,
+                    s.silent(),
                     s.remote_audio.clone(),
                     &s.current.peer,
                     &s.track,
@@ -818,7 +815,7 @@ pub(super) async fn on_command(
                     &s.factory,
                     options,
                     &s.input,
-                    s.muted || s.local_hold,
+                    s.silent(),
                     s.remote_audio.clone(),
                     &s.current.peer,
                     &s.track,
@@ -844,7 +841,7 @@ pub(super) async fn on_command(
                 &s.factory,
                 options,
                 &s.input,
-                s.muted || s.local_hold,
+                s.silent(),
                 s.remote_audio.clone(),
                 &s.current.peer,
                 &s.track,
@@ -1343,13 +1340,17 @@ pub(super) async fn on_command(
             }
         }
         Some(CallCommand::Hold(hold)) => {
-            if s.is_meeting
-                || !s.remote_set
-                || s.local_hold == hold
-                || s.same_peer.is_some()
-                || s.glare_resend.is_some()
-                || s.next.is_some()
-            {
+            let waited = std::mem::take(&mut s.hold_waits);
+            if s.is_meeting || !s.remote_set || s.local_hold == hold {
+                if hold && waited {
+                    control.send(CallUpdate::Notice(HOLD_FAILED_NOTICE.into()));
+                }
+                return Ok(DriveStep::Next);
+            }
+            if s.renegotiates() {
+                // The app already shows the hold. It is sent when the running change is through,
+                // and the microphone is silent until then.
+                s.hold_waits = hold && !s.hold_asked();
                 return Ok(DriveStep::Next);
             }
             if hold && s.local_video.camera_on() {
@@ -1470,6 +1471,12 @@ pub(super) async fn on_command(
             }
         }
         Some(CallCommand::EndMeeting) => {
+            silence_for_hold(
+                true,
+                s.muted,
+                live.audio.as_ref(),
+                s.software_audio.as_ref(),
+            );
             stop_local_publish(
                 &mut s.local_video,
                 &s.remote,
@@ -1497,6 +1504,13 @@ pub(super) async fn on_command(
             return Ok(DriveStep::Stop);
         }
         Some(CallCommand::Hangup) | None => {
+            // The window closes now, so nobody may hear the user during the steps below.
+            silence_for_hold(
+                true,
+                s.muted,
+                live.audio.as_ref(),
+                s.software_audio.as_ref(),
+            );
             // Stop publishing before leave so remotes do not keep a frozen camera tile.
             let control = &*control;
             leave_then(

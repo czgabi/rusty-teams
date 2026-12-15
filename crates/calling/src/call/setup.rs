@@ -100,6 +100,10 @@ pub(super) struct DriveState {
     pub(super) room_watcher: RoomWatcher,
     pub(super) main_meeting_sent: bool,
     pub(super) local_hold: bool,
+    /// A hold asked for during another change, see `on_command`.
+    pub(super) hold_waits: bool,
+    /// What `settle_microphone` last told the sent audio. `None` after anybody else changed it.
+    pub(super) sent_silent: Option<bool>,
     pub(super) remote_hold: bool,
     pub(super) same_peer: Option<SamePeerOffer>,
     pub(super) send_requests: RequestFilter,
@@ -118,6 +122,35 @@ pub(super) struct DriveState {
     pub(super) echo_add_tx: mpsc::UnboundedSender<Result<()>>,
     pub(super) echo_add_rx: mpsc::UnboundedReceiver<Result<()>>,
     pub(super) echo_add_pending: bool,
+}
+
+impl DriveState {
+    /// Another change of the media is being agreed with the other side.
+    pub(super) fn renegotiates(&self) -> bool {
+        self.same_peer.is_some() || self.glare_resend.is_some() || self.next.is_some()
+    }
+
+    /// A hold is on its way to the other side.
+    pub(super) fn hold_asked(&self) -> bool {
+        let is_hold = |change: &Change| matches!(change, Change::Hold { .. });
+        self.same_peer
+            .as_ref()
+            .is_some_and(|pending| is_hold(&pending.change))
+            || self
+                .glare_resend
+                .as_ref()
+                .is_some_and(|resend| is_hold(&resend.change))
+    }
+
+    /// From the moment the user asks for the hold, not only once the other side agreed.
+    pub(super) fn on_hold(&self) -> bool {
+        self.local_hold || self.hold_waits || self.hold_asked()
+    }
+
+    /// Nobody may hear the microphone.
+    pub(super) fn silent(&self) -> bool {
+        self.muted || self.on_hold()
+    }
 }
 
 #[allow(clippy::too_many_arguments, unused_mut)]
@@ -568,12 +601,13 @@ pub(super) async fn prepare(
         devices::select_input(&factory, &input);
     }
     let initial = MuteEffect::initial(is_meeting);
+    let silence_waits = control.silence_waits(initial.muted);
     let mut muted = initial.muted;
     let mut server_mute_cleared = false;
     live.audio
         .as_ref()
         .expect("audio set above")
-        .set_device_tracks_enabled(initial.track_enabled);
+        .set_device_tracks_enabled(initial.track_enabled && !silence_waits);
     if muted {
         control.send(CallUpdate::Muted(true));
     }
@@ -813,6 +847,8 @@ pub(super) async fn prepare(
         room_watcher,
         main_meeting_sent,
         local_hold,
+        hold_waits: false,
+        sent_silent: None,
         remote_hold,
         same_peer,
         send_requests,

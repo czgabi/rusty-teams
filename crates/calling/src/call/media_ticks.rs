@@ -365,7 +365,9 @@ pub(super) async fn on_device_settle(
                 timeline,
                 control,
             );
-            super::mic_start::note_input_switch(s, input_started.get());
+            // Without any input nothing was selected, and nobody would tell the user.
+            let last_input_gone = !previous.inputs.is_empty() && s.device_lists.inputs.is_empty();
+            super::mic_start::note_input_switch(s, input_started.get() && !last_input_gone);
             // Opening a Bluetooth microphone can itself touch the endpoint. While it opens, only
             // another device starts a new open, or the open would never finish.
             if s.applied_input != input_before {
@@ -386,7 +388,7 @@ pub(super) async fn on_device_settle(
                     &s.factory,
                     options,
                     &s.input,
-                    s.muted || s.local_hold,
+                    s.silent(),
                     s.remote_audio.clone(),
                     &s.current.peer,
                     &s.track,
@@ -477,7 +479,7 @@ pub(super) async fn on_next_peer_timeout(
                 &s.factory,
                 options,
                 &s.input,
-                s.muted || s.local_hold,
+                s.silent(),
                 s.remote_audio.clone(),
                 &s.current.peer,
                 &s.track,
