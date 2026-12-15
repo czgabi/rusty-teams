@@ -116,16 +116,11 @@ impl ConversationView {
             self.open_reply_editor(root_id, Some(preview), window, cx);
             return;
         }
-        let at_bottom = self.scroller.read(cx).is_following_tail();
         self.composer.update(cx, |composer, cx| {
-            let strip_shown = composer.shows_reply_or_edit_strip();
             if composer.is_editing() {
                 composer.cancel_edit(window, cx);
             }
             composer.set_reply(Some(preview), cx);
-            if at_bottom && !strip_shown {
-                composer.glide_reply_in(cx);
-            }
             composer.focus(window, cx);
         });
     }
@@ -342,6 +337,11 @@ impl ConversationView {
                 }
             }
         } else {
+            // From further up the chat jumps to its end, so the strip closes in that same step.
+            if !self.scroller.read(cx).is_following_tail() {
+                self.composer
+                    .update(cx, |composer, _| composer.settle_strip());
+            }
             self.scroller
                 .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
         }
@@ -827,7 +827,8 @@ impl ConversationView {
                         this.notice =
                             Some(crate::i18n::tr("conversation.notice.edit_failed_restored"));
                         this.composer.update(cx, |composer, cx| {
-                            composer.begin_edit(outgoing.clone(), window, cx)
+                            composer.begin_edit(outgoing.clone(), window, cx);
+                            composer.settle_strip();
                         });
                     } else {
                         this.notice = Some(crate::i18n::tr("conversation.notice.edit_failed"));

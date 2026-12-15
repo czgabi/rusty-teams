@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use app_ui_kit::motion::{CONTENT_GLIDE, Glide};
+use app_ui_kit::motion::Opening;
 use chrono::{DateTime, Utc};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -202,6 +202,13 @@ type DraftDecorations = (
     RangeDecorationCollection<TextareaMode>,
 );
 
+/// What the strip above the message box is about.
+#[derive(Clone)]
+enum Strip {
+    Reply(ReplyPreview),
+    Edit(EditPreview),
+}
+
 pub struct Composer {
     app: Entity<AppState>,
     input: Entity<TextareaState>,
@@ -211,8 +218,14 @@ pub struct Composer {
     /// Counts reply target changes and when the last one was; the reply strip pops once per change from one message
     /// to another, not when a reply starts from nothing or a restored draft brings the strip back.
     reply_pop: (u64, Option<Instant>),
-    reply_glide: Option<Glide>,
     editing: Option<EditPreview>,
+    strip_opening: Opening,
+    /// What the strip last showed. Only drawn: `reply` and `editing` are already empty while it closes.
+    drawn_strip: Option<Strip>,
+    strip_may_glide: bool,
+    strip_at_once: bool,
+    /// The closing strip slides away over the chat and takes no room of its own.
+    strip_over_chat: bool,
     mention_inputs: HashMap<String, MentionInput>,
     mention_counter: usize,
     popup: Option<MentionPopup>,
@@ -360,8 +373,12 @@ impl Composer {
             inline: false,
             reply: None,
             reply_pop: (0, None),
-            reply_glide: None,
             editing: None,
+            strip_opening: Opening::default(),
+            drawn_strip: None,
+            strip_may_glide: false,
+            strip_at_once: false,
+            strip_over_chat: false,
             mention_inputs: HashMap::new(),
             mention_counter: 0,
             popup: None,
@@ -1055,7 +1072,7 @@ impl Composer {
             self.discard_uploaded(dropped, cx);
             self.remove_orphan_image_tokens(window, cx);
             self.reply = None;
-            self.reply_glide = None;
+            self.settle_strip();
             self.link.reset();
             if self.editing.take().is_some() {
                 self.load_draft(Draft::default(), InputContent::new(""), window, cx);
@@ -1079,10 +1096,7 @@ impl Composer {
 
     pub fn set_reply(&mut self, reply: Option<ReplyPreview>, cx: &mut Context<Self>) {
         // A strip that is still opening already moves: one animation at a time.
-        let opening = self
-            .reply_glide
-            .is_some_and(|glide| glide.progress(cx).is_some());
-        if !opening {
+        if !self.strip_opening.moving(cx) {
             self.reply_pop = next_reply_pop(
                 self.reply_pop,
                 self.reply_target_id(),
@@ -1093,33 +1107,44 @@ impl Composer {
         self.reply = reply;
         if self.reply.is_some() {
             self.editing = None;
-        } else {
-            self.reply_glide = None;
         }
         self.schedule_draft_save(cx);
         cx.notify();
     }
 
-    /// Opens the reply strip over a few frames. The message list follows its end while the composer grows, so the
-    /// chat moves up with the strip.
-    pub fn glide_reply_in(&mut self, cx: &mut Context<Self>) {
-        self.reply_glide = Glide::start(CONTENT_GLIDE, cx);
-        cx.notify();
+    /// Whether the strip opens and closes over a few frames. The message list follows its end meanwhile, so the
+    /// chat moves with the strip. The chat says so before each draw; a composer nobody tells changes at once.
+    pub fn let_strip_glide(&mut self, may_glide: bool) {
+        self.strip_may_glide = may_glide;
     }
 
-    /// Shows the rest of the strip with the next draw.
-    pub fn end_reply_glide(&mut self) {
-        self.reply_glide = None;
+    /// The next draw shows the strip at rest.
+    pub fn settle_strip(&mut self) {
+        self.strip_at_once = true;
+    }
+
+    /// New rows move the chat by themselves, and the strip's room changes in that same step: moving on its own,
+    /// the chat would go up for the row and back down for the strip. A closing strip, as after sending, still
+    /// slides away, over the chat.
+    pub fn rows_changed(&mut self) {
+        if self.strip().is_some() {
+            self.settle_strip();
+        } else {
+            self.strip_over_chat = true;
+        }
     }
 
     #[cfg(test)]
-    pub fn reply_glides(&self, cx: &App) -> bool {
-        self.reply_glide
-            .is_some_and(|glide| glide.progress(cx).is_some())
+    pub fn strip_glides(&self, cx: &App) -> bool {
+        !self.strip_at_once && self.strip_opening.moving(cx)
     }
 
-    pub fn shows_reply_or_edit_strip(&self) -> bool {
-        self.reply.is_some() || self.editing.is_some()
+    fn strip(&self) -> Option<Strip> {
+        let reply = self.reply.clone().map(Strip::Reply);
+        reply.or_else(|| {
+            let edit = self.editing.clone().filter(|_| !self.post_layout());
+            edit.map(Strip::Edit)
+        })
     }
 
     /// The message the reply strip quotes.
@@ -1357,6 +1382,8 @@ impl Composer {
 
     pub fn restore(&mut self, outgoing: &Outgoing, window: &mut Window, cx: &mut Context<Self>) {
         let image_ids = if outgoing.edit.is_none() {
+            // The text comes back in one step, so its quote does too.
+            self.settle_strip();
             self.cancel_uploads();
             self.tray.restore(&outgoing.images, &outgoing.files)
         } else {
@@ -1384,7 +1411,6 @@ impl Composer {
         let content = self.with_mention_tokens(content, &outgoing.draft, &outgoing.mentions);
         self.load_draft(outgoing.draft.clone(), content, window, cx);
         self.reply = outgoing.reply.clone();
-        self.reply_glide = None;
         self.editing = outgoing.edit.clone();
         self.link.restore(outgoing.link_preview.clone());
         if outgoing.edit.is_none() {

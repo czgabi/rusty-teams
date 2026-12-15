@@ -157,7 +157,7 @@ impl ConversationView {
         let pictures = picture_files(&entry);
         composer.update(cx, |composer, cx| {
             // The proposal's text grows the composer at once, so the quote opens with it.
-            composer.end_reply_glide();
+            composer.settle_strip();
             composer.load_proposal(&entry.proposal.text, &mentions, pictures, window, cx);
             composer.focus(window, cx);
         });
