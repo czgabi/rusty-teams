@@ -606,6 +606,7 @@ pub(super) async fn on_glare(
             }
             Err(error) => {
                 timeline.record("offer after glare failed", error.to_string());
+                s.hold_unsure |= matches!(resend.change, Change::Hold { .. });
                 undo_change(resend.change, &mut s.local_video, control);
             }
         }

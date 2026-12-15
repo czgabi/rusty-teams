@@ -1356,6 +1356,8 @@ pub(super) async fn on_command(
                 if s.local_video.camera_on() {
                     s.local_video.stop_camera();
                     control.send(CallUpdate::Camera(false));
+                    // A resume before the hold went out still has to say that the camera is off.
+                    s.hold_unsure = true;
                 }
             }
             if s.hold_queued || (s.local_hold == hold && (hold || !s.hold_unsure)) {
@@ -1395,7 +1397,8 @@ pub(super) async fn on_command(
                 }
                 Err(error) => {
                     timeline.record("hold failed", error.to_string());
-                    s.hold_unsure |= hold;
+                    // Without the link nothing was sent.
+                    s.hold_unsure |= hold && s.media_links.contains_key("mediaRenegotiation");
                     control.send(CallUpdate::Notice(if hold {
                         HOLD_FAILED_NOTICE.into()
                     } else {

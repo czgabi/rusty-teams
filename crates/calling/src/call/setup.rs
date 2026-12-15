@@ -105,7 +105,8 @@ pub(super) struct DriveState {
     pub(super) hold_wanted: bool,
     /// `hold_wanted` came during another change and goes out after it.
     pub(super) hold_queued: bool,
-    /// A hold got no clear answer: the other side may be on hold although `local_hold` is not set.
+    /// The other side may not have the state shown here: a hold got no clear answer, or it stopped
+    /// the camera. A resume is then sent although `local_hold` is not set.
     pub(super) hold_unsure: bool,
     pub(super) shown_hold: HoldState,
     pub(super) remote_hold: bool,

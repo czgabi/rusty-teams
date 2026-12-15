@@ -603,6 +603,7 @@ pub(super) async fn on_callback(
                     }
                     Err(error) => {
                         timeline.record("same-peer answer rejected", error.to_string());
+                        s.hold_unsure |= matches!(pending.change, Change::Hold { .. });
                         rollback_offer(&s.current.peer).await;
                         undo_change(pending.change, &mut s.local_video, control);
                     }
@@ -706,6 +707,7 @@ pub(super) async fn on_callback(
                         s.same_peer_grace_until = None;
                         timeline.record("same-peer offer", "superseded by the escalation offer");
                         rollback_offer(&s.current.peer).await;
+                        s.hold_unsure |= matches!(pending.change, Change::Hold { .. });
                         defer_to_new_peer(
                             pending.change,
                             &mut s.deferred_changes,
@@ -714,6 +716,7 @@ pub(super) async fn on_callback(
                         );
                     }
                     if let Some(resend) = s.glare_resend.take() {
+                        s.hold_unsure |= matches!(resend.change, Change::Hold { .. });
                         defer_to_new_peer(
                             resend.change,
                             &mut s.deferred_changes,
