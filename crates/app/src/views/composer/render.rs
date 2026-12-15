@@ -51,6 +51,9 @@ use gpui_kit::component::{
 use std::rc::Rc;
 use teams_core::{LineKind, LinkPreview, MarkKind, TableEdit};
 
+const REPLY_STRIP_HEIGHT: f32 = 52.;
+const REPLY_STRIP_GAP: f32 = 8.;
+
 fn send_divider() -> Div {
     div()
         .flex_none()
@@ -237,13 +240,33 @@ impl Composer {
                 ),
         )
     }
-    pub(super) fn render_reply_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// While the strip glides in, its slot grows from nothing and the strip comes up from behind the message box.
+    pub(super) fn render_reply_slot(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let strip = self.render_reply_strip(cx)?;
+        let Some(progress) = self.reply_glide.and_then(|glide| glide.progress(cx)) else {
+            return Some(strip);
+        };
+        window.request_animation_frame();
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .h(px((REPLY_STRIP_HEIGHT + REPLY_STRIP_GAP) * progress))
+                .overflow_hidden()
+                .child(strip),
+        )
+    }
+    fn render_reply_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
         let reply = self.reply.as_ref()?;
         Some(
             h_flex()
                 .w_full()
-                .h(px(52.))
-                .mb(px(8.))
+                .h(px(REPLY_STRIP_HEIGHT))
+                .mb(px(REPLY_STRIP_GAP))
                 .gap(px(12.))
                 .items_center()
                 .px(px(12.))
@@ -884,7 +907,7 @@ impl Render for Composer {
                 }
             }))
             .children(notice)
-            .children(self.render_reply_strip(cx))
+            .children(self.render_reply_slot(window, cx))
             .children(self.render_edit_strip(cx))
             .children(self.render_urgent_banner(cx))
             .children(self.render_audience_hint())
