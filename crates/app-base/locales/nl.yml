@@ -641,6 +641,7 @@ agents:
     message_to_session: Bericht aan de sessie
     extra_instructions: Extra instructies (optioneel)
     show_prompt: Prompt tonen
+    hide_prompt: Prompt verbergen
     send: Verzenden
     allow_and_start: Toestaan en starten
     start: Starten
