@@ -758,6 +758,7 @@ agents:
     message_to_session: Mensagem para a sessão
     extra_instructions: Instruções extras (opcional)
     show_prompt: Mostrar prompt
+    hide_prompt: Ocultar prompt
     send: Enviar
     allow_and_start: Permitir e iniciar
     start: Iniciar

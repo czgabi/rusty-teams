@@ -4,8 +4,11 @@ use agents::{AgentAction, Environment};
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, h_flex,
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
     input::{InputEvent, Textarea, TextareaState},
+    scroll::{Scrollbar, ScrollbarMode},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -37,7 +40,32 @@ const QUOTE_LINES: usize = 3;
 const FIELD_MIN_ROWS: usize = 3;
 const FIELD_MAX_ROWS: usize = 6;
 const PROMPT_SIZE: f32 = 12.;
+const PROMPT_MAX_HEIGHT: f32 = 160.;
+const CARD_TAG: &str = "agent-dialog/card";
+const TOGGLE_TAG: &str = "agent-dialog/prompt-toggle";
+const PROMPT_TAG: &str = "agent-dialog/prompt";
+const PROMPT_TEXT_TAG: &str = "agent-dialog/prompt-text";
+const CANCEL_TAG: &str = "agent-dialog/cancel";
+const START_TAG: &str = "agent-dialog/start";
 const DISABLED_OPACITY: f32 = 0.5;
+
+/// The scrollbar stays visible while the content overflows: the prompt must not look cut off.
+fn scroll_area(id: &'static str, scroll: &ScrollHandle, content: Div) -> Div {
+    v_flex()
+        .relative()
+        .w_full()
+        .min_h(px(0.))
+        .child(
+            div()
+                .id(id)
+                .w_full()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(content),
+        )
+        .child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Always))
+}
 
 pub enum StartDialogEvent {
     Close,
@@ -53,6 +81,8 @@ pub struct StartDialog {
     needs_allow: bool,
     input: Entity<TextareaState>,
     show_prompt: bool,
+    body_scroll: ScrollHandle,
+    prompt_scroll: ScrollHandle,
     environment: Environment,
     default_working_dir: String,
     working_dir: String,
@@ -125,6 +155,8 @@ impl StartDialog {
             quote,
             input,
             show_prompt: false,
+            body_scroll: ScrollHandle::new(),
+            prompt_scroll: ScrollHandle::new(),
             environment: profile
                 .as_ref()
                 .map(|profile| profile.environment.clone())
@@ -305,6 +337,8 @@ impl StartDialog {
     fn header(&self, cx: &mut Context<Self>) -> Div {
         h_flex()
             .w_full()
+            .flex_none()
+            .px(px(CARD_PADDING))
             .items_start()
             .gap(px(SECTION_GAP))
             .child(
@@ -529,29 +563,42 @@ impl StartDialog {
             )
     }
 
-    fn prompt_toggle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        h_flex()
-            .id("agent-dialog-prompt-toggle")
-            .gap(px(4.))
-            .items_center()
-            .cursor_pointer()
-            .text_size(px(12.))
+    fn toggle_prompt(&mut self, cx: &mut Context<Self>) {
+        self.show_prompt = !self.show_prompt;
+        if self.show_prompt {
+            self.prompt_scroll.set_offset(Point::default());
+            // In a small window the prompt opens below the visible part of the body.
+            self.body_scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    fn prompt_section(&self, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .w_full()
+            .gap(px(6.))
+            .child(self.prompt_toggle(cx))
+            .when(self.show_prompt, |section| {
+                section.child(self.prompt_box(cx))
+            })
+    }
+
+    fn prompt_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (chevron, label) = if self.show_prompt {
+            (IconName::ChevronDown, tr("agents.start.hide_prompt"))
+        } else {
+            (IconName::ChevronRight, tr("agents.start.show_prompt"))
+        };
+        Button::new("agent-dialog-prompt-toggle")
+            .text()
+            .xsmall()
+            .self_start()
+            .debug_selector(|| TOGGLE_TAG.into())
             .text_color(theme::text_muted())
-            .hover(|toggle| toggle.text_color(theme::text_soft()))
-            .child(icon(
-                if self.show_prompt {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                },
-                12.,
-                theme::text_muted(),
-            ))
-            .child(tr("agents.start.show_prompt"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.show_prompt = !this.show_prompt;
-                cx.notify();
-            }))
+            .accessibility_label(label.clone())
+            .child(icon(chevron, 12., theme::text_muted()))
+            .child(label)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_prompt(cx)))
     }
 
     fn prompt_box(&self, cx: &mut Context<Self>) -> Div {
@@ -568,19 +615,52 @@ impl StartDialog {
             )
             .unwrap_or_default()
         };
-        div()
-            .w_full()
-            .max_h(px(160.))
-            .px(px(12.))
-            .py(px(8.))
+        let scroll = self.prompt_scroll.clone();
+        let text = div().w_full().px(px(12.)).py(px(8.)).child(
+            div()
+                .debug_selector(|| PROMPT_TEXT_TAG.into())
+                .child(prompt),
+        );
+        scroll_area("agent-dialog-prompt", &self.prompt_scroll, text)
+            .debug_selector(|| PROMPT_TAG.into())
+            .max_h(px(PROMPT_MAX_HEIGHT))
             .rounded(theme::radius(8.))
             .bg(theme::reply_surface())
             .overflow_hidden()
+            // Keeps the dialog body behind a long prompt from scrolling along.
+            .on_scroll_wheel(move |_, _, cx| {
+                if scroll.max_offset().y > px(0.) {
+                    cx.stop_propagation();
+                }
+            })
             .font_family(cx.theme().mono_font_family.clone())
             .text_size(px(PROMPT_SIZE))
             .line_height(relative(1.5))
             .text_color(theme::text_muted())
-            .child(prompt)
+    }
+
+    /// Everything between the header and the buttons. It scrolls when the window is too small, so
+    /// the buttons stay reachable.
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let content = v_flex()
+            .w_full()
+            .px(px(CARD_PADDING))
+            // Room for the focus line around the toggle.
+            .pb(px(4.))
+            .gap(px(SECTION_GAP))
+            .child(self.quote())
+            .when(self.needs_allow, |body| {
+                body.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_soft())
+                        .child(tr("agents.start.chat_invisible")),
+                )
+            })
+            .child(self.pickers(cx))
+            .child(self.field(window, cx))
+            .child(self.prompt_section(cx));
+        scroll_area("agent-dialog-body", &self.body_scroll, content)
     }
 
     fn buttons(&self, cx: &mut Context<Self>) -> Div {
@@ -595,13 +675,15 @@ impl StartDialog {
         };
         h_flex()
             .w_full()
+            .flex_none()
+            .px(px(CARD_PADDING))
             .items_center()
+            .justify_end()
             .gap(px(8.))
-            .child(self.prompt_toggle(cx))
-            .child(div().flex_1())
             .child(
                 h_flex()
                     .id("agent-dialog-cancel")
+                    .debug_selector(|| CANCEL_TAG.into())
                     .h(px(BUTTON_HEIGHT))
                     .px(px(12.))
                     .items_center()
@@ -616,6 +698,7 @@ impl StartDialog {
             .child(
                 h_flex()
                     .id("agent-dialog-start")
+                    .debug_selector(|| START_TAG.into())
                     .h(px(BUTTON_HEIGHT))
                     .px(px(12.))
                     .items_center()
@@ -647,6 +730,7 @@ impl Render for StartDialog {
             .flex()
             .items_center()
             .justify_center()
+            .p(px(CARD_MARGIN))
             .child(
                 div()
                     .id("agent-dialog-backdrop")
@@ -662,11 +746,11 @@ impl Render for StartDialog {
             .child(
                 v_flex()
                     .id("agent-dialog-card")
+                    .debug_selector(|| CARD_TAG.into())
                     .w(px(CARD_WIDTH))
                     .max_w(relative(1.))
                     .max_h(relative(1.))
-                    .m(px(CARD_MARGIN))
-                    .p(px(CARD_PADDING))
+                    .py(px(CARD_PADDING))
                     .gap(px(SECTION_GAP))
                     .rounded(theme::radius(CARD_RADIUS))
                     .dialog_surface()
@@ -674,19 +758,177 @@ impl Render for StartDialog {
                     .occlude()
                     .capture_key_down(cx.listener(Self::on_key_down))
                     .child(self.header(cx))
-                    .child(self.quote())
-                    .when(self.needs_allow, |card| {
-                        card.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme::text_soft())
-                                .child(tr("agents.start.chat_invisible")),
-                        )
-                    })
-                    .child(self.pickers(cx))
-                    .child(self.field(window, cx))
-                    .when(self.show_prompt, |card| card.child(self.prompt_box(cx)))
+                    .child(self.body(window, cx))
                     .child(self.buttons(cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use app_base::ui_locale::apply_locale;
+    use gpui_kit::{
+        AppContext as _, Bounds, Context, Entity, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke,
+        ParentElement as _, Pixels, Render, ScrollDelta, ScrollWheelEvent, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, point, px, size,
+    };
+    use store::Store;
+
+    use super::{
+        CANCEL_TAG, CARD_MARGIN, CARD_TAG, PROMPT_TAG, PROMPT_TEXT_TAG, START_TAG, StartDialog,
+        TOGGLE_TAG,
+    };
+    use crate::agents::StartRequest;
+    use crate::app_state::{AppState, Mode, Selection};
+
+    const PROMPT_LINES: usize = 60;
+
+    struct Host(Entity<StartDialog>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full().child(self.0.clone())
+        }
+    }
+
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (Entity<StartDialog>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let store = Arc::new(Store::open_in_memory().expect("in-memory store"));
+        crate::demo::seed(&store);
+        let (Selection::Chat(conversation_id) | Selection::Channel(conversation_id)) =
+            crate::demo::first_selection();
+        let message_id = store
+            .messages(&conversation_id, None, 1)
+            .expect("demo messages")[0]
+            .message_id
+            .clone();
+        let mode = Mode {
+            demo: true,
+            ..Default::default()
+        };
+        let app = cx.new(|_| AppState::new(store, mode));
+        let mut action = agents::AgentAction::answer_this("claude");
+        action.prompt_template = vec!["A line of the prompt"; PROMPT_LINES].join("\n");
+        let request = StartRequest {
+            action_id: action.id.clone(),
+            conversation_id,
+            message_id,
+        };
+        let mut opened = None;
+        // Tab moves the focus only inside the window root.
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let dialog = cx.new(|cx| StartDialog::new(app, request, action, "Claude", window, cx));
+            opened = Some(dialog.clone());
+            let host = cx.new(|_| Host(dialog));
+            gpui_kit::base::Root::new(host, window, cx)
+        });
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        (opened.expect("dialog opened"), cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        // A scroll request is applied in one frame and measured in the next.
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    fn bounds(cx: &mut VisualTestContext, tag: &'static str) -> Bounds<Pixels> {
+        cx.debug_bounds(tag)
+            .unwrap_or_else(|| panic!("{tag} not rendered"))
+    }
+
+    fn wheel_over_prompt(cx: &mut VisualTestContext, delta: f32) {
+        let position = bounds(cx, PROMPT_TAG).center();
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    /// A focused button clicks on the key up, which `simulate_keystrokes` does not send.
+    fn press(cx: &mut VisualTestContext, key: &str) {
+        let keystroke = Keystroke::parse(key).expect("key");
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        draw(cx);
+    }
+
+    fn assert_prompt_scrolls(cx: &mut TestAppContext, width: f32, height: f32, body_scrolls: bool) {
+        let _guard = crate::i18n::locale_test_lock();
+        apply_locale("en");
+        let (dialog, cx) = open(cx, width, height);
+        assert!(cx.debug_bounds(PROMPT_TAG).is_none(), "starts collapsed");
+        let toggle = bounds(cx, TOGGLE_TAG);
+        cx.simulate_click(toggle.center(), Default::default());
+        draw(cx);
+
+        let toggle = bounds(cx, TOGGLE_TAG);
+        let prompt = bounds(cx, PROMPT_TAG);
+        assert!(toggle.bottom() <= prompt.top(), "the toggle heads the box");
+        let text = bounds(cx, PROMPT_TEXT_TAG);
+        assert!(text.bottom() > prompt.bottom(), "the prompt overflows");
+
+        wheel_over_prompt(cx, -100_000.);
+        let text = bounds(cx, PROMPT_TEXT_TAG);
+        assert!(
+            text.bottom() <= prompt.bottom(),
+            "the last line is reachable at {width}x{height}: {text:?} in {prompt:?}"
+        );
+
+        // The body is scrolled to its end too, so a wheel up over the prompt could move both.
+        let body_overflow = dialog.read_with(cx, |dialog, _| dialog.body_scroll.max_offset().y);
+        assert_eq!(body_overflow > px(0.), body_scrolls, "{body_overflow:?}");
+        wheel_over_prompt(cx, 40.);
+        assert!(bounds(cx, PROMPT_TEXT_TAG).top() > text.top());
+        assert_eq!(bounds(cx, PROMPT_TAG), prompt, "the dialog body stays put");
+
+        let card = bounds(cx, CARD_TAG);
+        let start = bounds(cx, START_TAG);
+        let cancel = bounds(cx, CANCEL_TAG);
+        assert!(card.top() >= px(CARD_MARGIN) && card.bottom() <= px(height - CARD_MARGIN));
+        assert!(start.bottom() <= card.bottom() && cancel.bottom() <= card.bottom());
+        assert!(prompt.bottom() <= start.top(), "nothing covers the buttons");
+    }
+
+    #[gpui_kit::test]
+    fn the_whole_prompt_scrolls_below_its_toggle(cx: &mut TestAppContext) {
+        assert_prompt_scrolls(cx, 1240., 820., false);
+    }
+
+    #[gpui_kit::test]
+    fn the_prompt_scrolls_and_the_buttons_stay_in_the_smallest_window(cx: &mut TestAppContext) {
+        assert_prompt_scrolls(cx, 640., 480., true);
+    }
+
+    #[gpui_kit::test]
+    fn the_prompt_toggle_works_by_keyboard(cx: &mut TestAppContext) {
+        let _guard = crate::i18n::locale_test_lock();
+        apply_locale("en");
+        let (dialog, cx) = open(cx, 1240., 820.);
+        // The instructions field has the focus; the toggle is the next stop.
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        press(cx, "space");
+        assert!(dialog.read_with(cx, |dialog, _| dialog.show_prompt));
+        press(cx, "enter");
+        assert!(!dialog.read_with(cx, |dialog, _| dialog.show_prompt));
     }
 }

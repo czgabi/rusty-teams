@@ -1207,6 +1207,7 @@ agents:
     message_to_session: Nachricht an die Sitzung
     extra_instructions: Zusätzliche Anweisungen (optional)
     show_prompt: Prompt anzeigen
+    hide_prompt: Prompt ausblenden
     send: Senden
     allow_and_start: Erlauben und starten
     start: Starten

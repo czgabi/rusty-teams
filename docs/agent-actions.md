@@ -16,7 +16,7 @@ Delegate a message to a coding-agent CLI. Hover a message, click the robot butto
 | Where | What |
 |---|---|
 | Hover toolbar | Robot button before "..." lists the actions, "Manage actions..." opens Settings > Agents |
-| Start dialog | Only for actions with "Ask for extra instructions", or for chats agents cannot see yet. Ctrl+Enter starts, Esc cancels, "Show prompt" shows the rendered prompt |
+| Start dialog | Only for actions with "Ask for extra instructions", or for chats agents cannot see yet. Ctrl+Enter starts, Esc cancels, "Show prompt" opens the whole rendered prompt in a scrollable box |
 | Chip under the message | Step, time, Stop. Click expands the last 6 steps. Failed: Log, Retry |
 | Rail > Agents | Own page like Saved, Ctrl+6. Shown when at least one action exists. Badge = running runs. Running and Done lists, row click jumps to the message |
 | Toast | On finish or failure: Open chat, Open session (Retry when failed) |
