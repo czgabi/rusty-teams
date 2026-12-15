@@ -136,11 +136,13 @@ pub(super) async fn promote_escalation(
             && !s.audio_disabled
             && (s.software_audio.is_some() || !s.mic.pending())
         {
+            // A mute or hold that still waits counts too: this capture sends at once.
+            let silent = s.silent() || control.silence_waits(s.muted);
             sync_software_audio(
                 &s.factory,
                 options,
                 &s.input,
-                s.silent(),
+                silent,
                 s.remote_audio.clone(),
                 &s.current.peer,
                 &s.track,

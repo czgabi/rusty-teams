@@ -295,7 +295,7 @@ pub(super) async fn on_command(
             } else if on && s.consent_pending {
                 drop_camera_preview(&mut s.local_video, control);
                 control.send(CallUpdate::Notice(CONSENT_FIRST_NOTICE.into()));
-            } else if s.on_hold() {
+            } else if on && s.on_hold() {
                 drop_camera_preview(&mut s.local_video, control);
                 control.send(CallUpdate::Notice(ON_HOLD_NOTICE.into()));
             } else if on && direct && (s.same_peer.is_some() || s.glare_resend.is_some()) {
