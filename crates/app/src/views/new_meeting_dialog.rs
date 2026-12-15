@@ -1,4 +1,4 @@
-use chatsvc::{CalendarEvent, Repeat, ShowAs};
+use chatsvc::{Repeat, ShowAs};
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -8,14 +8,18 @@ use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::time_field::{TimeField, TimeFieldState};
-use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::new_chat::{NewChatDraft, Pick};
+use super::series_scope::note;
 use super::widgets::icon;
 use crate::app_state::AppState;
-use crate::call::{FormValues, Invitee, MeetingEdit, default_window, draft_from_form, edit_for};
+use crate::call::{
+    EditSubject, FormValues, Invitee, MeetingEdit, SaveFailure, default_window, draft_from_form,
+    edit_for,
+};
 use crate::i18n::tr;
 use crate::theme;
 
@@ -42,6 +46,9 @@ struct MeetingForm {
     edit: Option<MeetingEdit>,
     error: Option<String>,
     sending: bool,
+    /// The event is no longer what the form opened with, or the last save may have arrived:
+    /// sending again could overwrite something or write twice.
+    stale: bool,
 }
 
 impl MeetingForm {
@@ -90,6 +97,7 @@ impl MeetingForm {
             edit: None,
             error: None,
             sending: false,
+            stale: false,
         }
     }
 
@@ -98,8 +106,19 @@ impl MeetingForm {
         cx.notify();
     }
 
-    fn edits_an_occurrence(&self) -> bool {
-        self.edit.as_ref().is_some_and(|edit| edit.occurrence)
+    fn can_repeat(&self) -> bool {
+        self.edit.as_ref().is_none_or(MeetingEdit::can_repeat)
+    }
+
+    fn edits_a_series(&self) -> bool {
+        self.edit.as_ref().is_some_and(MeetingEdit::is_series)
+    }
+
+    /// Editing never adds a Teams link, so the line only shows for an event that has one.
+    fn has_teams_link(&self) -> bool {
+        self.edit
+            .as_ref()
+            .is_none_or(|edit| edit.subject.event.online)
     }
 
     fn set_show_as(&mut self, show_as: ShowAs, cx: &mut Context<Self>) {
@@ -108,7 +127,7 @@ impl MeetingForm {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending {
+        if self.sending || self.stale {
             return;
         }
         let people = self
@@ -152,11 +171,12 @@ impl MeetingForm {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = created
                 .await
-                .unwrap_or_else(|_| Err(tr("calendar.dialog.request_cancelled")));
+                .unwrap_or_else(|_| Err(tr("calendar.dialog.request_cancelled").into()));
             this.update_in(cx, |form, window, cx| match outcome {
                 Ok(()) => window.close_dialog(cx),
-                Err(message) => {
+                Err(SaveFailure { message, retry }) => {
                     form.sending = false;
+                    form.stale = !retry;
                     form.error = Some(message);
                     cx.notify();
                 }
@@ -261,10 +281,12 @@ impl Render for MeetingForm {
                     .debug_selector(|| "new-meeting/when".into())
                     .gap(px(8.))
                     .items_end()
-                    .child(div().w(px(DATE_FIELD_WIDTH)).child(labeled(
-                        &tr("calls.meeting.date"),
-                        DatePicker::new(&self.date).cleanable(false),
-                    )))
+                    .when(!self.edits_a_series(), |row| {
+                        row.child(div().w(px(DATE_FIELD_WIDTH)).child(labeled(
+                            &tr("calls.meeting.date"),
+                            DatePicker::new(&self.date).cleanable(false),
+                        )))
+                    })
                     .child(div().w(px(TIME_FIELD_WIDTH)).child(labeled(
                         &tr("calls.meeting.start"),
                         TimeField::new(&self.start),
@@ -275,11 +297,18 @@ impl Render for MeetingForm {
                             .child(labeled(&tr("calls.meeting.end"), TimeField::new(&self.end))),
                     ),
             )
+            .when(self.edits_a_series(), |form| {
+                form.child(note(format!(
+                    "{} {}",
+                    tr("calls.meeting.series_days_stay"),
+                    tr("calls.meeting.series_reset")
+                )))
+            })
             .child(
                 h_flex()
                     .debug_selector(|| "new-meeting/options".into())
                     .gap(px(8.))
-                    .when(!self.edits_an_occurrence(), |row| {
+                    .when(self.can_repeat(), |row| {
                         row.child(labeled(&tr("calls.meeting.repeat"), repeat_button))
                     })
                     .child(labeled(&tr("calls.meeting.show_as"), show_as_button)),
@@ -288,15 +317,17 @@ impl Render for MeetingForm {
                 &tr("calls.meeting.details"),
                 Textarea::new(&self.details),
             ))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .text_size(px(LABEL_SIZE))
-                    .text_color(theme::text_muted())
-                    .child(icon(IconName::Video, 14., theme::text_muted()))
-                    .child(tr("calls.meeting.teams_link_added")),
-            )
+            .when(self.has_teams_link(), |form| {
+                form.child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .text_size(px(LABEL_SIZE))
+                        .text_color(theme::text_muted())
+                        .child(icon(IconName::Video, 14., theme::text_muted()))
+                        .child(tr("calls.meeting.teams_link_added")),
+                )
+            })
             .when_some(self.error.clone(), |form, error| {
                 form.child(
                     div()
@@ -327,11 +358,11 @@ pub fn open_new_meeting_at(
 
 pub fn open_edit_meeting(
     state: Entity<AppState>,
-    event: &CalendarEvent,
+    subject: &EditSubject,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let edit = edit_for(event, &Local);
+    let edit = edit_for(subject, &Local);
     let values = edit.original.clone();
     let date = values
         .date
@@ -391,7 +422,7 @@ fn open_meeting_form(
     let first_field = form.read(cx).title.clone();
     window.open_dialog(cx, move |dialog: Dialog, _, cx| {
         let submit_form = form.clone();
-        let sending = form.read(cx).sending;
+        let (sending, stale) = (form.read(cx).sending, form.read(cx).stale);
         let has_people = !form.read(cx).people.read(cx).chips().is_empty()
             || form
                 .read(cx)
@@ -414,6 +445,7 @@ fn open_meeting_form(
                 Button::new("meeting-send")
                     .primary()
                     .label(send_label)
+                    .disabled(stale)
                     .on_click(move |_, window, cx| {
                         submit_form.update(cx, |form, cx| form.submit(window, cx));
                     }),

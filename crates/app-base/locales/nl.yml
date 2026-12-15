@@ -536,8 +536,31 @@ calls:
     details: Details
     details_placeholder: Details toevoegen
     teams_link_added: De koppeling naar de Teams-vergadering is toegevoegd
+    edit_title: "Vergadering bewerken"
+    send_update: "Update verzenden"
+    err_edit_read_only: "Vergaderingen kunnen niet worden bewerkt in de alleen-lezenmodus."
+    scope_title: "Terugkerende afspraak bewerken"
+    scope_event: "Alleen deze afspraak"
+    scope_series: "Alle afspraken in de reeks"
+    time_title: "Tijd wijzigen?"
+    time_before: "Was"
+    time_after: "Wordt"
+    saving: "Opslaan..."
+    checking: "Afspraak controleren..."
+    update_goes_out: "Alle genodigden krijgen een update."
+    series_days_stay: "De dagen van de reeks blijven gelijk."
+    series_reset: "Een nieuwe tijd kan afspraken herstellen die apart zijn gewijzigd of verwijderd."
+    err_changed: "Deze afspraak is gewijzigd sinds de agenda is geladen. Er is niets opgeslagen. Probeer het opnieuw met de huidige versie."
+    err_not_own: "Alleen de organisator kan deze afspraak wijzigen."
+    err_time_zone: "De tijdzone van deze afspraak kan hier niet veilig worden gewijzigd. Er is niets opgeslagen. Wijzig de afspraak in Outlook."
+    err_other_day: "De reeks valt op vaste dagen. Alleen deze afspraak kan naar een andere dag."
+    err_clock_change: "Tussen deze tijden wordt de klok verzet. Daarom kan alleen deze afspraak worden verplaatst."
+    err_neighbour: "Outlook staat niet toe dat een afspraak naar of voorbij de dag van een andere afspraak in de reeks gaat. Er is niets opgeslagen."
+    err_not_saved: "Er is niets opgeslagen: %{reason}"
+    err_unclear: "Het is niet duidelijk of de wijziging is opgeslagen. Controleer de afspraak in de agenda voordat je deze opnieuw wijzigt."
 calendar:
   peek:
+    edit: Bewerken
     all_day: Hele dag
     teams_meeting: Microsoft Teams-vergadering
     google_meet: Google Meet

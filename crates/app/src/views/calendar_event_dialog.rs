@@ -24,7 +24,7 @@ use crate::call::week_grid::is_effective_all_day;
 use crate::i18n::{tr, tr_args};
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::avatar::person_avatar;
-use crate::views::new_meeting_dialog::open_edit_meeting;
+use crate::views::series_scope::open_edit;
 use crate::window_corners::WindowCorners as _;
 
 const CARD_WIDTH: f32 = 440.;
@@ -670,7 +670,8 @@ impl EventPeek {
     }
 
     fn edit_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.state.read(cx).mode.read_only || !crate::call::can_edit(&self.event, &chrono::Local)
+        let app = self.state.read(cx);
+        if app.mode.read_only || !crate::call::can_edit(&self.event, &app.own_email, &chrono::Local)
         {
             return None;
         }
@@ -682,17 +683,16 @@ impl EventPeek {
                 .label(tr("calendar.peek.edit"))
                 .icon(IconName::Pencil)
                 .on_click(cx.listener(move |_, _, window, cx| {
-                    let loaded = state.update(cx, |state, cx| {
-                        state.load_meeting_for_edit(event.clone(), cx)
-                    });
+                    let loaded =
+                        state.update(cx, |state, cx| state.load_event_for_edit(event.clone(), cx));
                     let state = state.clone();
                     cx.spawn_in(window, async move |this, cx| {
                         let outcome = loaded.await.unwrap_or_else(|_| {
                             Err(app_base::ui_locale::tr("calls.meeting.err_cancelled"))
                         });
                         this.update_in(cx, |peek, window, cx| match outcome {
-                            Ok(event) => {
-                                open_edit_meeting(state.clone(), &event, window, cx);
+                            Ok(loaded) => {
+                                open_edit(state.clone(), loaded, window, cx);
                                 peek.close(cx);
                             }
                             Err(message) => {

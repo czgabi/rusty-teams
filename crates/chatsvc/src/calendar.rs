@@ -9,11 +9,13 @@ use crate::cards::{CardTransport, DEFAULT_MT_REGION, SessionCardTransport, space
 use crate::error::{Error, Result};
 
 mod availability;
+mod edit;
 mod merge;
 mod reminders;
 mod schedule;
 
 pub use availability::{BusyTime, PersonSchedule, parse_schedules};
+pub use edit::{EditKind, SaveError, SeenEvent};
 pub use merge::{HomeCalendar, merge_calendar_events, normalize_join_url};
 pub use reminders::{Reminder, parse_reminders};
 pub use schedule::{

@@ -236,6 +236,7 @@ impl AppState {
             events.extend(demo_week(week_start(anchor, Weekday::Mon), offset));
             events.extend(self.demo_meetings.iter().cloned());
             crate::demo::add_organizer_addresses(&mut events);
+            super::event_change::apply_all(&self.demo_edits, &mut events);
             events.retain(|event| event.end > from && event.start < to);
             events.sort_by_key(|event| (event.start, event.end));
             self.calendar_week.events = events;
@@ -744,7 +745,26 @@ fn demo_week(monday: NaiveDate, offset: FixedOffset) -> Vec<CalendarEvent> {
             event
         })
         .chain(demo_all_day(monday, offset))
+        .chain(demo_reminders(monday, offset))
         .collect()
+}
+
+/// An own event on every work day with nobody invited, for editing one day or the whole series.
+fn demo_reminders(monday: NaiveDate, offset: FixedOffset) -> impl Iterator<Item = CalendarEvent> {
+    (0..5).map(move |day| {
+        let date = monday + Duration::days(day);
+        let start = local_midnight(date, offset) + Duration::minutes(8 * 60 + 30);
+        CalendarEvent {
+            object_id: format!("demo-reminder-{date}"),
+            subject: "Plan the day".to_owned(),
+            start,
+            end: start + Duration::minutes(15),
+            response: ResponseType::Organizer,
+            series: true,
+            series_master_id: Some("demo-reminder".to_owned()),
+            ..Default::default()
+        }
+    })
 }
 
 /// All-day events for the demo: one runs Thursday to the next Monday, so it crosses into the

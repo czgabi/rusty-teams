@@ -3,6 +3,7 @@ pub mod calendar;
 pub mod calendar_settings;
 pub mod consult;
 pub mod end_actions;
+pub mod event_change;
 pub mod features;
 pub mod history;
 pub mod join;
@@ -28,7 +29,7 @@ pub mod week;
 
 pub use app_call_model::{
     agenda, background, bubbles, calendar_list, calendar_now, calendar_prefs, caption_style, demo,
-    end_screen, fullscreen, health, media, mic, model, options_dialog, people, preview,
+    end_screen, event_drag, fullscreen, health, media, mic, model, options_dialog, people, preview,
     record_rights, recording_menu, report, ring, share_view, side_panel, slot_select, stage_layout,
     stage_split, transcript, view_settings, week_grid,
 };
@@ -45,13 +46,16 @@ pub use background::{
 pub use bubbles::{BUBBLE_SHOWN, shown_bubbles};
 pub use caption_style::{CaptionPosition, CaptionSize};
 pub use demo::DemoScene;
+pub use event_change::{EventMove, SaveFailure, move_label, series_move_problem};
 pub use features::TransferCandidate;
 pub use health::{HealthBanner, level_text, media_text, network_rows, transport_text};
 pub use history::CallRow;
 pub use launcher::CallLauncher;
 pub use list::{CALL_ROW_HEIGHT, CallsList, EMPTY_HEIGHT, HistoryFilter, ListEntry};
 pub use media::CallMedia;
-pub use meeting_edit::{MeetingEdit, can_edit, edit_for};
+pub use meeting_edit::{
+    EditScope, EditSubject, LoadedEdit, MeetingEdit, can_drag, can_edit, edit_for,
+};
 pub use mic::load_mic;
 pub use model::ConsultCall;
 pub use model::{

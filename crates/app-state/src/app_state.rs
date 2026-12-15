@@ -285,6 +285,8 @@ pub struct AppState {
     pub rsvp_send_response: bool,
     pub meeting_toasts: crate::call::MeetingToasts,
     pub demo_meetings: Vec<chatsvc::CalendarEvent>,
+    /// Saved edits, put on the demo events again each time those are built.
+    pub demo_edits: Vec<crate::call::event_change::EventChange>,
     pub calendar_week: crate::call::week::CalendarWeek,
     pub calendar_prefs: crate::call::calendar_prefs::CalendarPrefs,
     pub regional_prefs: crate::regional::RegionalPrefs,
@@ -533,6 +535,7 @@ impl AppState {
             rsvp_send_response: true,
             meeting_toasts: crate::call::MeetingToasts::default(),
             demo_meetings: Vec::new(),
+            demo_edits: Vec::new(),
             calendar_week: crate::call::week::CalendarWeek::with_span(
                 calendar_prefs.initial_span(),
             ),

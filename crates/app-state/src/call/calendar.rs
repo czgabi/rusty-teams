@@ -34,6 +34,7 @@ impl AppState {
             let mut events = demo_events(demo_anchor());
             events.extend(self.demo_meetings.iter().cloned());
             crate::demo::add_organizer_addresses(&mut events);
+            super::event_change::apply_all(&self.demo_edits, &mut events);
             events.sort_by_key(|event| (event.start, event.end));
             self.apply_calendar(events, cx);
             if self.calendar_week.start.is_some() {

@@ -1,0 +1,568 @@
+use std::sync::Mutex;
+
+use chrono::{Duration, TimeZone};
+use session::Method;
+
+use super::super::schedule::Attendee;
+use super::*;
+
+const BERLIN: &str = "W. Europe Standard Time";
+
+struct Scripted {
+    answers: Mutex<Vec<(u16, Value)>>,
+    sent: Mutex<Vec<Request>>,
+}
+
+impl CardTransport for Scripted {
+    async fn send(&self, request: Request, scope: Scope) -> Result<session::ApiResponse> {
+        assert_eq!(scope, Scope::graph("Calendars.ReadWrite"));
+        self.sent.lock().unwrap().push(request);
+        let (status, body) = self.answers.lock().unwrap().remove(0);
+        Ok(session::ApiResponse {
+            status,
+            body,
+            retry_after: None,
+        })
+    }
+}
+
+fn calendar(answers: Vec<(u16, Value)>) -> Calendar<Scripted> {
+    Calendar::with_transport(
+        Scripted {
+            answers: Mutex::new(answers),
+            sent: Mutex::new(Vec::new()),
+        },
+        "emea",
+    )
+}
+
+/// The bodies of the writes that went out, with the id each was sent to.
+fn patches(calendar: &Calendar<Scripted>) -> Vec<(String, Value)> {
+    let sent = calendar.transport.sent.lock().unwrap();
+    sent.iter()
+        .filter(|request| request.method != Method::Get)
+        .map(|request| {
+            assert_eq!(request.method, Method::Patch);
+            let id = request.url.rsplit('/').next().unwrap().to_owned();
+            (id, request.body.clone().unwrap())
+        })
+        .collect()
+}
+
+fn utc(month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, month, day, hour, minute, 0)
+        .unwrap()
+}
+
+fn event(id: &str, kind: &str, start: DateTime<Utc>, minutes: i64) -> Value {
+    let time = |moment: DateTime<Utc>| {
+        json!({
+            "dateTime": moment.format("%Y-%m-%dT%H:%M:%S.0000000").to_string(),
+            "timeZone": "UTC",
+        })
+    };
+    json!({
+        "id": id,
+        "type": kind,
+        "subject": "Plan the day",
+        "isOrganizer": true,
+        "isCancelled": false,
+        "isAllDay": false,
+        "showAs": "busy",
+        "start": time(start),
+        "end": time(start + Duration::minutes(minutes)),
+        "originalStartTimeZone": BERLIN,
+        "organizer": {"emailAddress": {"name": "Me", "address": "me@example.invalid"}},
+        "attendees": [],
+        "body": {"contentType": "html", "content": ""},
+    })
+}
+
+/// A weekday series from summer time on, 08:30 - 08:45 in Berlin.
+fn master() -> Value {
+    let mut master = event("master", "seriesMaster", utc(7, 6, 6, 30), 15);
+    master["recurrence"] = json!({
+        "pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["monday", "tuesday"]},
+        "range": {"type": "noEnd", "startDate": "2026-07-06", "recurrenceTimeZone": BERLIN},
+    });
+    master
+}
+
+/// The winter occurrence the user changes: the same 08:30, now an hour later in UTC.
+fn occurrence() -> Value {
+    let mut occurrence = event("occurrence", "occurrence", utc(12, 15, 7, 30), 15);
+    occurrence["seriesMasterId"] = json!("master");
+    occurrence
+}
+
+fn wall(id: &str, time: &str, zone: &str) -> Value {
+    json!({
+        "id": id,
+        "start": {"dateTime": format!("{time}.0000000"), "timeZone": zone},
+        "end": {"dateTime": format!("{time}.0000000"), "timeZone": zone},
+    })
+}
+
+fn seen(entry: Value) -> SeenEvent {
+    SeenEvent::parse(entry).unwrap()
+}
+
+fn series_answers() -> Vec<(u16, Value)> {
+    vec![
+        (200, occurrence()),
+        (200, master()),
+        (200, wall("master", "2026-07-06T08:30:00", BERLIN)),
+        (200, wall("occurrence", "2026-12-15T08:30:00", BERLIN)),
+        (200, json!({})),
+    ]
+}
+
+#[tokio::test]
+async fn a_whole_series_keeps_its_first_date_and_its_own_time_zone() {
+    let calendar = calendar(series_answers());
+    // 08:30 - 08:45 becomes 09:00 - 09:30, changed on a winter day of a series from summer.
+    calendar
+        .change_series_time(
+            &seen(occurrence()),
+            &seen(master()),
+            utc(12, 15, 8, 0),
+            utc(12, 15, 8, 30),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        patches(&calendar),
+        [(
+            "master".to_owned(),
+            json!({
+                "start": {"dateTime": "2026-07-06T09:00:00", "timeZone": BERLIN},
+                "end": {"dateTime": "2026-07-06T09:30:00", "timeZone": BERLIN},
+            })
+        )]
+    );
+    let sent = calendar.transport.sent.lock().unwrap();
+    let prefer = (
+        "Prefer".to_owned(),
+        format!("outlook.timezone=\"{BERLIN}\""),
+    );
+    assert!(sent[0].headers.is_empty() && sent[1].headers.is_empty());
+    assert_eq!(sent[2].headers, std::slice::from_ref(&prefer));
+    assert_eq!(sent[3].headers, [prefer]);
+}
+
+#[tokio::test]
+async fn one_occurrence_is_patched_under_its_own_id() {
+    let calendar = calendar(vec![(200, occurrence()), (200, json!({}))]);
+    calendar
+        .change_time(&seen(occurrence()), utc(12, 15, 7, 30), utc(12, 15, 8, 0))
+        .await
+        .unwrap();
+    assert_eq!(
+        patches(&calendar),
+        [(
+            "occurrence".to_owned(),
+            json!({
+                "start": {"dateTime": "2026-12-15T07:30:00", "timeZone": "UTC"},
+                "end": {"dateTime": "2026-12-15T08:00:00", "timeZone": "UTC"},
+            })
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_drop_on_the_same_time_sends_nothing() {
+    let calendar = calendar(Vec::new());
+    let (event, series) = (seen(occurrence()), seen(master()));
+    calendar
+        .change_time(&event, event.start, event.end)
+        .await
+        .unwrap();
+    calendar
+        .change_series_time(&event, &series, event.start, event.end)
+        .await
+        .unwrap();
+    assert!(calendar.transport.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_single_event_path_never_writes_a_series_master() {
+    let calendar = calendar(Vec::new());
+    let result = calendar
+        .change_time(&seen(master()), utc(7, 6, 7, 0), utc(7, 6, 7, 30))
+        .await;
+    assert!(result.is_err());
+    assert!(calendar.transport.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_event_changed_meanwhile_is_not_written() {
+    let moved = event("occurrence", "exception", utc(12, 15, 9, 0), 15);
+    let mut invited = occurrence();
+    invited["attendees"] = json!([
+        {"type": "required", "emailAddress": {"name": "Mara", "address": "mara@example.invalid"}}
+    ]);
+    for (status, current) in [(200, moved), (200, invited), (404, json!({}))] {
+        let calendar = calendar(vec![(status, current)]);
+        let result = calendar
+            .change_time(&seen(occurrence()), utc(12, 15, 8, 0), utc(12, 15, 8, 15))
+            .await;
+        assert_eq!(result, Err(SaveError::Changed));
+        assert!(patches(&calendar).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_series_changed_meanwhile_is_not_written() {
+    let mut changed = master();
+    changed["recurrence"]["range"]["startDate"] = json!("2026-07-13");
+    let calendar = calendar(vec![(200, occurrence()), (200, changed)]);
+    let result = calendar
+        .change_series_time(
+            &seen(occurrence()),
+            &seen(master()),
+            utc(12, 15, 8, 0),
+            utc(12, 15, 8, 15),
+        )
+        .await;
+    assert_eq!(result, Err(SaveError::Changed));
+    assert!(patches(&calendar).is_empty());
+}
+
+#[tokio::test]
+async fn somebody_elses_event_is_not_written() {
+    let mut foreign = occurrence();
+    foreign["isOrganizer"] = json!(false);
+    assert!(!seen(foreign.clone()).editable);
+    let calendar = calendar(vec![(200, foreign)]);
+    let result = calendar
+        .change_time(&seen(occurrence()), utc(12, 15, 8, 0), utc(12, 15, 8, 15))
+        .await;
+    assert_eq!(result, Err(SaveError::NotOwn));
+    assert!(patches(&calendar).is_empty());
+}
+
+#[tokio::test]
+async fn an_unclear_answer_is_reported_and_not_repeated() {
+    for status in [0, 408, 500, 503, 504] {
+        let calendar = calendar(vec![(200, occurrence()), (status, json!("gone"))]);
+        let result = calendar
+            .change_time(&seen(occurrence()), utc(12, 15, 8, 0), utc(12, 15, 8, 15))
+            .await;
+        assert!(matches!(result, Err(SaveError::Unclear(_))), "{status}");
+        assert_eq!(patches(&calendar).len(), 1);
+    }
+    let interrupted = Error::Session(session::Error::WriteInterrupted("tab closed".into()));
+    assert!(matches!(write_failure(&interrupted), SaveError::Unclear(_)));
+}
+
+#[tokio::test]
+async fn a_refusal_says_that_nothing_was_saved() {
+    let crossing = json!({"error": {"code": "ErrorOccurrenceCrossingBoundary", "message": "x"}});
+    for (status, body, expected) in [
+        (400, crossing, SaveError::Neighbour),
+        (
+            403,
+            json!({"error": {"code": "ErrorAccessDenied", "message": "denied"}}),
+            SaveError::Refused("denied".into()),
+        ),
+    ] {
+        let calendar = calendar(vec![(200, occurrence()), (status, body)]);
+        let result = calendar
+            .change_time(&seen(occurrence()), utc(12, 15, 8, 0), utc(12, 15, 8, 15))
+            .await;
+        assert_eq!(result, Err(expected));
+    }
+}
+
+#[test]
+fn another_day_in_the_series_zone_is_refused() {
+    let midnight = |day: u32, hour: u32| {
+        NaiveDate::from_ymd_opt(2026, 12, day)
+            .unwrap()
+            .and_hms_opt(hour, 30, 0)
+            .unwrap()
+    };
+    let range_start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    // 00:30 in the series' zone, half an hour after its midnight: an hour earlier is yesterday.
+    let result = series_times(
+        (utc(12, 15, 7, 30), midnight(15, 0)),
+        midnight(1, 0),
+        range_start,
+        utc(12, 15, 6, 30),
+        utc(12, 15, 7, 0),
+    );
+    assert_eq!(result, Err(SaveError::OtherDay));
+    // A first date that differs from the pattern's means the zone is not the series' own.
+    let result = series_times(
+        (utc(12, 15, 7, 30), midnight(15, 8)),
+        midnight(2, 8),
+        range_start,
+        utc(12, 15, 8, 30),
+        utc(12, 15, 9, 0),
+    );
+    assert_eq!(result, Err(SaveError::TimeZone));
+}
+
+#[test]
+fn an_occurrence_moved_before_gives_the_series_the_time_it_is_dropped_on() {
+    let at = |month: u32, day: u32, hour: u32, minute: u32| {
+        NaiveDate::from_ymd_opt(2026, month, day)
+            .unwrap()
+            .and_hms_opt(hour, minute, 0)
+            .unwrap()
+    };
+    // Series at 08:30, this one already at 10:00, dropped on 11:00 - 11:45.
+    let times = series_times(
+        (utc(12, 15, 9, 0), at(12, 15, 10, 0)),
+        at(7, 6, 8, 30),
+        at(7, 6, 0, 0).date(),
+        utc(12, 15, 10, 0),
+        utc(12, 15, 10, 45),
+    );
+    assert_eq!(times, Ok((at(7, 6, 11, 0), at(7, 6, 11, 45))));
+}
+
+#[tokio::test]
+async fn a_series_in_an_unknown_zone_is_not_written() {
+    let mut custom = master();
+    custom["originalStartTimeZone"] = json!("tzone://Microsoft/Custom");
+    let calendar = calendar(vec![(200, occurrence()), (200, custom.clone())]);
+    let result = calendar
+        .change_series_time(
+            &seen(occurrence()),
+            &seen(custom),
+            utc(12, 15, 8, 0),
+            utc(12, 15, 8, 15),
+        )
+        .await;
+    assert_eq!(result, Err(SaveError::TimeZone));
+    assert!(patches(&calendar).is_empty());
+    let mut in_utc = master();
+    in_utc["originalStartTimeZone"] = json!("tzone://Microsoft/Utc");
+    assert_eq!(seen(in_utc).time_zone().as_deref(), Some("UTC"));
+}
+
+#[tokio::test]
+async fn a_server_that_ignores_the_zone_header_stops_the_write() {
+    let mut answers = series_answers();
+    answers[2] = (200, wall("master", "2026-07-06T06:30:00", "UTC"));
+    let calendar = calendar(answers);
+    let result = calendar
+        .change_series_time(
+            &seen(occurrence()),
+            &seen(master()),
+            utc(12, 15, 8, 0),
+            utc(12, 15, 8, 15),
+        )
+        .await;
+    assert_eq!(result, Err(SaveError::TimeZone));
+    assert!(patches(&calendar).is_empty());
+}
+
+#[tokio::test]
+async fn reading_an_occurrence_also_reads_its_series() {
+    let calendar = calendar(vec![(200, occurrence()), (200, master())]);
+    let (event, series) = calendar
+        .event_for_edit("occurrence", None, None)
+        .await
+        .unwrap();
+    assert_eq!(event.kind, EditKind::Occurrence);
+    assert_eq!(series.unwrap().id, "master");
+}
+
+#[tokio::test]
+async fn a_uid_lookup_never_opens_a_series() {
+    let single = event("graph-id", "singleInstance", utc(12, 15, 7, 30), 15);
+    for (found, allowed) in [(single, true), (master(), false)] {
+        let calendar = calendar(vec![
+            (404, json!({"error": {"message": "not found"}})),
+            (200, json!({"value": [{"id": "graph-id"}]})),
+            (200, found),
+        ]);
+        let read = calendar
+            .event_for_edit("list-id", Some("uid-1"), None)
+            .await;
+        assert_eq!(read.is_ok(), allowed);
+    }
+    // A master id in the list must not turn "this event" into the whole series.
+    let calendar = calendar(vec![(200, master())]);
+    assert!(calendar.event_for_edit("master", None, None).await.is_err());
+}
+
+#[tokio::test]
+async fn an_occurrence_graph_does_not_know_is_found_in_its_series_by_its_start() {
+    let instance = |id: &str, hour: u32| json!({"id": id, "start": event(id, "occurrence", utc(12, 15, hour, 30), 15)["start"]});
+    let calendar = calendar(vec![
+        (404, json!({"error": {"message": "not found"}})),
+        (200, json!({"value": [{"id": "master"}]})),
+        (
+            200,
+            json!({"value": [instance("other", 6), instance("occurrence", 7)]}),
+        ),
+        (200, occurrence()),
+        (200, master()),
+    ]);
+    let (event, _) = calendar
+        .event_for_edit("list-id", Some("uid-1"), Some(utc(12, 15, 7, 30)))
+        .await
+        .unwrap();
+    assert_eq!(
+        (event.id.as_str(), event.kind),
+        ("occurrence", EditKind::Occurrence)
+    );
+    let sent = calendar.transport.sent.lock().unwrap();
+    assert!(
+        sent[2]
+            .url
+            .contains("/me/events/master/instances?startDateTime=2026-12-15T07%3A30%3A00Z")
+    );
+}
+
+#[test]
+fn only_people_besides_the_organizer_get_an_update() {
+    let mut alone = occurrence();
+    alone["attendees"] = json!([
+        {"type": "required", "emailAddress": {"name": "Me", "address": "ME@example.invalid"}}
+    ]);
+    assert!(!seen(alone.clone()).invites);
+    alone["attendees"].as_array_mut().unwrap().push(
+        json!({"type": "resource", "emailAddress": {"name": "Room", "address": "room@example.invalid"}}),
+    );
+    assert!(seen(alone).invites);
+}
+
+fn form(start: NaiveDateTime, minutes: i64, offset_hours: i64) -> NewEvent {
+    let end = start + Duration::minutes(minutes);
+    let moment = |local: NaiveDateTime| local.and_utc() - Duration::hours(offset_hours);
+    NewEvent {
+        subject: "Plan the day".into(),
+        start: moment(start),
+        end: moment(end),
+        local_start: start,
+        local_end: end,
+        time_zone_name: Some(BERLIN.into()),
+        attendees: Vec::<Attendee>::new(),
+        repeat: Repeat::Never,
+        details: String::new(),
+        show_as: ShowAs::Busy,
+    }
+}
+
+fn at(month: u32, day: u32, hour: u32, minute: u32) -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(2026, month, day)
+        .unwrap()
+        .and_hms_opt(hour, minute, 0)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_series_form_writes_the_length_in_the_series_zone() {
+    let calendar = calendar(vec![
+        (200, master()),
+        (200, wall("master", "2026-07-06T08:30:00", BERLIN)),
+        (200, json!({})),
+    ]);
+    let original = form(at(7, 6, 8, 30), 15, 2);
+    let edited = NewEvent {
+        subject: "Plan".into(),
+        ..form(at(7, 6, 8, 30), 30, 2)
+    };
+    calendar
+        .save_edit(&seen(master()), &original, &edited)
+        .await
+        .unwrap();
+    assert_eq!(
+        patches(&calendar),
+        [(
+            "master".to_owned(),
+            json!({
+                "subject": "Plan",
+                "start": {"dateTime": "2026-07-06T08:30:00", "timeZone": BERLIN},
+                "end": {"dateTime": "2026-07-06T09:00:00", "timeZone": BERLIN},
+            })
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_new_title_for_the_series_leaves_its_times_alone() {
+    let calendar = calendar(vec![(200, master()), (200, json!({}))]);
+    let original = form(at(7, 6, 8, 30), 15, 2);
+    let edited = NewEvent {
+        subject: "Plan".into(),
+        ..original.clone()
+    };
+    calendar
+        .save_edit(&seen(master()), &original, &edited)
+        .await
+        .unwrap();
+    assert_eq!(patches(&calendar)[0].1, json!({"subject": "Plan"}));
+}
+
+#[tokio::test]
+async fn an_event_that_starts_to_repeat_gets_its_times_in_a_real_zone() {
+    let mut single = event("single", "singleInstance", utc(12, 15, 7, 30), 15);
+    // Moved once before, which left it with UTC as its zone.
+    single["originalStartTimeZone"] = json!("UTC");
+    let calendar = calendar(vec![
+        (200, single.clone()),
+        (200, wall("single", "2026-12-15T08:30:00", BERLIN)),
+        (200, json!({})),
+    ]);
+    let original = form(at(12, 15, 8, 30), 15, 1);
+    let edited = NewEvent {
+        repeat: Repeat::Weekly,
+        ..form(at(12, 15, 9, 0), 15, 1)
+    };
+    calendar
+        .save_edit(&seen(single.clone()), &original, &edited)
+        .await
+        .unwrap();
+    let patch = &patches(&calendar)[0].1;
+    assert_eq!(
+        patch["start"],
+        json!({"dateTime": "2026-12-15T09:00:00", "timeZone": BERLIN})
+    );
+    assert_eq!(patch["end"]["timeZone"], BERLIN);
+    assert_eq!(patch["recurrence"]["range"]["startDate"], "2026-12-15");
+
+    // Without a zone that fits, the event stays as it is.
+    let calendar = self::calendar(vec![(200, single.clone())]);
+    let without_zone = NewEvent {
+        time_zone_name: None,
+        ..edited
+    };
+    let result = calendar
+        .save_edit(&seen(single), &original, &without_zone)
+        .await;
+    assert_eq!(result, Err(SaveError::TimeZone));
+    assert!(patches(&calendar).is_empty());
+}
+
+#[test]
+fn a_clock_that_moves_further_than_the_moment_crosses_a_switch() {
+    let original = form(at(3, 29, 1, 0), 30, 1);
+    let mut edited = form(at(3, 29, 4, 0), 30, 2);
+    assert!(!same_clock_shift(&original, &edited));
+    edited = form(at(3, 29, 1, 30), 30, 1);
+    assert!(same_clock_shift(&original, &edited));
+}
+
+#[test]
+fn the_form_starts_from_what_the_server_has() {
+    let mut stale = CalendarEvent {
+        object_id: "list-id".into(),
+        subject: "Old title".into(),
+        body_html: Some("<p>old</p>".into()),
+        ..Default::default()
+    };
+    let mut entry = master();
+    entry["showAs"] = json!("free");
+    seen(entry).apply_to(&mut stale);
+    assert_eq!(stale.object_id, "master");
+    assert_eq!(stale.subject, "Plan the day");
+    assert_eq!(stale.start, utc(7, 6, 6, 30));
+    assert_eq!(stale.show_as, ShowAs::Free);
+    assert_eq!(stale.body_html, None);
+    assert!(stale.series);
+}

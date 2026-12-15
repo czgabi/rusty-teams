@@ -10,6 +10,7 @@ use calling::{
     CallUpdate, DefaultBackground, DeviceChoice, EndReason, EngineConfig, EngineEvent,
     MeetingTarget, MicSettings, call_channel,
 };
+use chatsvc::{SaveError, SeenEvent};
 use session::{Session, SessionConfig, Transport};
 
 use super::schedule::{MeetingDraft, attendee_for};
@@ -283,28 +284,65 @@ impl CallLauncher {
             .map_err(|error| error.to_string())
     }
 
-    /// Reads the meeting again right before the PATCH, so the join block and the attendee roles in
-    /// it are the server's current ones, not what the form opened with.
-    pub async fn update_meeting(
+    pub async fn event_for_edit(
         &self,
         event_id: &str,
-        lookup_uid: Option<&str>,
-        original: MeetingDraft,
-        edited: MeetingDraft,
-    ) -> Result<(), String> {
-        let original = self.resolve_new_event(original).await?;
-        let edited = self.resolve_new_event(edited).await?;
-        let current = self.calendar_event_details(event_id, lookup_uid).await?;
-        let patch = chatsvc::event_update_body(&original, &edited, &current);
+        ical_uid: Option<&str>,
+        occurrence_start: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(SeenEvent, Option<SeenEvent>), String> {
         let session = self
             .ready_engine()
             .await
             .ok_or_else(|| not_ready())?
             .session();
         chatsvc::Calendar::new(&session)
-            .update_event(event_id, lookup_uid, patch)
+            .event_for_edit(event_id, ical_uid, occurrence_start)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    pub async fn save_meeting_edit(
+        &self,
+        seen: &SeenEvent,
+        original: MeetingDraft,
+        edited: MeetingDraft,
+    ) -> Result<(), SaveError> {
+        let original = self
+            .resolve_new_event(original)
+            .await
+            .map_err(SaveError::Refused)?;
+        let edited = self
+            .resolve_new_event(edited)
+            .await
+            .map_err(SaveError::Refused)?;
+        let session = self
+            .ready_engine()
+            .await
+            .ok_or_else(|| SaveError::Refused(not_ready()))?
+            .session();
+        chatsvc::Calendar::new(&session)
+            .save_edit(seen, &original, &edited)
+            .await
+    }
+
+    /// With `series`, the change of `seen` goes to every event of that series.
+    pub async fn change_event_time(
+        &self,
+        seen: &SeenEvent,
+        series: Option<&SeenEvent>,
+        start: chrono::DateTime<chrono::Utc>,
+        end: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), SaveError> {
+        let session = self
+            .ready_engine()
+            .await
+            .ok_or_else(|| SaveError::Refused(not_ready()))?
+            .session();
+        let calendar = chatsvc::Calendar::new(&session);
+        match series {
+            Some(series) => calendar.change_series_time(seen, series, start, end).await,
+            None => calendar.change_time(seen, start, end).await,
+        }
     }
 
     pub async fn delete_calendar_event(

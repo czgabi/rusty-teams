@@ -1,29 +1,112 @@
 use chatsvc::{
-    CalendarEvent, CalendarSource, Repeat, ResponseType, apply_event_details, split_event_body,
+    CalendarEvent, CalendarSource, EditKind, Repeat, ResponseType, SaveError, SeenEvent,
+    split_event_body,
 };
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use gpui_kit::Context;
 use tokio::sync::oneshot;
 
+use super::event_change::{EventChange, EventMove, SaveFailure, problem_text};
 use super::schedule::{FormValues, Invitee, MeetingDraft};
 use crate::app_state::AppState;
 use crate::runtime;
 
+/// What an edit of a repeating event changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditScope {
+    #[default]
+    ThisEvent,
+    WholeSeries,
+}
+
+/// One event, or the master of a series, as it was read for an edit.
+#[derive(Debug, Clone)]
+pub struct EditSubject {
+    pub event: CalendarEvent,
+    pub kind: EditKind,
+    /// Somebody else is invited and gets an update.
+    pub invites: bool,
+    /// What the save compares with and writes to. None in the demo.
+    pub(super) seen: Option<SeenEvent>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedEdit {
+    pub event: EditSubject,
+    /// Set when the event is part of a series.
+    pub series: Option<EditSubject>,
+}
+
+impl LoadedEdit {
+    pub fn subject(&self, scope: EditScope) -> &EditSubject {
+        match (scope, &self.series) {
+            (EditScope::WholeSeries, Some(series)) => series,
+            _ => &self.event,
+        }
+    }
+
+    fn from_server(event: &CalendarEvent, seen: SeenEvent, series: Option<SeenEvent>) -> Self {
+        let subject = |seen: SeenEvent| {
+            let mut event = event.clone();
+            seen.apply_to(&mut event);
+            EditSubject {
+                event,
+                kind: seen.kind,
+                invites: seen.invites,
+                seen: Some(seen),
+            }
+        };
+        LoadedEdit {
+            event: subject(seen),
+            series: series.map(subject),
+        }
+    }
+
+    fn for_demo(event: CalendarEvent) -> Self {
+        let subject = |event: CalendarEvent, kind: EditKind| EditSubject {
+            invites: !invited(&event).is_empty(),
+            event,
+            kind,
+            seen: None,
+        };
+        match event.series_master_id.clone().filter(|_| event.series) {
+            Some(master_id) => {
+                let master = CalendarEvent {
+                    object_id: master_id,
+                    ..event.clone()
+                };
+                LoadedEdit {
+                    event: subject(event, EditKind::Occurrence),
+                    series: Some(subject(master, EditKind::Series)),
+                }
+            }
+            None => LoadedEdit {
+                event: subject(event, EditKind::Single),
+                series: None,
+            },
+        }
+    }
+}
+
 /// An Outlook meeting the organizer opened in the meeting form.
 #[derive(Debug, Clone)]
 pub struct MeetingEdit {
-    pub event_id: String,
-    /// Fallback id lookup for the Graph calls. None for a series occurrence: the lookup finds the
-    /// series master, and the edit would land on the whole series.
-    pub lookup_uid: Option<String>,
+    pub subject: EditSubject,
     pub original: FormValues,
     pub original_start: DateTime<Utc>,
     pub original_end: DateTime<Utc>,
-    /// One occurrence of a series: the edit changes only this occurrence, the pattern stays.
-    pub occurrence: bool,
 }
 
 impl MeetingEdit {
+    pub fn is_series(&self) -> bool {
+        self.subject.kind == EditKind::Series
+    }
+
+    /// Only a single event can start to repeat here.
+    pub fn can_repeat(&self) -> bool {
+        self.subject.kind == EditKind::Single
+    }
+
     /// The meeting as it was, without the form's checks: an untitled meeting is still editable.
     fn original_draft(&self, time_zone_name: Option<String>) -> MeetingDraft {
         let values = &self.original;
@@ -45,19 +128,67 @@ impl MeetingEdit {
     }
 }
 
-/// The form shows one day with a start and an end time, so all-day and multi-day meetings stay
-/// read-only here.
-pub fn can_edit(event: &CalendarEvent, zone: &impl TimeZone) -> bool {
+/// An event of the user's own Outlook calendar that has times and is not cancelled.
+///
+/// A personal event can come without an organizer. With nobody invited and no answer to give it
+/// is the user's own; the save still asks the server, which knows the organizer.
+fn is_own(event: &CalendarEvent, own_email: &str) -> bool {
+    let organizes = match event.organizer_address.as_deref() {
+        Some(address) => !own_email.is_empty() && address.eq_ignore_ascii_case(own_email),
+        None => {
+            event.response == ResponseType::NotResponded
+                && event.organizer_name.is_none()
+                && event.attendees.is_empty()
+        }
+    };
     event.source == CalendarSource::Outlook
-        && event.response == ResponseType::Organizer
         && !event.cancelled
         && !event.all_day
+        && (event.response == ResponseType::Organizer || organizes)
+}
+
+/// The form shows one day with a start and an end time, so all-day and multi-day meetings stay
+/// read-only here.
+pub fn can_edit(event: &CalendarEvent, own_email: &str, zone: &impl TimeZone) -> bool {
+    is_own(event, own_email)
         && event.start.with_timezone(zone).date_naive()
             == event.end.with_timezone(zone).date_naive()
 }
 
-/// `event` must carry the full details (body and attendees), see [`AppState::load_meeting_for_edit`].
-pub fn edit_for(event: &CalendarEvent, zone: &impl TimeZone) -> MeetingEdit {
+/// Whether the event can be moved on the hour grid. One that other calendars show too stays: the
+/// change would only reach the Outlook copy.
+pub fn can_drag(event: &CalendarEvent, own_email: &str, zone: &impl TimeZone) -> bool {
+    let last_moment = event.end - Duration::seconds(1);
+    is_own(event, own_email)
+        && event
+            .sources
+            .iter()
+            .all(|source| *source == CalendarSource::Outlook)
+        && event.start.with_timezone(zone).date_naive()
+            == last_moment.with_timezone(zone).date_naive()
+}
+
+/// Everyone on the attendee list except the organizer.
+fn invited(event: &CalendarEvent) -> Vec<Invitee> {
+    let organizer = event.organizer_address.as_deref().unwrap_or_default();
+    event
+        .attendees
+        .iter()
+        .filter_map(|attendee| {
+            let address = attendee.address.clone()?;
+            (!address.eq_ignore_ascii_case(organizer)).then(|| Invitee {
+                user_id: String::new(),
+                name: attendee.name.clone(),
+                mail: Some(address),
+            })
+        })
+        .collect()
+}
+
+/// `subject` must carry the full details (body and attendees), see
+/// [`AppState::load_event_for_edit`].
+pub fn edit_for(subject: &EditSubject, zone: &impl TimeZone) -> MeetingEdit {
+    let event = &subject.event;
     let start = event.start.with_timezone(zone).naive_local();
     let end = event.end.with_timezone(zone).naive_local();
     let details = event
@@ -65,26 +196,7 @@ pub fn edit_for(event: &CalendarEvent, zone: &impl TimeZone) -> MeetingEdit {
         .as_deref()
         .map(|html| split_event_body(html).0)
         .unwrap_or_default();
-    let organizer = event
-        .organizer_address
-        .as_deref()
-        .map(str::to_lowercase)
-        .unwrap_or_default();
-    let people = event
-        .attendees
-        .iter()
-        .filter_map(|attendee| {
-            let address = attendee.address.clone()?;
-            (address.to_lowercase() != organizer).then(|| Invitee {
-                user_id: String::new(),
-                name: attendee.name.clone(),
-                mail: Some(address),
-            })
-        })
-        .collect();
     MeetingEdit {
-        event_id: event.object_id.clone(),
-        lookup_uid: event.ical_uid.clone().filter(|_| !event.series),
         original: FormValues {
             subject: event.subject.clone(),
             date: Some(start.date()),
@@ -93,47 +205,43 @@ pub fn edit_for(event: &CalendarEvent, zone: &impl TimeZone) -> MeetingEdit {
             repeat: Repeat::Never,
             details,
             show_as: event.show_as,
-            people,
+            people: invited(event),
         },
         original_start: event.start,
         original_end: event.end,
-        occurrence: event.series,
+        subject: subject.clone(),
     }
 }
 
-fn apply_to(event: &mut CalendarEvent, draft: &MeetingDraft) {
-    event.subject = draft.subject.clone();
-    event.start = draft.start;
-    event.end = draft.end;
-    event.show_as = draft.show_as;
-    event.body_html = Some(format!("<div>{}</div>", draft.details));
-}
-
 impl AppState {
-    /// The meeting with its full body and attendee list, read fresh from the server, so the form
-    /// never starts from a truncated preview.
-    pub fn load_meeting_for_edit(
+    /// The event and its series, read fresh from the server with full body and attendee list, so
+    /// an edit never starts from a truncated preview. Fails for an event the user cannot change.
+    pub fn load_event_for_edit(
         &mut self,
         event: CalendarEvent,
         cx: &mut Context<Self>,
-    ) -> oneshot::Receiver<Result<CalendarEvent, String>> {
+    ) -> oneshot::Receiver<Result<LoadedEdit, String>> {
         let (sender, receiver) = oneshot::channel();
         if self.mode.demo {
-            let _ = sender.send(Ok(event));
+            let _ = sender.send(Ok(LoadedEdit::for_demo(event)));
             return receiver;
         }
         let Some(launcher) = self.call_launcher.clone() else {
             let _ = sender.send(Err(app_base::ui_locale::tr("calls.notice.not_connected")));
             return receiver;
         };
-        let lookup_uid = event.ical_uid.clone().filter(|_| !event.series);
         let loaded = runtime::spawn(async move {
-            let details = launcher
-                .calendar_event_details(&event.object_id, lookup_uid.as_deref())
+            let (seen, series) = launcher
+                .event_for_edit(
+                    &event.object_id,
+                    event.ical_uid.as_deref(),
+                    event.series.then_some(event.start),
+                )
                 .await?;
-            let mut event = event;
-            apply_event_details(&mut event, &details);
-            Ok(event)
+            if !seen.editable || series.as_ref().is_some_and(|series| !series.editable) {
+                return Err(problem_text(&SaveError::NotOwn));
+            }
+            Ok(LoadedEdit::from_server(&event, seen, series))
         });
         cx.spawn(async move |_, _| {
             let outcome = loaded
@@ -150,29 +258,20 @@ impl AppState {
         edit: MeetingEdit,
         edited: MeetingDraft,
         cx: &mut Context<Self>,
-    ) -> oneshot::Receiver<Result<(), String>> {
+    ) -> oneshot::Receiver<Result<(), SaveFailure>> {
         if self.mode.demo {
             let (sender, receiver) = oneshot::channel();
-            let created_here = self
-                .demo_meetings
-                .iter()
-                .any(|event| event.object_id == edit.event_id);
-            for event in self
-                .demo_meetings
-                .iter_mut()
-                .chain(self.calendar_events.iter_mut())
-                .chain(self.calendar_week.events.iter_mut())
-                .filter(|event| event.object_id == edit.event_id)
-            {
-                apply_to(event, &edited);
-            }
-            if created_here {
-                self.refresh_calendar(cx);
+            let change = EventMove {
+                old: (edit.original_start, edit.original_end),
+                new: (edited.start, edited.end),
+            };
+            let id = &edit.subject.event.object_id;
+            let change = if edit.is_series() {
+                EventChange::of_series(id, &change)
             } else {
-                self.calls_list.invalidate();
-                cx.emit(crate::app_state::AppEvent::CallHistory);
-                cx.notify();
-            }
+                EventChange::of_event(id, &change)
+            };
+            self.keep_demo_change(change.with_content(&edited), cx);
             let _ = sender.send(Ok(()));
             return receiver;
         }
@@ -180,9 +279,13 @@ impl AppState {
         self.spawn_calendar_write(
             "calls.meeting.err_edit_read_only",
             move |launcher| async move {
+                let Some(seen) = &edit.subject.seen else {
+                    return Err(SaveError::Changed.into());
+                };
                 launcher
-                    .update_meeting(&edit.event_id, edit.lookup_uid.as_deref(), original, edited)
+                    .save_meeting_edit(seen, original, edited)
                     .await
+                    .map_err(SaveFailure::from)
             },
             cx,
         )
@@ -198,6 +301,12 @@ mod tests {
 
     fn plus_one() -> FixedOffset {
         FixedOffset::east_opt(3600).unwrap()
+    }
+
+    const ME: &str = "me@example.invalid";
+
+    fn demo_edit(event: CalendarEvent) -> LoadedEdit {
+        LoadedEdit::for_demo(event)
     }
 
     fn own_meeting() -> CalendarEvent {
@@ -233,32 +342,33 @@ mod tests {
 
     #[test]
     fn only_the_organizer_edits_one_day_outlook_meetings() {
-        assert!(can_edit(&own_meeting(), &plus_one()));
+        assert!(can_edit(&own_meeting(), ME, &plus_one()));
         let invited = CalendarEvent {
             response: ResponseType::Accepted,
+            organizer_address: Some("mara@example.invalid".into()),
             ..own_meeting()
         };
-        assert!(!can_edit(&invited, &plus_one()));
+        assert!(!can_edit(&invited, ME, &plus_one()));
         let google = CalendarEvent {
             source: CalendarSource::Google,
             ..own_meeting()
         };
-        assert!(!can_edit(&google, &plus_one()));
+        assert!(!can_edit(&google, ME, &plus_one()));
         let all_day = CalendarEvent {
             all_day: true,
             ..own_meeting()
         };
-        assert!(!can_edit(&all_day, &plus_one()));
+        assert!(!can_edit(&all_day, ME, &plus_one()));
         let overnight = CalendarEvent {
             end: Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap(),
             ..own_meeting()
         };
-        assert!(!can_edit(&overnight, &plus_one()));
+        assert!(!can_edit(&overnight, ME, &plus_one()));
     }
 
     #[test]
     fn the_form_opens_with_the_meeting_in_local_time() {
-        let edit = edit_for(&own_meeting(), &plus_one());
+        let edit = edit_for(&demo_edit(own_meeting()).event, &plus_one());
         assert_eq!(edit.original.subject, "Planning");
         assert_eq!(edit.original.start.to_string(), "15:00:00");
         assert_eq!(edit.original.end.to_string(), "16:00:00");
@@ -270,19 +380,68 @@ mod tests {
             edit.original.people[0].mail.as_deref(),
             Some("mara@example.invalid")
         );
-        assert_eq!(edit.lookup_uid.as_deref(), Some("uid-1"));
-        assert!(!edit.occurrence);
+        assert!(edit.can_repeat() && !edit.is_series());
     }
 
     #[test]
-    fn an_occurrence_never_looks_up_its_series() {
-        let occurrence = CalendarEvent {
-            series: true,
+    fn a_personal_event_without_an_organizer_is_the_users_own() {
+        let reminder = CalendarEvent {
+            response: ResponseType::NotResponded,
+            organizer_name: None,
+            organizer_address: None,
+            attendees: Vec::new(),
             ..own_meeting()
         };
-        let edit = edit_for(&occurrence, &plus_one());
-        assert!(edit.occurrence);
-        assert!(edit.lookup_uid.is_none());
+        assert!(can_edit(&reminder, ME, &plus_one()));
+        assert!(can_drag(&reminder, ME, &plus_one()));
+        let from_someone = CalendarEvent {
+            organizer_name: Some("Mara Lindqvist".into()),
+            ..reminder.clone()
+        };
+        assert!(!can_edit(&from_someone, ME, &plus_one()));
+        let own_address = CalendarEvent {
+            organizer_address: Some("Me@Example.invalid".into()),
+            ..from_someone
+        };
+        assert!(can_edit(&own_address, ME, &plus_one()));
+        // Without a known own address no organizer counts as the user.
+        assert!(!can_edit(&own_address, "", &plus_one()));
+    }
+
+    #[test]
+    fn only_events_of_one_calendar_and_day_can_be_dragged() {
+        assert!(can_drag(&own_meeting(), ME, &plus_one()));
+        let merged = CalendarEvent {
+            sources: vec![CalendarSource::Outlook, CalendarSource::Google],
+            ..own_meeting()
+        };
+        assert!(!can_drag(&merged, ME, &plus_one()));
+        let until_midnight = CalendarEvent {
+            end: Utc.with_ymd_and_hms(2026, 12, 14, 23, 0, 0).unwrap(),
+            ..own_meeting()
+        };
+        assert!(can_drag(&until_midnight, ME, &plus_one()));
+        let overnight = CalendarEvent {
+            end: Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap(),
+            ..own_meeting()
+        };
+        assert!(!can_drag(&overnight, ME, &plus_one()));
+    }
+
+    #[test]
+    fn the_scope_picks_the_occurrence_or_its_series() {
+        let loaded = demo_edit(CalendarEvent {
+            series: true,
+            series_master_id: Some("master".into()),
+            ..own_meeting()
+        });
+        assert_eq!(EditScope::default(), EditScope::ThisEvent);
+        let occurrence = edit_for(loaded.subject(EditScope::ThisEvent), &plus_one());
+        assert_eq!(occurrence.subject.event.object_id, "AAMk");
+        assert!(!occurrence.can_repeat() && !occurrence.is_series());
+        let series = edit_for(loaded.subject(EditScope::WholeSeries), &plus_one());
+        assert_eq!(series.subject.event.object_id, "master");
+        assert!(!series.can_repeat() && series.is_series());
     }
 
     #[test]
@@ -291,7 +450,7 @@ mod tests {
             subject: String::new(),
             ..own_meeting()
         };
-        let draft = edit_for(&untitled, &plus_one()).original_draft(None);
+        let draft = edit_for(&demo_edit(untitled.clone()).event, &plus_one()).original_draft(None);
         assert_eq!(draft.subject, "");
         assert_eq!(draft.start, untitled.start);
         assert_eq!(draft.local_start.to_string(), "2026-12-14 15:00:00");

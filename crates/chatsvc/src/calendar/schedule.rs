@@ -8,11 +8,11 @@ use crate::error::{Error, Result};
 use crate::messages::encode;
 
 pub(super) const CALENDARS_SCOPE: &str = "Calendars.ReadWrite";
-const GRAPH_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
+pub(super) const GRAPH_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 const GRAPH_DATE_FORMAT: &str = "%Y-%m-%d";
 const TIME_ZONE: &str = "UTC";
 const ONLINE_PROVIDER: &str = "teamsForBusiness";
-const NOT_FOUND: u16 = 404;
+pub(super) const NOT_FOUND: u16 = 404;
 const WORK_WEEK: [Weekday; 5] = [
     Weekday::Mon,
     Weekday::Tue,
@@ -138,7 +138,7 @@ fn graph_time(event: &NewEvent, local: NaiveDateTime, utc: DateTime<Utc>) -> Val
     }
 }
 
-fn recurrence(repeat: Repeat, start: NaiveDateTime) -> Option<Value> {
+pub(super) fn recurrence(repeat: Repeat, start: NaiveDateTime) -> Option<Value> {
     let (pattern_type, days): (&str, Vec<Weekday>) = match repeat {
         Repeat::Never => return None,
         Repeat::Daily => ("daily", Vec::new()),
@@ -340,7 +340,7 @@ fn merged_attendees(original: &NewEvent, edited: &NewEvent, current: &Value) -> 
     Value::Array(merged)
 }
 
-fn utc_time(moment: DateTime<Utc>) -> Value {
+pub(super) fn utc_time(moment: DateTime<Utc>) -> Value {
     json!({
         "dateTime": moment.format(GRAPH_TIME_FORMAT).to_string(),
         "timeZone": TIME_ZONE,
@@ -349,16 +349,15 @@ fn utc_time(moment: DateTime<Utc>) -> Value {
 
 /// Graph PATCH body with only what the edit changed. `current` is the event as the server has it
 /// right now (body and attendees), so the join block and attendee roles come from there.
-/// Times go as UTC: the form's local time and the mailbox time zone can differ.
+/// Times go as UTC: the form's local time and the mailbox time zone can differ. Start and end go
+/// together, so the server never has to guess what happens to the other one.
 pub fn event_update_body(original: &NewEvent, edited: &NewEvent, current: &Value) -> Value {
     let mut patch = json!({});
     if edited.subject != original.subject {
         patch["subject"] = json!(edited.subject);
     }
-    if edited.start != original.start {
+    if (edited.start, edited.end) != (original.start, original.end) {
         patch["start"] = utc_time(edited.start);
-    }
-    if edited.end != original.end {
         patch["end"] = utc_time(edited.end);
     }
     if edited.show_as != original.show_as {
@@ -396,7 +395,7 @@ fn events_url() -> String {
     format!("{GRAPH}/v1.0/me/events")
 }
 
-fn event_item_url(event_id: &str) -> String {
+pub(super) fn event_item_url(event_id: &str) -> String {
     format!("{}/{}", events_url(), encode(event_id))
 }
 
@@ -424,7 +423,7 @@ fn lookup_url(ical_uid: &str) -> String {
     )
 }
 
-fn api_error(answer: session::ApiResponse, url: &str) -> Error {
+pub(super) fn api_error(answer: session::ApiResponse, url: &str) -> Error {
     Error::Session(session::Error::api(answer.status, url, answer.body))
 }
 
@@ -580,28 +579,16 @@ impl<T: CardTransport> Calendar<T> {
         Err(api_error(retried, &event_item_url(&graph_id)))
     }
 
-    pub async fn update_event(
-        &self,
-        event_id: &str,
-        ical_uid: Option<&str>,
-        patch: Value,
-    ) -> Result<()> {
+    /// Sends the change once, to exactly this id.
+    pub(super) async fn update_event(&self, event_id: &str, patch: Value) -> Result<()> {
         if patch.as_object().is_some_and(|fields| fields.is_empty()) {
             return Ok(());
         }
-        let answer = self.send_update(event_id, patch.clone()).await?;
+        let answer = self.send_update(event_id, patch).await?;
         if answer.is_success() {
             return Ok(());
         }
-        let Some(ical_uid) = ical_uid.filter(|_| answer.status == NOT_FOUND) else {
-            return Err(api_error(answer, &event_item_url(event_id)));
-        };
-        let graph_id = self.graph_event_id(ical_uid).await?;
-        let retried = self.send_update(&graph_id, patch).await?;
-        if retried.is_success() {
-            return Ok(());
-        }
-        Err(api_error(retried, &event_item_url(&graph_id)))
+        Err(api_error(answer, &event_item_url(event_id)))
     }
 
     async fn send_update(&self, event_id: &str, patch: Value) -> Result<session::ApiResponse> {
@@ -651,7 +638,7 @@ impl<T: CardTransport> Calendar<T> {
             .await
     }
 
-    async fn graph_event_id(&self, ical_uid: &str) -> Result<String> {
+    pub(super) async fn graph_event_id(&self, ical_uid: &str) -> Result<String> {
         let url = lookup_url(ical_uid);
         let answer = self
             .transport
@@ -1109,13 +1096,10 @@ mod tests {
     #[tokio::test]
     async fn update_event_sends_a_graph_patch_and_skips_an_empty_one() {
         let calendar = Calendar::with_transport(Scripted::new(vec![(200, json!({}))]), "emea");
-        calendar
-            .update_event("AAMk=", None, json!({}))
-            .await
-            .unwrap();
+        calendar.update_event("AAMk=", json!({})).await.unwrap();
         assert!(calendar.transport.sent.lock().unwrap().is_empty());
         calendar
-            .update_event("AAMk=", None, json!({"subject": "New"}))
+            .update_event("AAMk=", json!({"subject": "New"}))
             .await
             .unwrap();
         let sent = calendar.transport.sent.lock().unwrap();
@@ -1125,25 +1109,6 @@ mod tests {
             "https://graph.microsoft.com/v1.0/me/events/AAMk%3D"
         );
         assert_eq!(sent[0].2, Some(json!({"subject": "New"})));
-    }
-
-    #[tokio::test]
-    async fn an_unknown_id_is_looked_up_before_the_patch() {
-        let calendar = Calendar::with_transport(
-            Scripted::new(vec![
-                (404, json!({"error": {"message": "not found"}})),
-                (200, json!({"value": [{"id": "graph-id"}]})),
-                (200, json!({})),
-            ]),
-            "emea",
-        );
-        calendar
-            .update_event("mt-id", Some("uid-1"), json!({"subject": "New"}))
-            .await
-            .unwrap();
-        let sent = calendar.transport.sent.lock().unwrap();
-        assert_eq!(sent[2].0, Method::Patch);
-        assert!(sent[2].1.ends_with("/graph-id"));
     }
 
     #[tokio::test]
