@@ -136,7 +136,7 @@ impl MeetingForm {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = created
                 .await
-                .unwrap_or_else(|_| Err("The request was cancelled.".to_owned()));
+                .unwrap_or_else(|_| Err(tr("calendar.meeting.request_cancelled")));
             this.update_in(cx, |form, window, cx| match outcome {
                 Ok(()) => window.close_dialog(cx),
                 Err(message) => {

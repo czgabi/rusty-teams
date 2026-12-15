@@ -97,9 +97,9 @@ fn call_split_button(app: &Entity<AppState>, meet_now: bool, compact: bool) -> A
     let primary_app = app.clone();
     let menu_app = app.clone();
     let labelled = meet_now && !compact;
-    let (icon_name, tooltip_key) = match meet_now {
-        true => (IconName::Video, "calls.chrome.meet_now"),
-        false => (IconName::Phone, "calls.chrome.audio_call"),
+    let (icon_name, tooltip) = match meet_now {
+        true => (IconName::Video, tr("calls.chrome.meet_now")),
+        false => (IconName::Phone, tr("calls.chrome.audio_call")),
     };
     h_flex()
         .flex_none()
@@ -115,7 +115,7 @@ fn call_split_button(app: &Entity<AppState>, meet_now: bool, compact: bool) -> A
                         button.p_0().w(px(BUTTON_SIZE))
                     }
                 })
-                .tooltip(tr(tooltip_key))
+                .tooltip(tooltip)
                 .debug_selector(|| HEADER_CALL_TAG.into())
                 .child(
                     h_flex()

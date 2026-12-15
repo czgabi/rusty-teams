@@ -19,7 +19,7 @@ use crate::app_state::{AppState, Selection};
 use crate::channel_files::SharedContent;
 use crate::demo_recap;
 use crate::downloads::{self, DownloadState};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::notice::short_error;
 use crate::recap::{DELETE_QUESTION, Load, save_name};
 use crate::rows::{MeetingInfo, MeetingSlot};
@@ -28,7 +28,6 @@ use crate::views::channel_tabs::{ChannelPane, render_chat_bar};
 use crate::views::recap_tab::{RecapCommand, RecapDownload, RecapRun, RecapView, render_recap};
 use crate::views::shared_tab::{SharedCommand, SharedRun};
 
-const SEARCH_PLACEHOLDER: &str = "Search transcript";
 const RECORDING_EXTENSION: &str = "mp4";
 const EXPIRY_OCCURRENCES: usize = 3;
 const EXPIRY_CACHE_PREFIX: &str = "recording_expiry/";
@@ -37,7 +36,7 @@ pub(super) fn search_input(
     window: &mut Window,
     cx: &mut Context<ConversationView>,
 ) -> Entity<InputState> {
-    cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER))
+    cx.new(|cx| InputState::new(window, cx).placeholder(tr("conversation.recap.search_transcript")))
 }
 
 pub(super) struct RecapState {
@@ -547,7 +546,10 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) {
         if let Err(reason) = outcome {
-            self.notice = Some(format!("Recording not deleted: {reason}"));
+            self.notice = Some(tr_with(
+                "conversation.recap.recording_not_deleted",
+                &[("reason", &reason)],
+            ));
             cx.notify();
             return;
         }

@@ -25,6 +25,19 @@ pub struct Preset {
     pub at: DateTime<Local>,
 }
 
+impl Preset {
+    /// The preset name in the app language; `label` stays the English name.
+    pub fn text(&self) -> String {
+        match self.kind {
+            PresetKind::LaterToday => crate::ui_locale::tr("regional.schedule.later_today"),
+            PresetKind::TomorrowMorning => {
+                crate::ui_locale::tr("regional.schedule.tomorrow_morning")
+            }
+            PresetKind::MondayMorning => crate::ui_locale::tr("regional.schedule.monday_morning"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduleError {
     Past,
@@ -32,10 +45,11 @@ pub enum ScheduleError {
 }
 
 impl ScheduleError {
-    pub fn message(self) -> &'static str {
+    /// The message in the app language.
+    pub fn text(self) -> String {
         match self {
-            ScheduleError::Past => "That time has passed.",
-            ScheduleError::TooFar => "Teams schedules up to 7 days ahead.",
+            ScheduleError::Past => crate::ui_locale::tr("regional.schedule.past"),
+            ScheduleError::TooFar => crate::ui_locale::tr("regional.schedule.too_far"),
         }
     }
 }
@@ -278,9 +292,11 @@ mod tests {
         assert_eq!(validate(at(6, 10, 1), now), Ok(()));
         assert_eq!(validate(at(13, 10, 0), now), Ok(()));
         assert_eq!(validate(at(13, 10, 1), now), Err(ScheduleError::TooFar));
-        assert_eq!(ScheduleError::Past.message(), "That time has passed.");
+        let _guard = crate::ui_locale::locale_test_lock();
+        crate::ui_locale::apply_locale("en");
+        assert_eq!(ScheduleError::Past.text(), "That time has passed.");
         assert_eq!(
-            ScheduleError::TooFar.message(),
+            ScheduleError::TooFar.text(),
             "Teams schedules up to 7 days ahead."
         );
     }

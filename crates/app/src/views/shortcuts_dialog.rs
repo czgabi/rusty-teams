@@ -91,7 +91,7 @@ fn group_block(group: Group) -> Div {
             .justify_between()
             .gap(px(SECTION_GAP))
             .text_size(px(13.))
-            .child(div().flex_1().min_w_0().child(shortcut.label))
+            .child(div().flex_1().min_w_0().child(shortcut.text()))
             .child(key_chip(shortcut.display_keys()))
     });
     v_flex()

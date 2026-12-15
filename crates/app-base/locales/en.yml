@@ -39,6 +39,7 @@ notice:
 settings:
   search:
     no_results: No settings found
+    placeholder: Find in Settings
   nav:
     general: General
     notifications: Notifications and activity
@@ -57,6 +58,15 @@ settings:
     noise_suppression: "Noise suppression"
     noise_suppression_detail: "Removes background noise from your microphone"
     off_in_music_mode: "Off while music mode is on"
+    call_report: Save a test report after each call
+    call_report_detail: Pseudonymized, stays on this computer
+    camera_in_use: Camera is in use by the call
+    music_mode_detail: Keeps echo cancellation, turns off the rest
+    soft_focus_high: High
+    soft_focus_low: Low
+    soft_focus_medium: Medium
+    soft_focus_strength: Soft focus strength
+    test_call_detail: Echo bot, checks your speaker and microphone
   help:
     caption_client: CLIENT
     caption_paths: PATHS
@@ -104,6 +114,15 @@ settings:
     app_icon: APP ICON
     appearance_and_sound: APPEARANCE AND SOUND
     sound: SOUND
+    audio_devices: AUDIO DEVICES
+    camera: CAMERA
+    chat: CHAT
+    chat_list: CHAT LIST
+    chats: CHATS
+    diagnostics: DIAGNOSTICS
+    meetings_calls: MEETINGS AND CALLS
+    people: PEOPLE
+    teams_channels: TEAMS AND CHANNELS
   calendar:
     section_google: GOOGLE
     section_caldav: CALDAV
@@ -192,6 +211,7 @@ settings:
     sign_in_cancelled: Google sign-in was cancelled.
     connected: "Google Calendar connected (%{email})."
     picker_connect_hint: Connect Google in Settings › Calendar
+    ics_name_placeholder: Holidays
   general:
     auto_start: Auto-start Teams
     open_in_background: Open application in background
@@ -220,6 +240,9 @@ settings:
     behavior_auto: Auto-translate all messages
     behavior_never: Never translate
     never_translate: Never translate messages in these languages
+    up_arrow_edit_last: Edit last message
+    up_arrow_focus_list: Move focus to message list
+    up_arrow_stay: Stay in compose box
   notifications:
     flash_taskbar: Flash taskbar when notifications are received
     flash_taskbar_detail: "On new messages, until you open the window"
@@ -241,6 +264,26 @@ settings:
     likes_reactions: Likes and reactions
     teams_channels: Teams and channels
     show_preview: Show message preview
+    activity_and_banner: Show in Activity and banner
+    activity_only: Show in Activity
+    banner: Show in banner
+    channel_mentions: "Channel @mentions"
+    everyone_mentions: "Everyone in chat @mentions"
+    meeting_mute: Mute
+    meeting_mute_detail: "Don't send notifications for any meetings."
+    meeting_mute_until_join: Mute until I join or send a message
+    meeting_mute_until_join_detail: "Only send notifications if I've joined a meeting or sent a message."
+    meeting_unmute: Unmute
+    meeting_unmute_detail: Send notifications for all meetings.
+    personal_mentions: "Personal @mentions"
+    preset_all: All activity
+    preset_all_detail: New messages, reactions, and all mentions
+    preset_custom: Customised
+    preset_custom_detail: Your customised settings are active.
+    preset_mentions: "Mentions & replies"
+    preset_mentions_detail: Personal mentions and replies to your messages
+    show_preview_detail: 'Off: only "New message"'
+    team_mentions: "Team @mentions"
   appearance:
     color_scheme: Color scheme
     color_scheme_detail: The colors to use for Rusty Teams
@@ -279,8 +322,75 @@ settings:
     enter_to: "When writing a message, press Enter to"
     markdown: Format messages using mark-down
     markdown_detail: "Use mark-down language to define the structure and appearance of messages. Your formatting will take effect once you send your message. When this is on, the formatting options menu won't be visible."
+    density_comfy: Comfy
+    density_compact: Compact
+    density_detail: Compact your chats and see more messages
+    enter_new_line: Start a new line (to send, select Send or use Ctrl+Enter).
+    enter_send: Send the message
+    enter_to_detail: "This setting doesn't apply when message formatting is active."
+    message_actions_detail: Reactions and More options appear when you right click a message instead of when you point at it.
+    read_receipts_detail: "Let people know when you've seen their messages and know when they've seen yours. Close and reopen any chat windows for the setting to take effect in those chats."
   calls:
     ringtones: Ringtones
+    caption_ringtones: RINGTONES
+  about:
+    build: Build
+  mcp:
+    access_all: All
+    access_none: None
+    access_note_no_review: Agents only see what is allowed here. Without review they send as you.
+    access_note_review: Agents only see what is allowed here. They never send - you do.
+    access_selected: Selected
+    add_channel: "+ Add channel"
+    add_chat: "+ Add chat"
+    added: Added
+    all_channels: All channels
+    all_chats: All chats
+    calendar_detail: Times, titles, organizers, join links
+    calendar_title: Calendar and meetings
+    caption_access: ACCESS
+    caption_install: INSTALL
+    caption_server: SERVER
+    channels: Channels
+    channels_selected: "%{count} selected"
+    chats_selected: "%{count} selected, incl. meeting chats"
+    conversation_access: Conversation access
+    copied: Copied
+    could_not_start: Could not start
+    installed: Installed
+    installing: Installing...
+    kind_group: Group
+    kind_meeting: Meeting
+    meetings_no_review_detail: "Without review: agents create meetings and invite people right away"
+    meetings_review_detail: Free/busy of people, meeting card in Calendar. You create it
+    meetings_title: Organize meetings
+    new_token: New
+    no_channel: No channel visible
+    no_chat: No chat visible
+    not_installed: Not installed
+    off_detail: Off - agents cannot reach Rusty Teams
+    on_detail: Agents on this computer can read and write
+    out_of_date: Out of date - Update
+    port: Port
+    port_detail: Only this computer can connect
+    port_in_use: "Port %{port} is in use by another program. Pick another port, then press Install again for each agent."
+    port_invalid: Enter a port from 1 to 65535. Nothing was saved.
+    removing: Removing...
+    review_off_detail: "Off: agents send and react right away, as you"
+    review_on_detail: Card above the composer, note under a message. You decide
+    review_title: Review before sending
+    search_placeholder: Search
+    server_title: MCP server
+    token: Token
+    transcripts_detail: "Spoken text goes to the agent's provider"
+    transcripts_title: Meeting transcripts
+    unknown_conversation: Unknown
+    updating: Updating...
+    write_detail: Agents can answer in the chats and channels above
+    write_title: Write messages and reactions
+    wsl_warning: WSL agents cannot reach 127.0.0.1 on Windows. Add networkingMode=mirrored to .wslconfig and run wsl --shutdown.
+  read_from_account: Read from your Teams account
+  sound_preview: Preview
 rail:
   activity: Activity
   chat: Chat
@@ -360,6 +470,11 @@ notify:
   could_not_send: "Couldn't send"
   hide_all: Hide all
   more_waiting: "%{count} more waiting"
+  auto_start_failed: "Auto-start could not be changed: %{detail}"
+  sent_picture: Sent a picture
+  agent_run_finished: "%{agent} finished: %{action} for %{name}"
+  agent_run_failed: "%{agent} failed: %{action} for %{name}"
+  test_notification: This is a test notification.
 install:
   title: Install Rusty Teams?
   body: "Put Rusty Teams into %{folder} and add it to the application menu?"
@@ -476,6 +591,9 @@ calls:
     speed_dial_empty: Add people to speed dial for quick access.
     speed_dial_add: Add to speed dial
     pick_one: Pick one person to call
+    call_back: Call back
+    open_chat: Open chat
+    speed_dial_remove: Remove from speed dial
   chrome:
     video_call: Video call
     audio_call: Audio call
@@ -534,6 +652,18 @@ calls:
     background_none: None
     background_blur: Blur
     add_image: Add image...
+    view: View
+    reactions: Reactions
+    close_people: Close the people list
+    show_people: Show people
+    open_chat_unread: "Open the chat (%{count})"
+    hold_local_detail: "%{name} cannot hear you and you cannot hear them."
+    hold_remote_detail: "%{name} put the call on hold."
+    held_call_fallback: call
+    more: More
+    mic: Mic
+    share: Share
+    react: React
   prejoin:
     camera_off: Your camera is off
     default_device: Default device
@@ -545,6 +675,8 @@ calls:
     speaker: Speaker
     join_now: Join now
     choose_av: "Choose your video and audio settings, then join"
+    computer_audio: Computer audio
+    no_audio: "Don't use audio"
   join_dialog:
     title: Join with a meeting ID
     meeting_id: Meeting ID
@@ -562,6 +694,134 @@ calls:
     details: Details
     details_placeholder: Add details
     teams_link_added: Teams meeting link is added
+  record:
+    stop_description: "The file is saved to the organizer's OneDrive and the link arrives in the meeting chat."
+    record_and_transcribe: Record and transcribe
+    show_transcript: Show transcript
+    captions_settings: Captions settings
+    spoken_language: Spoken language
+    size: Size
+    position: Position
+  health:
+    quality: Quality
+    measuring: Measuring...
+    title: Call health
+    network: Network
+    encryption: Encryption
+    secured: Secured by Teams encryption
+    network_unstable: Your network is unstable. Turning off incoming video may help.
+    cpu_overloaded: Your computer is overloaded. Turning off video effects may help.
+    turn_off_incoming_video: Turn off incoming video
+    turn_off_effects: Turn off effects
+  stage:
+    show_without_video: Show people without video
+    without_video: "%{count} without video"
+    show_me: Show me
+    fullscreen_hint: Press Esc to exit full screen
+    previous_page: Previous page
+    next_page: Next page
+    shared_content: Shared content
+    loading_share: Loading the shared screen...
+    reset_zoom: Reset zoom
+    popped_out: Shared content is open in its own window
+    bring_back: Bring back
+    full_window_hint: Double-click or press Esc to leave full window
+    pop_out: Pop out
+  gallery:
+    maximize: Maximize meeting window
+    speaker_only: Show only active speaker
+    more_people: Show more people
+  mini:
+    back_to_call: Back to call
+  recap:
+    view_recap: View recap
+    transcript: Transcript
+    expires_one_day: Expires in 1 day
+    expires_days: "Expires in %{count} days"
+    content: Content
+  organizer:
+    lobby_one: 1 person is waiting in the lobby
+    lobby_many: "%{count} people are waiting in the lobby"
+    remove_heading: "Remove %{name} from the meeting?"
+    remove_description: They leave the call and can only come back if they join again.
+    hide_for_me: Hide for me
+    unpin: Unpin
+    pin_for_me: Pin for me
+    fill_frame: Fill frame
+    fit_to_frame: Fit to frame
+    stop_spotlight: Stop spotlight
+    spotlight_everyone: Spotlight for everyone
+    mute: Mute
+    remove_from_meeting: Remove from meeting...
+    disable_mic: Disable mic
+    allow_mic: Allow mic
+    disable_camera: Disable camera
+    allow_camera: Allow camera
+    make_attendee: Make attendee
+    make_presenter: Make presenter
+    turn_on_incoming_video: Turn on incoming video
+    hold: Hold
+    transfer_ellipsis: Transfer...
+    whiteboard: Whiteboard
+    captions_off: Turn off live captions
+    captions_on: Turn on live captions
+    spotlight: Spotlight
+    captions_starting: Starting live captions...
+    captions_failed: Live captions could not start
+  people:
+    admit_all: Admit all
+    mute_all: Mute all
+    locked: Locked
+    locked_banner: The meeting is locked. Nobody new can join.
+    unlock: Unlock
+    unlock_meeting: Unlock meeting
+    lock_meeting: Lock meeting
+    allow_attendee_mic: Allow mic for attendees
+    disable_attendee_mic: Disable mic for attendees
+    allow_attendee_camera: Allow camera for attendees
+    disable_attendee_camera: Disable camera for attendees
+    meeting_options_ellipsis: Meeting options...
+    title_count: "People (%{count})"
+    ringing: Ringing
+    lobby_count: "Waiting in lobby (%{count})"
+    lower_all: Lower all
+    hands_count: "Raised hands (%{count})"
+  options:
+    bypass_lobby: Who can bypass the lobby
+    who_presents: Who can present
+    meeting_chat: Meeting chat
+    allow_reactions: Allow reactions
+    record_automatically: Record automatically
+    loading: Loading the meeting options...
+    saving: Saving...
+    title: Meeting options
+  share_bar:
+    sharing_window: "Sharing window %{time}"
+    sharing_screen: "Sharing screen %{time}"
+    unpin: Unpin the bar
+    keep_visible: Keep the bar visible
+  transcript:
+    search: Search transcript
+    jump_to_latest: Jump to latest
+    empty: Nothing said yet. Spoken words appear here.
+    no_match: No entry matches the search.
+    close: Close the transcript
+  view:
+    content_hint: Only while someone shares
+    layout: Layout
+    hide_no_video: Hide people without video
+    hide_me: Hide me
+    hide_timer: Hide meeting timer
+    chat_bubbles: Chat bubbles
+    full_screen: Full screen
+  transfer:
+    search_people: Search people
+    consult_first: Consult first
+    transfer_now: Transfer now
+    title: Transfer call
+    invite_title: Invite people
+  ring:
+    ends_current_call: Accept ends current call
 calendar:
   peek:
     all_day: All day
@@ -602,6 +862,7 @@ calendar:
     email_guests: Email guests
     canceled_prefix: "Canceled: "
     no_title: (No title)
+    send_response: Send a response
   view:
     title: Calendar
     today: Today
@@ -660,6 +921,8 @@ calendar:
     m10: October
     m11: November
     m12: December
+  meeting:
+    request_cancelled: The request was cancelled.
 agents:
   start:
     new_session: New session
@@ -733,6 +996,10 @@ shell:
   search_hint: Search chats, people and channels
   restart_to_update: Restart to update
   restarting: Restarting...
+  opening_link: Opening link...
+  opening_host: "Opening %{host}..."
+  forwarded_to: "Forwarded to %{name}"
+  update_failed: "Update failed: %{detail}"
 status_menu:
   guest_org: "%{name} (Guest)"
   view_account: View account
@@ -751,6 +1018,23 @@ status_menu:
   office: Office
   remote: Remote
   clear_work_location: Clear work location
+  message_placeholder: "What's your status message?"
+  clear_message_after: Clear status message after
+  show_when_messaged: Show when people message me
+  clear_message: Clear message
+  for_duration:
+    half_hour: 30 minutes
+    one_hour: 1 hour
+    two_hours: 2 hours
+    this_week: This week
+  state:
+    appear_away: Appear away
+    appear_offline: Appear offline
+    available: Available
+    busy: Busy
+    be_right_back: Be right back
+    away: Away
+    offline: Offline
 sidebar:
   pinned: Pinned
   quick_views: Quick views
@@ -814,6 +1098,8 @@ sidebar:
   empty_folder: Empty. Drag chats here.
   message_deleted: Message deleted
   chat_message_deleted: This message was deleted
+  rename: Rename
+  section_name: Section name
 shortcuts:
   title: Keyboard shortcuts
   group:
@@ -821,6 +1107,80 @@ shortcuts:
     navigation: Navigation
     composer: Messages and composer
     calls: Calls
+  action:
+    search_switch_chats: Search and switch chats
+    pop_out_chat: Pop out selected chat
+    zoom_in: Zoom in
+    zoom_out: Zoom out
+    zoom_reset: Reset zoom level
+    presence_available: Set presence status to Available
+    presence_busy: Set presence status to Busy
+    presence_dnd: Set presence status to Do Not Disturb
+    presence_brb: Set presence status to Be Right Back
+    presence_away: Set presence status to Away
+    open_activity: Open Activity
+    show_chats: Show Chats
+    show_channels: Show Channels
+    open_saved: Open Saved
+    open_calendar: Open Calendar
+    show_calls: Show Calls
+    open_agents: Open Agents
+    previous_conversation: Previous chat or channel
+    next_conversation: Next chat or channel
+    previous_unread: Go to previous unread conversation
+    next_unread: Go to next unread conversation
+    go_to_conversation: Go to a specific chat or channel
+    go_to_compose: Go to compose box
+    open_filter: Open filter
+    filter_unread: Filter chat list by unread chats only
+    filter_chats: Filter chat list by chats only
+    filter_meetings: Filter chat list by meeting chats only
+    filter_muted: Filter chat list by muted chats only
+    clear_filters: Remove all filters in the chat list
+    find_in_chat: Find in chat
+    reply_hovered: Reply to the message under the pointer
+    reply_last: Reply to the last message
+    edit_last: Edit last message
+    jump_last_read: Jump to last read or newest message
+    bold: Bold
+    italic: Italic
+    underline: Underline
+    expand_compose: Expand compose box
+    send_expanded: Send (expanded compose box)
+    strikethrough: Strikethrough
+    superscript: Superscript
+    subscript: Subscript
+    code: Code
+    insert_link: Insert link
+    paste_plain: Paste as plain text
+    schedule_send: Schedule send
+    insert_table_line: Insert column or row
+    remove_table_line: Delete column, row, or table
+    code_block: Code block
+    quote: Quote
+    heading_1: Heading 1
+    heading_2: Heading 2
+    heading_3: Heading 3
+    paragraph: Paragraph
+    accept_video: Accept video call
+    accept_audio: Accept audio call
+    decline_call: Decline call
+    join_from_reminder: Join the meeting from its reminder
+    hang_up: Hang up or leave
+    mute: Mute or unmute
+    camera: Turn camera on or off
+    share: Open the share menu or stop sharing
+    hand: Raise or lower hand
+    background_blur: Toggle background blur
+    live_captions: Toggle live captions
+    lobby: Open the lobby list
+    start_audio: Start an audio call in this chat
+    start_video: Start a video call in this chat
+    full_screen: Full screen
+    share_zoom_in: Zoom in on shared content
+    share_zoom_out: Zoom out on shared content
+    share_zoom_reset: Reset zoom on shared content
+    push_to_talk: Hold to talk while muted
 regional:
   today: Today
   yesterday: Yesterday
@@ -852,6 +1212,12 @@ regional:
     pl: Poland
     se: Sweden
     us: United States
+  schedule:
+    later_today: Later today
+    tomorrow_morning: Tomorrow morning
+    monday_morning: Monday morning
+    past: That time has passed.
+    too_far: Teams schedules up to 7 days ahead.
 text_viewer:
   too_large: "This file is too large to preview (over %{size})."
   download: Download
@@ -899,12 +1265,126 @@ conversation:
     loading_message: Loading message ...
     taking_longer: Taking longer than usual ...
     loading_messages: Loading messages ...
+    schedule_meeting: Schedule meeting
+    more_channel_options: More channel options
+    more_chat_options: More chat options
+    external: External
   pin:
     fallback: Pinned message
     unpin_for_everyone: Unpin for everyone
     position: "%{position} of %{total}"
   deleted_tombstone: This message has been deleted.
   undo_delete: Undo
+  posted_without_banner: Posted, but Teams did not take the banner.
+  drop:
+    one_file: 1 file
+    files: "%{count} files"
+    attach_to: "Drop to attach to %{title}"
+    upload_to: "Drop to upload to %{title}"
+    attach_to_new_chat: Drop to attach to the new chat
+    chat_detail: "%{files}. Images go into the message, other files to your OneDrive."
+    channel_detail: "%{files}. Images go into the message, other files to the channel's Files."
+    library_detail: "%{files}. Files go into the folder you have open."
+    new_chat_detail: "%{files}. Images go into the message. Files can be added once the chat exists."
+  video_failed: "Could not play the video: %{detail}"
+  select_chat: Select a chat or channel
+  loading_older: Loading older messages
+  loading_newer: Loading newer messages
+  beginning: This is the beginning of the conversation
+  no_posts: No posts in this channel yet
+  add_people: Add people
+  copilot:
+    greeting: Hi, how can I help?
+    summarize: Summarize this chat
+    open_items: What are open items?
+    decisions: What decisions were made?
+    close: "Close %{name}"
+    open: "Open %{name}"
+    working: "%{name} is reading the chat ..."
+    failed: "%{name} could not answer:"
+    unavailable: "%{name} needs a signed-in account."
+  read_only_not_deleted: "Read-only mode: message not deleted"
+  delete_failed: "Delete failed: %{detail}"
+  load_message_failed: "Could not load the message: %{detail}"
+  message_not_found: Could not find the message
+  load_messages_failed: "Could not load messages: %{detail}"
+  load_replies_failed: "Could not load all replies: %{detail}"
+  jump_to_newest: Jump to newest
+  notes_space:
+    title: This is your space
+    text: This chat is just for you...with you. Use it for drafts, send files to yourself, or get to know chat features a little better.
+  load_post_failed: "Could not load the post: %{detail}"
+  refresh_failed: "Could not refresh: %{detail}"
+  no_access: No access to this chat
+  receipt:
+    seen: Seen
+    sent: Sent
+  load_older_failed: "Could not load older messages: %{detail}"
+  read_only_reaction: "Read-only mode: reaction not sent"
+  reaction_failed: "Reaction failed: %{detail}"
+  recap:
+    search_transcript: Search transcript
+    recording_not_deleted: "Recording not deleted: %{reason}"
+    audio_only: Audio only
+    loading_recording: Loading recording ..
+    recording_unavailable: "Recording not available: %{reason}"
+    play: Play
+    recording: Recording
+    loading_transcript: Loading transcript ..
+    transcript_unavailable: "Transcript not available: %{reason}"
+    no_matches: No lines match.
+    transcript: Transcript
+    joined: Joined
+    left: Left
+    loading_attendance: Loading attendance ..
+    no_attendees: No attendees recorded.
+    attendance: Attendance
+  scheduled:
+    edit_lost: "This scheduled message can no longer be changed: your text is back in the composer"
+    no_subject: "Can't schedule a post with a subject yet"
+    failed: "Couldn't schedule: %{detail}"
+  read_only_not_changed: "Read-only mode: nothing was changed"
+  read_only_not_sent: "Read-only mode: nothing was sent"
+  not_connected_not_sent: "Not connected yet: nothing was sent"
+  new_chat:
+    add_person: Add at least one person first
+    still_creating: Still creating the chat
+    send_failed: "Couldn't send the message."
+    create_failed: "Couldn't create the chat."
+  read_only_edit: "Read-only mode: edit not saved"
+  edit_failed: Edit failed
+  edit_failed_restored: "Edit failed: your text is back in the composer"
+  not_sent: "Not sent: %{detail}"
+  unknown_author: Unknown
+  link_copied: Link copied
+  shared:
+    folder_name: Folder name
+    uploading: "Uploading %{count} ..."
+    folder_not_created: Folder not created
+    not_uploaded: "%{name} not uploaded"
+    download_failed: Failed, click to retry
+    in_library: In library
+    in_messages: In messages
+    name: Name
+    modified: Modified
+    modified_by: Modified by
+    size: Size
+    new_folder_hint: Enter to create, Esc to cancel
+    new_folder: New folder
+    open_sharepoint: Open in SharePoint
+    load_failed: "Could not load the files: %{reason}"
+    empty_library: No files yet. Upload or drop files here.
+    empty_messages: No files or links shared in this channel yet.
+    all: All
+    files: Files
+    links: Links
+    author_in: "%{author} in"
+  members:
+    view_and_add: View and add participants
+    people: "People (%{count})"
+    remove: Remove from chat
+    remove_title: "Remove %{name} from the conversation?"
+    remove_text: "They'll still have access to the chat history."
 proposal:
   send_and_allow: Send and allow for
   free_writing: "%{agent} writes here without review until %{time}"
@@ -919,10 +1399,219 @@ proposal:
   mentions: "Mentions: %{names}"
   edit: Edit
   discard: Discard
+  reason_read_only: read-only mode
+  reason_not_connected: not connected yet
+  large_images: Large images upload as files - check the draft and press Send
+  duration_minutes: "%{minutes} min"
+  duration_hours: "%{hours} h"
+  duration_hours_minutes: "%{hours} h %{minutes} min"
+  free_writing_ask: "%{agent} asks to keep writing here without review for %{duration}%{reason}"
+  proposes_meeting: "%{agent} proposes a meeting - %{age}"
+  invites: "Invites %{names}"
 composer:
   placeholder: Type a message
   message_to: "Message %{name}"
   reply_in_thread: Reply in thread
+  loading: Loading ...
+  attach:
+    button: Attach file
+    search_placeholder: Search cloud files
+    recent_title: Recent cloud files
+    results_title: Cloud files
+    upload_from_device: Upload from this device
+    no_recent: Your recent files will show up here.
+    no_results: No files found.
+    load_failed: "Couldn't load files."
+    attach_failed: "Couldn't attach %{name}."
+    cloud_files: Attach cloud files
+    opened_just_now: Opened just now
+    opened_minute: Opened 1 minute ago
+    opened_minutes: "Opened %{count} minutes ago"
+    opened_hour: Opened 1 hour ago
+    opened_hours: "Opened %{count} hours ago"
+    opened_day: Opened 1 day ago
+    opened_days: "Opened %{count} days ago"
+    files_later: Files can be added once the chat exists.
+    not_shared: Your organization does not allow sharing with this chat. People may need to request access.
+    limit_one: "Up to %{max} attachments per message. 1 file was not added."
+    limit_many: "Up to %{max} attachments per message. %{count} files were not added."
+    unreadable: "Could not read %{name}."
+    too_large: "%{name} is larger than %{size} MB."
+    empty: "%{name} is empty."
+    reading: Reading ...
+    uploading: "Uploading %{percent} %"
+    sent_as_file: "%{size}, sent as file"
+    upload_failed: Upload failed.
+    sharing_failed: Sharing failed.
+  cloud:
+    column_name: Name
+    column_opened: Opened
+    column_owner: Owner
+    column_date_shared: Date shared
+    column_shared_by: Shared by
+    column_modified: Modified
+    column_modified_by: Modified By
+    just_now: Just now
+    minutes_ago: "%{count}m ago"
+    hours_ago: "%{count}h ago"
+    documents: Documents
+    my_files: My files
+    home: Home
+    shared_with_you: Shared with you
+    quick_access: Quick access
+    folder_empty: This folder is empty.
+  draft_image_preview: Image
+  delivery:
+    send_as_standard: Send as standard
+  format:
+    bold: Bold
+    italic: Italic
+    underline: Underline
+    strikethrough: Strikethrough
+    superscript: Superscript
+    subscript: Subscript
+    small_text: Small text
+    normal_text: Normal text
+    large_text: Large text
+    code: Code
+    link: Link
+    bulleted_list: Bulleted list
+    numbered_list: Numbered list
+    quote: Quote
+    insert_table: Insert table
+    insert_column_or_row: Insert column or row
+    delete_column_row_or_table: Delete column, row, or table
+    highlight_colour: Text highlight colour
+    font_colour: Font colour
+    rich_style: Rich style
+    clear_formatting: Clear all formatting
+    decrease_indent: Decrease indent
+    increase_indent: Increase indent
+    code_block: Code block
+    horizontal_rule: Insert horizontal rule
+    font_size: Font size
+    more_options: More options
+    hide_options: Hide Formatting options
+    show_options: Show Formatting options
+    apply: Apply
+    link_refused: Only http, https and mailto links
+    color:
+      red: Red
+      tuscan_orange: Tuscan orange
+      sunglow: Sunglow
+      pear: Pear
+      eucalyptus: Eucalyptus
+      faded_jade: Faded jade
+      fun_blue: Fun blue
+      tyrian_purple: Tyrian purple
+      kobi_red: Kobi red
+      rose_bud: Rose bud
+      goldenrod: Goldenrod
+      primrose: Primrose
+      mantis: Mantis
+      regent_st_blue: Regent St. blue
+      periwinkle_grey: Periwinkle grey
+      pale_rose: Pale rose
+    paragraph: Paragraph
+    heading_1: Heading 1
+    heading_2: Heading 2
+    heading_3: Heading 3
+    size_large: Large
+    size_medium: Medium
+    size_small: Small
+    automatic: Automatic
+    no_highlight: No highlight
+    link_placeholder: Paste or type a link
+  plus:
+    title: Actions and apps
+    schedule_message: Schedule message
+    schedule_meeting: Schedule meeting
+  mention:
+    channel: Channel
+    team: Team
+    tag: Tag
+  post:
+    announcement: Announcement
+    upload_image: Upload an image
+    headline_placeholder: Type a headline
+    subject_placeholder: Add a subject
+    subheading_placeholder: Add a subheading
+    post: Post
+    audience_one: 1 person will see your message.
+    audience_many: "%{count} people will see your message."
+  paste_hint:
+    formatted: Formatted from Markdown
+    plain_text: plain text
+  editing_scheduled: "Editing scheduled message - %{time}"
+  editing_message: Editing message
+  replying_to: "Replying to %{name}"
+  rewrite:
+    button: Write with Copilot
+    rewrite_with: "Rewrite with %{name}"
+    switch_hint: "Choose another model under Settings > Agents, Write with."
+    adjust: Adjust
+    customised: Customised
+    custom_placeholder: Describe how to adjust it, e.g. make it sound friendlier
+    replace: Replace
+    disclaimer: AI-generated content may be incorrect
+    rewrite: Rewrite
+    proofread: Proofread
+    working: "%{name} is writing ..."
+    failed: "%{name} could not rewrite this:"
+    empty_draft: "Type a message first, then let %{name} rewrite it."
+    text_only: "%{name} rewrites text only. Move images and tables out of the message first."
+  schedule:
+    bad_time: "Enter a time like 14:30."
+    read_only: Read-only mode
+    open_conversation: Open the conversation to schedule a reply
+    not_in_notes: Not available in your notes
+    not_in_new_chat: Not available in a new chat yet
+    while_editing: "Can't schedule while editing"
+    with_mentions: "Can't schedule messages with mentions yet"
+    with_attachments: "Can't schedule messages with images or files yet"
+    replies: "Can't schedule replies yet"
+    nothing: Nothing to schedule yet
+    schedule_send: Schedule send
+    custom: Custom...
+    schedule: Schedule
+  slash:
+    header: Commands
+    no_results: No results
+    set_available: Set your status to available
+    set_away: Set your status to away
+    set_be_right_back: Set your status to be right back
+    set_busy: Set your status to busy
+    set_do_not_disturb: Set your status to do not disturb
+    set_offline: Set your status to offline
+    reset_presence: Reset your presence status
+    goto: Go right to a chat or channel
+    leave_chat: Leave the chat
+    mute: Mute the chat
+    unmute: Unmute the chat
+    schedule_message: Schedule a message
+    settings: Open Settings
+    shortcuts: Open keyboard shortcuts
+    status_available: Your status is set to available.
+    status_away: Your status is set to away.
+    status_be_right_back: Your status is set to be right back.
+    status_busy: Your status is set to busy.
+    status_do_not_disturb: Your status is set to do not disturb.
+    status_offline: Your status is set to offline.
+    status_reset: Your presence status is reset.
+  table:
+    insert_row_above: Insert row above
+    insert_row_below: Insert row below
+    insert_column_left: Insert column to the left
+    insert_column_right: Insert column to the right
+    delete_row: Delete row
+    delete_column: Delete column
+    delete_table: Delete table
+    insert_size: "Insert %{columns}x%{rows} table"
+  emoji_hint:
+    select: select
+    insert: insert
+  scheduled:
+    send_now: Send now
 typing:
   one_on_one: typing...
   named: "%{name} is typing..."
@@ -930,3 +1619,220 @@ typing:
   tooltip_one: "%{name} is typing"
   tooltip_two: "%{first} and %{second} are typing"
   tooltip_many: Typing
+fun_picker:
+  tooltip: Emoji, GIFs and stickers
+  tab_emoji: Emoji
+  tab_gif: GIF
+  tab_stickers: Stickers
+  search_emoji: Search emoji
+  search_gifs: Search GIFs
+  search_stickers: Search stickers
+  recently_used: Recently used
+  all_emoji: All emoji
+  no_emoji_for: 'No emoji for "%{query}"'
+  no_gifs: No GIFs found
+  no_gifs_for: 'No GIFs for "%{query}"'
+  gifs_failed: "GIFs couldn't be loaded."
+  gifs_disabled: GIFs are turned off in your organization.
+  popular: Popular
+  no_stickers_for: 'No stickers for "%{query}"'
+reactions:
+  no_emoji_found: No emoji found
+  results: Results
+  customize_tooltip: Customise default reactions
+  customize_title: Customise your reactions and appearance in Teams
+  customize_description: Click on a reaction below, then choose an emoji to replace it with.
+  skin_tone_description: Choose a skin tone. After selection, reactions and emoji will appear with this skin tone.
+  choose_emoji: Choose an emoji
+  remove_reaction: Remove reaction
+message:
+  copy_text: Copy text
+  unsave: Unsave this message
+  save: Save this message
+  unpin: Unpin
+  pin: Pin for everyone
+  refresh_card: Refresh card
+  mark_unread: Mark as unread
+  manage_actions: Manage actions...
+  new: New
+  forwarded: Forwarded
+  edited: Edited
+  failed_to_send: Failed to send.
+  scheduled_send_failed: "Couldn't send at the scheduled time."
+  scheduled_change_failed: "Couldn't change the scheduled message."
+  send_now: Send now
+  post_in_channel: Post in channel
+  post: Post
+  announcement: Announcement
+  loading_image: Loading image
+  file_kind:
+    word: Word document
+    excel: Excel spreadsheet
+    pdf: PDF document
+    image: Image
+    archive: Archive
+    loop: Loop component
+    other: File
+  card:
+    more_actions: More actions
+    not_supported: Not supported in this app
+    copy_code: Copy code
+    collapse: Collapse
+    expand: "Expand (%{count} more lines)"
+  unsave_short: Unsave
+  copied: Copied
+image_viewer:
+  rotate_failed: Could not rotate
+  rotating: Rotating
+  image_copied: Image copied
+  path_copied: Copied file path
+  saved: "Saved %{name}"
+  save_failed: Could not save the image
+  zoom_out: Zoom out
+  zoom_in: Zoom in
+  rotate: Rotate
+  copy_image: Copy image
+  save_as: Save as
+  full_screen: Full screen
+  open_in_photos: Open in Photos
+  unavailable: Image unavailable
+  share: Share
+forward:
+  title: Forward this message
+  subtitle: You can forward to any chat or channel.
+  attachment: Attachment
+  search: Search chats and channels
+  add_message: Add a message (optional)
+  read_only: "Read-only mode: message not forwarded"
+  not_connected: Not connected
+  to: "To: %{name}"
+  forward: Forward
+chat_menu:
+  move_to_section: Move to section
+  remove_from_section: Remove from section
+  mute: Mute
+  unmute: Unmute
+  remove_history: Remove chat history
+  remove_history_title: Remove chat history?
+  remove_history_text: This will remove the chat from your list and search. It affects you only.
+  leave_chat: Leave chat...
+  leave_title: 'Leave "%{name}"?'
+  leave_description_others: The other members see that you left. You can only come back if someone adds you.
+  leave_description_one: The other member sees that you left. You can only come back if someone adds you.
+  leave_description_count: "The %{count} other members see that you left. You can only come back if someone adds you."
+  all_new_messages: All new messages
+  match_all_chats: Match settings used for all chats
+  no_desktop_notifications: "Don't get desktop notifications"
+  manage_notifications: Manage notifications
+  notification_mode: Chat notification mode
+  desktop_preference: Set a desktop notification preference
+  pop_out: Pop out chat
+  pop_in: Pop in back to the main window
+activity:
+  agent_proposals: Agent proposals
+  mentioned_everyone: "%{names} mentioned Everyone"
+  mentioned_name: "%{names} mentioned %{name}"
+  mentioned_the_channel: "%{names} mentioned the channel"
+  mentioned_the_team: "%{names} mentioned the team"
+  mentioned_you: "%{names} mentioned you"
+  reacted: "%{names} reacted to your message"
+  missed_call_from: "Missed call from %{name}"
+  voicemail_from: "Voicemail from %{name}"
+  asked_to_join: "%{name} asked you to join a meeting"
+  replied: "%{names} replied"
+  posted: "%{names} posted a new message"
+  made_owner: "%{name} made you an owner of %{team}"
+  added_you: "%{name} added you to %{team}"
+  replied_to_post: "%{names} replied to your post"
+  replied_to_message: "%{names} replied to message"
+  a_team: a team
+  reaction_detail: "%{glyphs} to: %{preview}"
+  missed_calls: "%{count} missed calls"
+  chat_with: "Chat with %{name}"
+title_bar:
+  demo: Demo
+  read_only: Read-only
+switcher:
+  unknown_sender: Unknown
+  channels: Channels
+  messages: Messages
+  group_chat: "Group chat, %{count} participants"
+  placeholder: Jump to a chat, channel, person or message
+  in_conversation: "in %{name}"
+  hint_open: Enter to open
+  hint_select: Arrows to select
+  hint_close: Esc to close
+new_chat:
+  to_placeholder: Enter name or email
+  group_name_placeholder: Group name (optional)
+  suggested: Suggested
+  search_failed: Search failed
+  searching: Searching ...
+  no_people_found: 'No people found for "%{query}"'
+  to: "To:"
+  name: Name
+  new_conversation_title: "You're starting a new conversation"
+  new_conversation_hint: Type your first message below.
+  no_messages_yet: No messages yet. Say hi.
+  new_group_chat: "New group chat with you and %{count} people"
+profile:
+  unknown_person: Unknown person
+  schedule_meeting: Schedule meeting
+  email: Email
+  copy_email: Copy email
+  contact: Contact
+  organization: Organization
+  manager: Manager
+  one_direct_report: 1 direct report
+  direct_reports: "%{count} direct reports"
+  load_failed: Profile details could not be loaded.
+  video_call_tooltip: "Start a video call with %{name}"
+  audio_call_tooltip: "Start an audio call with %{name}"
+dialogs:
+  group_name:
+    too_long: "Your group name can't be longer than %{count} characters."
+    invalid_character: "'%{character}' is not a valid character in group names."
+    placeholder: Type a group name
+    label: Group name
+    tooltip: Name group chat
+  add_people:
+    title: Add people
+    no_history: "Don't include chat history"
+    some_history: "Include history from the past number of days:"
+    all_history: Include all chat history
+team:
+  channel_name_placeholder: Letters, numbers, and spaces are allowed
+  channel_description_placeholder: Help others find the right channel by providing a description
+  channel_standard: "Standard: Everyone on the team has access"
+  channel_private: "Private: Specific teammates have access"
+  channel_name: Channel name
+  description_optional: Description (optional)
+  channel_type: Choose a channel type
+  create_channel_title: 'Create a channel for "%{team}" team'
+  description: Description
+  edit_channel_title: 'Edit "%{channel}" channel in "%{team}" team'
+  delete_private_channel_body: "Are you sure you want to delete the %{channel} channel? All files and conversations will be deleted."
+  delete_channel_body: "Are you sure you want to delete the %{channel} channel? All conversations will be deleted."
+  delete_channel: Delete channel
+  search_members: Search for members
+  members: Members
+  owner: Owner
+  member: Member
+  loading_members: Loading members...
+  no_members_match: 'No members match "%{query}"'
+  owners: Owners
+  members_and_guests: Members and guests
+  banner_color:
+    indigo: Indigo
+    rose: Rose
+    orange_sherbet: Orange sherbet
+    periwinkle: Periwinkle
+zoom:
+  default_size: Default size
+  minimum: Minimum zoom
+  maximum: Maximum zoom
+  zoomed_in: Zoomed in
+  zoomed_out: Zoomed out
+  zoom_out: Zoom out
+  zoom_in: Zoom in
+  reset: Reset zoom

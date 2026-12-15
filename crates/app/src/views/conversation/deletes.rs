@@ -2,6 +2,7 @@ use gpui_kit::*;
 use store::MessageRecord;
 
 use super::ConversationView;
+use crate::i18n::{tr, tr_with};
 use crate::notice::short_error;
 use crate::restorable_deletes::RESTORE_FAILED_NOTICE;
 use crate::runtime;
@@ -24,7 +25,7 @@ impl ConversationView {
             let message = if mode.context == app_base::account_context::TeamsContext::Personal {
                 crate::i18n::tr("notice.personal_delete_unavailable")
             } else {
-                "Read-only mode: message not deleted".to_owned()
+                tr("conversation.read_only_not_deleted")
             };
             self.show_notice(&message, cx);
             return;
@@ -58,7 +59,10 @@ impl ConversationView {
                         .restorable_deletes
                         .forget(&failed_conversation, &failed_message)
                 });
-                this.show_notice(&format!("Delete failed: {error}"), cx);
+                this.show_notice(
+                    &tr_with("conversation.delete_failed", &[("detail", &error)]),
+                    cx,
+                );
             })
             .ok();
         })

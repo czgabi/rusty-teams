@@ -453,7 +453,7 @@ fn translation_rows(app: &Entity<AppState>, cx: &App) -> Vec<AnyElement> {
     vec![
         control_row(
             tr("settings.general.translate_into"),
-            "Read from your Teams account",
+            tr("settings.read_from_account"),
             select(
                 "settings-translation-target",
                 translation.language_name(&target),

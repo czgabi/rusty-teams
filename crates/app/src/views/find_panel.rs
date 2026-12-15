@@ -21,6 +21,7 @@ use crate::find_in_chat::{
     no_results_with_filters, same_user, step_index,
 };
 use crate::format;
+use crate::i18n::tr;
 use crate::runtime;
 use crate::theme;
 
@@ -278,7 +279,7 @@ impl FindPanel {
                     .rounded(px(7.))
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::row_hover()))
-                    .tooltip(|window, cx| Tooltip::new("Close").build(window, cx))
+                    .tooltip(|window, cx| Tooltip::new(tr("common.close")).build(window, cx))
                     .child(icon(IconName::Close, 14., theme::text_muted()))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FindPanelEvent::Close))),
             )

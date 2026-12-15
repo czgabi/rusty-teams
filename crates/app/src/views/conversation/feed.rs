@@ -11,7 +11,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use super::{ConversationView, ViewMode};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::notice::short_error;
 use crate::rows::Row;
 use crate::runtime;
@@ -31,9 +31,7 @@ pub(super) fn subject_input(
     window: &mut Window,
     cx: &mut Context<ConversationView>,
 ) -> Entity<InputState> {
-    cx.new(|cx| {
-        InputState::new(window, cx).placeholder(crate::views::composer::SUBJECT_PLACEHOLDER)
-    })
+    cx.new(|cx| InputState::new(window, cx).placeholder(tr("composer.post.subject_placeholder")))
 }
 
 impl ConversationView {
@@ -496,7 +494,10 @@ impl ConversationView {
             Err(error) => Some(short_error(&error)),
         };
         if let Some(failure) = failure {
-            self.notice = Some(format!("Could not load all replies: {failure}"));
+            self.notice = Some(tr_with(
+                "conversation.load_replies_failed",
+                &[("detail", &failure)],
+            ));
         }
         self.rebuild(false, cx);
     }

@@ -53,7 +53,7 @@ pub fn app_icon_image(app_icon: AppIcon) -> Arc<Image> {
         .clone()
 }
 
-fn mode_pill(label: &'static str) -> Div {
+fn mode_pill(label: SharedString) -> Div {
     title_pill(label, theme::amber()).debug_selector(|| "shell/title-bar/mode-pill".into())
 }
 
@@ -62,7 +62,7 @@ fn account_pill(account: &'static str) -> Div {
         .debug_selector(|| "shell/title-bar/account-pill".into())
 }
 
-fn title_pill(label: &'static str, color: Hsla) -> Div {
+fn title_pill(label: impl Into<SharedString>, color: Hsla) -> Div {
     div()
         .flex_none()
         .px(px(8.))
@@ -74,14 +74,14 @@ fn title_pill(label: &'static str, color: Hsla) -> Div {
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
-        .child(label)
+        .child(label.into())
 }
 
-pub fn mode_label(mode: Mode) -> Option<&'static str> {
+pub fn mode_label(mode: Mode) -> Option<String> {
     if mode.demo {
-        Some("Demo")
+        Some(tr("title_bar.demo"))
     } else if mode.read_only {
-        Some("Read-only")
+        Some(tr("title_bar.read_only"))
     } else {
         None
     }
@@ -156,7 +156,7 @@ struct Reserved {
 struct TitleBarRow {
     app_icon: AppIcon,
     account: Option<&'static str>,
-    mode_label: Option<&'static str>,
+    mode_label: Option<SharedString>,
     controls: Vec<AnyElement>,
     on_search: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
     on_close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
@@ -168,7 +168,7 @@ struct TitleBarRow {
 pub fn render_title_bar(
     app_icon: AppIcon,
     account: Option<&'static str>,
-    mode_label: Option<&'static str>,
+    mode_label: Option<impl Into<SharedString>>,
     controls: impl IntoIterator<Item = AnyElement>,
     on_search: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -176,7 +176,7 @@ pub fn render_title_bar(
     TitleBarRow {
         app_icon,
         account,
-        mode_label,
+        mode_label: mode_label.map(Into::into),
         controls: controls.into_iter().collect(),
         on_search: Box::new(on_search),
         on_close: Rc::new(on_close),

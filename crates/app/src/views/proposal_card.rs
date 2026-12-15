@@ -61,9 +61,18 @@ pub fn free_writing_choices(asked: u32) -> Vec<u32> {
 
 pub fn duration_label(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
-        (0, rest) => format!("{rest} min"),
-        (hours, 0) => format!("{hours} h"),
-        (hours, rest) => format!("{hours} h {rest} min"),
+        (0, rest) => tr_with(
+            "proposal.duration_minutes",
+            &[("minutes", &rest.to_string())],
+        ),
+        (hours, 0) => tr_with("proposal.duration_hours", &[("hours", &hours.to_string())]),
+        (hours, rest) => tr_with(
+            "proposal.duration_hours_minutes",
+            &[
+                ("hours", &hours.to_string()),
+                ("minutes", &rest.to_string()),
+            ],
+        ),
     }
 }
 
@@ -100,9 +109,13 @@ fn free_writing_row(entry: &ProposalEntry, allow: AllowAction) -> Option<Div> {
                 div()
                     .text_size(px(12.))
                     .text_color(theme::text_muted())
-                    .child(format!(
-                        "{agent} asks to keep writing here without review for {}{reason}",
-                        duration_label(ask.minutes)
+                    .child(tr_with(
+                        "proposal.free_writing_ask",
+                        &[
+                            ("agent", &agent),
+                            ("duration", &duration_label(ask.minutes)),
+                            ("reason", &reason),
+                        ],
                     )),
             )
             .child(

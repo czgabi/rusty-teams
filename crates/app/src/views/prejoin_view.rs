@@ -473,7 +473,10 @@ impl PrejoinView {
             .cursor_pointer()
             .text_size(px(13.))
             .text_color(theme::text())
-            .child(choice.label())
+            .child(match choice {
+                AudioChoice::Computer => tr("calls.prejoin.computer_audio"),
+                AudioChoice::NoAudio => tr("calls.prejoin.no_audio"),
+            })
             .on_click(move |_, _, cx| view.update(cx, |view, cx| view.set_audio(choice, cx)))
     }
 }

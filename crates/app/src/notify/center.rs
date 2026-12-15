@@ -344,7 +344,10 @@ impl NotificationCenter {
         {
             self.app.update(cx, |state, cx| {
                 state.raise_notice(
-                    format!("Auto-start could not be changed: {error}"),
+                    crate::i18n::tr_with(
+                        "notify.auto_start_failed",
+                        &[("detail", &error.to_string())],
+                    ),
                     None,
                     cx,
                 )
@@ -551,7 +554,7 @@ impl NotificationCenter {
             .chat_desktop_notifications(&incoming.conversation_id);
         let bubble_text = match &incoming.preview {
             Preview::Text(text) => text.replace('\n', " "),
-            Preview::Image => "Sent a picture".to_owned(),
+            Preview::Image => crate::i18n::tr("notify.sent_picture"),
         };
         self.app.update(cx, |state, cx| {
             state.note_call_chat_message(
@@ -672,7 +675,11 @@ impl NotificationCenter {
             return;
         }
         let failed = matches!(run.state, RunState::Failed { .. });
-        let verb = if failed { "failed" } else { "finished" };
+        let title_key = if failed {
+            "notify.agent_run_failed"
+        } else {
+            "notify.agent_run_finished"
+        };
         let body = if failed {
             run.current_step.clone()
         } else {
@@ -690,12 +697,16 @@ impl NotificationCenter {
                 run.agent_name,
                 run.elapsed_text()
             ),
-            title: format!(
-                "{} {verb}: {} for {}",
-                run.agent_name, run.action_label, run.sender_name
+            title: crate::i18n::tr_with(
+                title_key,
+                &[
+                    ("agent", &run.agent_name),
+                    ("action", &run.action_label),
+                    ("name", &run.sender_name),
+                ],
             ),
             body: if body.is_empty() {
-                "Done".to_owned()
+                crate::i18n::tr("common.done")
             } else {
                 body
             },
@@ -2040,7 +2051,7 @@ impl NotificationCenter {
             chat_title: "Mara Lindqvist".to_owned(),
             sender_id: None,
             sender_name: "Mara Lindqvist".to_owned(),
-            preview: Preview::Text("This is a test notification.".to_owned()),
+            preview: Preview::Text(crate::i18n::tr("notify.test_notification")),
             mentions_me: false,
             muted: false,
             signals: Default::default(),

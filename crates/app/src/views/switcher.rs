@@ -24,6 +24,7 @@ use crate::app_state::{AppState, Selection, chat_title};
 use crate::data::{Directory, is_one_on_one};
 use crate::format;
 use crate::fuzzy;
+use crate::i18n::{tr, tr_with};
 use crate::runtime;
 use crate::sidebar_model::{AvatarSpec, avatar_for};
 use crate::theme::{self, ElevatedSurface as _};
@@ -35,8 +36,6 @@ const MIN_MESSAGE_QUERY_CHARS: usize = 2;
 const MAX_PEOPLE_RESULTS: usize = 4;
 const MIN_SERVER_QUERY_CHARS: usize = 2;
 const SERVER_DEBOUNCE: Duration = Duration::from_millis(200);
-const MESSAGE_GROUP: &str = "Messages";
-const PEOPLE_GROUP: &str = "People";
 const CARD_WIDTH: f32 = 520.;
 const CARD_TOP: f32 = 6.;
 
@@ -95,7 +94,9 @@ pub fn message_results(
             Some(MessageResult {
                 selection,
                 message_id: hit.message_id,
-                author: hit.sender_name.unwrap_or_else(|| "Unknown".to_owned()),
+                author: hit
+                    .sender_name
+                    .unwrap_or_else(|| tr("switcher.unknown_sender")),
                 conversation,
                 date: format::list_time_label(hit.created_at, today, offset),
                 snippet,
@@ -124,6 +125,13 @@ impl Candidate {
         match self.selection {
             Selection::Chat(_) => "Chats",
             Selection::Channel(_) => "Channels",
+        }
+    }
+
+    fn group_label(&self) -> String {
+        match self.selection {
+            Selection::Chat(_) => tr("sidebar.pill.chats"),
+            Selection::Channel(_) => tr("switcher.channels"),
         }
     }
 }
@@ -155,9 +163,12 @@ pub fn candidates_from(state: &AppState) -> Vec<(String, Candidate)> {
             Candidate {
                 title,
                 subtitle: if is_one_on_one(chat) {
-                    "Chat".to_owned()
+                    tr("common.chat")
                 } else {
-                    format!("Group chat, {} participants", chat.members.len())
+                    tr_with(
+                        "switcher.group_chat",
+                        &[("count", &chat.members.len().to_string())],
+                    )
                 },
                 avatar: CandidateAvatar::Chat(avatar_for(chat, me)),
                 selection: Selection::Chat(chat.id.clone()),
@@ -213,9 +224,8 @@ impl Switcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Jump to a chat, channel, person or message")
-        });
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("switcher.placeholder")));
         if !initial_query.is_empty() {
             let query = initial_query.to_owned();
             input.update(cx, |input, cx| input.set_value(query, window, cx));
@@ -545,7 +555,7 @@ fn row_position(results: &[Candidate], people: usize, highlighted: usize) -> usi
     before_messages + 1 + (person - people)
 }
 
-fn group_header(label: &'static str) -> AnyElement {
+fn group_header(label: impl Into<SharedString>) -> AnyElement {
     div()
         .px(px(12.))
         .pt(px(8.))
@@ -553,7 +563,7 @@ fn group_header(label: &'static str) -> AnyElement {
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text_muted())
-        .child(label)
+        .child(label.into())
         .into_any_element()
 }
 
@@ -566,7 +576,7 @@ impl Render for Switcher {
         for (index, candidate) in self.results.iter().enumerate() {
             if candidate.group() != last_group {
                 last_group = candidate.group();
-                rows.push(group_header(last_group));
+                rows.push(group_header(candidate.group_label()));
             }
             let selection = candidate.selection.clone();
             let avatar = candidate_avatar(directory, &candidate.avatar, 28., theme::popup());
@@ -614,7 +624,7 @@ impl Render for Switcher {
             );
         }
         if !self.people.is_empty() {
-            rows.push(group_header(PEOPLE_GROUP));
+            rows.push(group_header(tr("calls.meeting.people")));
         }
         for (offset, person) in self.people.iter().enumerate() {
             let index = self.results.len() + offset;
@@ -668,7 +678,7 @@ impl Render for Switcher {
             );
         }
         if !self.messages.is_empty() {
-            rows.push(group_header(MESSAGE_GROUP));
+            rows.push(group_header(tr("switcher.messages")));
         }
         for (offset, message) in self.messages.iter().enumerate() {
             let index = self.results.len() + self.people.len() + offset;
@@ -723,7 +733,10 @@ impl Render for Switcher {
                                             .truncate()
                                             .text_size(px(12.))
                                             .text_color(theme::text_muted())
-                                            .child(format!("in {}", message.conversation)),
+                                            .child(tr_with(
+                                                "switcher.in_conversation",
+                                                &[("name", &message.conversation)],
+                                            )),
                                     )
                                     .child(div().flex_1())
                                     .child(
@@ -761,9 +774,9 @@ impl Render for Switcher {
             .items_center()
             .text_size(px(11.))
             .text_color(theme::text_muted())
-            .child("Enter to open")
-            .child("Arrows to select")
-            .child("Esc to close");
+            .child(tr("switcher.hint_open"))
+            .child(tr("switcher.hint_select"))
+            .child(tr("switcher.hint_close"));
         div()
             .id("switcher-backdrop")
             .absolute()

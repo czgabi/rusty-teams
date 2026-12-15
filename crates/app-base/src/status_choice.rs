@@ -1,6 +1,8 @@
 use chatsvc::ForcedKind;
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc};
 
+use crate::ui_locale::tr;
+
 pub const STATUS_CHOICES: [ForcedKind; 6] = [
     ForcedKind::Available,
     ForcedKind::Busy,
@@ -34,6 +36,17 @@ impl StatusDuration {
             StatusDuration::TwoHours => "2 hours",
             StatusDuration::Today => "Today",
             StatusDuration::ThisWeek => "This week",
+        }
+    }
+
+    /// [`Self::label`] in the UI language.
+    pub fn text(self) -> String {
+        match self {
+            StatusDuration::HalfHour => tr("status_menu.for_duration.half_hour"),
+            StatusDuration::OneHour => tr("status_menu.for_duration.one_hour"),
+            StatusDuration::TwoHours => tr("status_menu.for_duration.two_hours"),
+            StatusDuration::Today => tr("regional.today"),
+            StatusDuration::ThisWeek => tr("status_menu.for_duration.this_week"),
         }
     }
 
@@ -78,6 +91,27 @@ pub fn choice_label(kind: ForcedKind) -> &'static str {
         ForcedKind::Away => "Appear away",
         ForcedKind::Offline => "Appear offline",
         other => state_label(other),
+    }
+}
+
+/// [`choice_label`] in the UI language.
+pub fn choice_text(kind: ForcedKind) -> String {
+    match kind {
+        ForcedKind::Away => tr("status_menu.state.appear_away"),
+        ForcedKind::Offline => tr("status_menu.state.appear_offline"),
+        other => state_text(other),
+    }
+}
+
+/// [`state_label`] in the UI language.
+pub fn state_text(kind: ForcedKind) -> String {
+    match kind {
+        ForcedKind::Available => tr("status_menu.state.available"),
+        ForcedKind::Busy => tr("status_menu.state.busy"),
+        ForcedKind::DoNotDisturb => tr("tray.do_not_disturb"),
+        ForcedKind::BeRightBack => tr("status_menu.state.be_right_back"),
+        ForcedKind::Away => tr("status_menu.state.away"),
+        ForcedKind::Offline => tr("status_menu.state.offline"),
     }
 }
 

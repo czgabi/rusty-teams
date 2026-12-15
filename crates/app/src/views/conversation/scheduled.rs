@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::{ConversationView, HoverSlot, ViewMode};
 use crate::backend::Engine;
+use crate::i18n::{tr, tr_with};
 use crate::notice::{short_error, truncated};
 use crate::outbox::{deliver, new_outbox_id, outbox_record};
 use crate::rows::MessageRow;
@@ -18,8 +19,6 @@ use crate::scheduled_rows::{
 };
 use crate::views::composer::{EditPreview, Outgoing};
 
-const SCHEDULED_EDIT_LOST_NOTICE: &str =
-    "This scheduled message can no longer be changed: your text is back in the composer";
 use crate::views::message_actions::Action;
 use crate::views::message_row::{DeliveryActions, RowAction};
 use crate::views::scheduled_toolbar::ScheduledMenu;
@@ -110,7 +109,7 @@ impl ConversationView {
         let state = self.app.read(cx);
         let engine = state.engine.clone().filter(|_| !state.mode.read_only);
         if engine.is_none() {
-            self.notice = Some("Read-only mode: nothing was changed".to_owned());
+            self.notice = Some(tr("conversation.read_only_not_changed"));
             cx.notify();
         }
         engine
@@ -129,7 +128,7 @@ impl ConversationView {
             return;
         };
         if self.in_feed() && self.has_subject(cx) {
-            self.notice = Some("Can't schedule a post with a subject yet".to_owned());
+            self.notice = Some(tr("conversation.scheduled.no_subject"));
             self.composer
                 .update(cx, |composer, cx| composer.fail_schedule(cx));
             cx.notify();
@@ -195,7 +194,10 @@ impl ConversationView {
     }
 
     fn fail_scheduling(&mut self, error: &str, cx: &mut Context<Self>) {
-        self.notice = Some(format!("Couldn't schedule: {error}"));
+        self.notice = Some(tr_with(
+            "conversation.scheduled.failed",
+            &[("detail", error)],
+        ));
         self.composer
             .update(cx, |composer, cx| composer.fail_schedule(cx));
         cx.notify();
@@ -247,7 +249,13 @@ impl ConversationView {
                 !draft.id.is_empty() && !self.scheduled_in_flight.contains(&draft.id)
             });
         if !changeable {
-            self.restore_unsent(SCHEDULED_EDIT_LOST_NOTICE, &outgoing, None, window, cx);
+            self.restore_unsent(
+                &tr("conversation.scheduled.edit_lost"),
+                &outgoing,
+                None,
+                window,
+                cx,
+            );
             return;
         }
         self.change_scheduled(

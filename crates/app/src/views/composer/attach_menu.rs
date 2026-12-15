@@ -13,8 +13,9 @@ use gpui_kit::*;
 use teams_core::substrate_search::SearchSession;
 use teams_core::{CloudFile, FileKind, FileReference};
 
-use super::cloud_picker::{ATTACH_CLOUD_LABEL, CloudPicker, CloudPickerEvent};
+use super::cloud_picker::{CloudPicker, CloudPickerEvent};
 use super::{COMPOSER_BUTTON_SIZE, COMPOSER_ICON_SIZE, Composer};
+use crate::i18n::{tr, tr_with};
 use crate::runtime;
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::attachments::file_badge;
@@ -22,16 +23,6 @@ use crate::views::widgets::symbol;
 
 pub const ATTACH_BUTTON_TAG: &str = "composer/actions/attach";
 pub const ATTACH_MENU_TAG: &str = "composer/attach-menu";
-const BUTTON_LABEL: &str = "Attach file";
-const SEARCH_PLACEHOLDER: &str = "Search cloud files";
-const RECENT_TITLE: &str = "Recent cloud files";
-const RESULTS_TITLE: &str = "Cloud files";
-const UPLOAD_LABEL: &str = "Upload from this device";
-const LOADING: &str = "Loading ...";
-const NO_RECENT: &str = "Your recent files will show up here.";
-const NO_RESULTS: &str = "No files found.";
-const FAILED: &str = "Couldn't load files.";
-const ATTACH_FAILED: &str = "Couldn't attach";
 const MENU_WIDTH: f32 = 316.;
 const LIST_MAX_HEIGHT: f32 = 300.;
 const ROW_HEIGHT: f32 = 48.;
@@ -73,15 +64,23 @@ enum Listing {
 
 pub fn opened_label(opened: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let seconds = (now - opened).num_seconds().max(0);
-    let count = |value: i64, unit: &str| {
-        let plural = if value == 1 { "" } else { "s" };
-        format!("Opened {value} {unit}{plural} ago")
-    };
     match seconds {
-        0..MINUTE => "Opened just now".to_owned(),
-        MINUTE..HOUR => count(seconds / MINUTE, "minute"),
-        HOUR..DAY => count(seconds / HOUR, "hour"),
-        _ => count(seconds / DAY, "day"),
+        0..MINUTE => tr("composer.attach.opened_just_now"),
+        MINUTE..HOUR if seconds / MINUTE == 1 => tr("composer.attach.opened_minute"),
+        MINUTE..HOUR => tr_with(
+            "composer.attach.opened_minutes",
+            &[("count", &(seconds / MINUTE).to_string())],
+        ),
+        HOUR..DAY if seconds / HOUR == 1 => tr("composer.attach.opened_hour"),
+        HOUR..DAY => tr_with(
+            "composer.attach.opened_hours",
+            &[("count", &(seconds / HOUR).to_string())],
+        ),
+        _ if seconds / DAY == 1 => tr("composer.attach.opened_day"),
+        _ => tr_with(
+            "composer.attach.opened_days",
+            &[("count", &(seconds / DAY).to_string())],
+        ),
     }
 }
 
@@ -119,7 +118,7 @@ impl Composer {
             .cursor_pointer()
             .when(open, |button| button.bg(theme::popup_hover()))
             .hover(|button| button.bg(theme::popup_hover()))
-            .popup_trigger_tooltip_text(open, BUTTON_LABEL)
+            .popup_trigger_tooltip_text(open, tr("composer.attach.button"))
             .child(symbol(
                 "attach_file",
                 COMPOSER_ICON_SIZE,
@@ -177,7 +176,9 @@ impl Composer {
         if let Some(input) = &self.attach_menu.search_input {
             return input.clone();
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("composer.attach.search_placeholder"))
+        });
         let subscription =
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -304,9 +305,10 @@ impl Composer {
                         this.tray.add_cloud_file(file.name, file.size, reference);
                         this.schedule_draft_save(cx);
                     }
-                    _ => this
-                        .tray
-                        .set_notice(format!("{ATTACH_FAILED} {}.", file.name)),
+                    _ => this.tray.set_notice(tr_with(
+                        "composer.attach.attach_failed",
+                        &[("name", &file.name)],
+                    )),
                 }
                 cx.notify();
             })
@@ -363,18 +365,18 @@ impl Composer {
                 )
         });
         let (title, listing) = match &self.attach_menu.found {
-            Some(found) => (RESULTS_TITLE, found),
-            None => (RECENT_TITLE, &self.attach_menu.recent),
+            Some(found) => (tr("composer.attach.results_title"), found),
+            None => (tr("composer.attach.recent_title"), &self.attach_menu.recent),
         };
         let now = Utc::now();
         let body = match listing {
-            Listing::Loading => vec![self.menu_note(LOADING)],
-            Listing::Failed => vec![self.menu_note(FAILED)],
+            Listing::Loading => vec![self.menu_note(tr("composer.loading"))],
+            Listing::Failed => vec![self.menu_note(tr("composer.attach.load_failed"))],
             Listing::Ready(files) if files.is_empty() => {
                 vec![self.menu_note(if self.attach_menu.found.is_some() {
-                    NO_RESULTS
+                    tr("composer.attach.no_results")
                 } else {
-                    NO_RECENT
+                    tr("composer.attach.no_recent")
                 })]
             }
             Listing::Ready(files) => files
@@ -398,7 +400,7 @@ impl Composer {
                 div()
                     .text_size(px(13.))
                     .text_color(theme::text())
-                    .child(ATTACH_CLOUD_LABEL),
+                    .child(tr("composer.attach.cloud_files")),
             )
             .on_click(cx.listener(|this, _, window, cx| this.open_cloud_picker(window, cx)));
         let upload = h_flex()
@@ -416,7 +418,7 @@ impl Composer {
                 div()
                     .text_size(px(13.))
                     .text_color(theme::text())
-                    .child(UPLOAD_LABEL),
+                    .child(tr("composer.attach.upload_from_device")),
             )
             .on_click(cx.listener(|this, _, window, cx| {
                 this.close_attach_menu(window, cx);
@@ -464,7 +466,7 @@ impl Composer {
         )
     }
 
-    fn menu_note(&self, text: &'static str) -> AnyElement {
+    fn menu_note(&self, text: String) -> AnyElement {
         div()
             .px(MENU_ITEM_PADDING_X)
             .py(px(10.))

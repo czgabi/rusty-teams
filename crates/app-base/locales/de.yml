@@ -39,6 +39,7 @@ notice:
 settings:
   search:
     no_results: Keine Einstellungen gefunden
+    placeholder: In Einstellungen suchen
   nav:
     general: Allgemein
     notifications: Benachrichtigungen und Aktivität
@@ -57,6 +58,15 @@ settings:
     noise_suppression: "Rauschunterdrückung"
     noise_suppression_detail: "Entfernt Hintergrundgeräusche aus Ihrem Mikrofon"
     off_in_music_mode: "Aus, solange der Musikmodus an ist"
+    call_report: Nach jedem Anruf einen Testbericht speichern
+    call_report_detail: Pseudonymisiert, bleibt auf diesem Computer
+    camera_in_use: Die Kamera wird vom Anruf verwendet
+    music_mode_detail: Behält die Echounterdrückung bei und schaltet den Rest aus
+    soft_focus_high: Hoch
+    soft_focus_low: Niedrig
+    soft_focus_medium: Mittel
+    soft_focus_strength: Stärke des Weichzeichners
+    test_call_detail: Echo-Bot, prüft Lautsprecher und Mikrofon
   help:
     caption_client: CLIENT
     caption_paths: PFADE
@@ -104,6 +114,15 @@ settings:
     app_icon: APP-SYMBOL
     appearance_and_sound: DARSTELLUNG UND TON
     sound: TON
+    audio_devices: AUDIOGERÄTE
+    camera: KAMERA
+    chat: CHAT
+    chat_list: CHATLISTE
+    chats: CHATS
+    diagnostics: DIAGNOSE
+    meetings_calls: BESPRECHUNGEN UND ANRUFE
+    people: PERSONEN
+    teams_channels: TEAMS UND KANÄLE
   calendar:
     section_google: GOOGLE
     section_caldav: CALDAV
@@ -192,6 +211,7 @@ settings:
     sign_in_cancelled: Google-Anmeldung wurde abgebrochen.
     connected: "Google Kalender verbunden (%{email})."
     picker_connect_hint: Google in Einstellungen › Kalender verbinden
+    ics_name_placeholder: Feiertage
   general:
     auto_start: Teams automatisch starten
     open_in_background: Anwendung im Hintergrund starten
@@ -220,6 +240,9 @@ settings:
     behavior_auto: Alle Nachrichten automatisch übersetzen
     behavior_never: Nie übersetzen
     never_translate: Nachrichten in diesen Sprachen nie übersetzen
+    up_arrow_edit_last: Letzte Nachricht bearbeiten
+    up_arrow_focus_list: Fokus in die Nachrichtenliste verschieben
+    up_arrow_stay: Im Eingabefeld bleiben
   notifications:
     flash_taskbar: Taskleiste bei Benachrichtigungen blinken lassen
     flash_taskbar_detail: "Bei neuen Nachrichten, bis Sie das Fenster öffnen"
@@ -241,6 +264,26 @@ settings:
     likes_reactions: Likes und Reaktionen
     teams_channels: Teams und Kanäle
     show_preview: Nachrichtenvorschau anzeigen
+    activity_and_banner: In Aktivität und Banner anzeigen
+    activity_only: In Aktivität anzeigen
+    banner: Im Banner anzeigen
+    channel_mentions: "Kanal-@Erwähnungen"
+    everyone_mentions: "@Erwähnungen von allen im Chat"
+    meeting_mute: Stummschalten
+    meeting_mute_detail: Für keine Besprechung Benachrichtigungen senden.
+    meeting_mute_until_join: Stummschalten, bis ich teilnehme oder eine Nachricht sende
+    meeting_mute_until_join_detail: Nur benachrichtigen, wenn ich an einer Besprechung teilgenommen oder eine Nachricht gesendet habe.
+    meeting_unmute: Stummschaltung aufheben
+    meeting_unmute_detail: Für alle Besprechungen Benachrichtigungen senden.
+    personal_mentions: "Persönliche @Erwähnungen"
+    preset_all: Alle Aktivitäten
+    preset_all_detail: Neue Nachrichten, Reaktionen und alle Erwähnungen
+    preset_custom: Benutzerdefiniert
+    preset_custom_detail: Ihre benutzerdefinierten Einstellungen sind aktiv.
+    preset_mentions: Erwähnungen und Antworten
+    preset_mentions_detail: Persönliche Erwähnungen und Antworten auf Ihre Nachrichten
+    show_preview_detail: 'Aus: nur "Neue Nachricht"'
+    team_mentions: "Team-@Erwähnungen"
   appearance:
     color_scheme: Farbschema
     color_scheme_detail: Die Farben für Rusty Teams
@@ -279,8 +322,75 @@ settings:
     enter_to: Beim Schreiben einer Nachricht führt Eingabetaste zu
     markdown: Nachrichten mit Mark-down formatieren
     markdown_detail: "Verwenden Sie Mark-down, um Struktur und Darstellung von Nachrichten festzulegen. Die Formatierung gilt nach dem Senden. Ist diese Option aktiv, ist das Formatierungsmenü ausgeblendet."
+    density_comfy: Komfortabel
+    density_compact: Kompakt
+    density_detail: Chats kompakter darstellen und mehr Nachrichten sehen
+    enter_new_line: Neue Zeile beginnen (zum Senden Senden auswählen oder Ctrl+Enter verwenden).
+    enter_send: Nachricht senden
+    enter_to_detail: Diese Einstellung gilt nicht, wenn die Nachrichtenformatierung aktiv ist.
+    message_actions_detail: Reaktionen und Weitere Optionen erscheinen beim Rechtsklick auf eine Nachricht statt beim Zeigen darauf.
+    read_receipts_detail: Andere sehen, wann Sie ihre Nachrichten gelesen haben, und Sie sehen, wann Ihre gelesen wurden. Schliessen und öffnen Sie geöffnete Chatfenster erneut, damit die Einstellung dort wirksam wird.
   calls:
     ringtones: Klingeltöne
+    caption_ringtones: KLINGELTÖNE
+  about:
+    build: Build
+  mcp:
+    access_all: Alle
+    access_none: Keine
+    access_note_no_review: Agents sehen nur, was hier erlaubt ist. Ohne Überprüfung senden sie in Ihrem Namen.
+    access_note_review: Agents sehen nur, was hier erlaubt ist. Sie senden nie selbst - das tun Sie.
+    access_selected: Ausgewählte
+    add_channel: "+ Kanal hinzufügen"
+    add_chat: "+ Chat hinzufügen"
+    added: Hinzugefügt
+    all_channels: Alle Kanäle
+    all_chats: Alle Chats
+    calendar_detail: Zeiten, Titel, Organisatoren, Teilnahmelinks
+    calendar_title: Kalender und Besprechungen
+    caption_access: ZUGRIFF
+    caption_install: INSTALLATION
+    caption_server: SERVER
+    channels: Kanäle
+    channels_selected: "%{count} ausgewählt"
+    chats_selected: "%{count} ausgewählt, inkl. Besprechungschats"
+    conversation_access: Zugriff auf Unterhaltungen
+    copied: Kopiert
+    could_not_start: Konnte nicht gestartet werden
+    installed: Installiert
+    installing: Wird installiert...
+    kind_group: Gruppe
+    kind_meeting: Besprechung
+    meetings_no_review_detail: "Ohne Überprüfung: Agents erstellen Besprechungen und laden Personen sofort ein"
+    meetings_review_detail: Frei/Gebucht von Personen, Besprechungskarte im Kalender. Sie erstellen sie
+    meetings_title: Besprechungen organisieren
+    new_token: Neu
+    no_channel: Kein Kanal sichtbar
+    no_chat: Kein Chat sichtbar
+    not_installed: Nicht installiert
+    off_detail: Aus - Agents können Rusty Teams nicht erreichen
+    on_detail: Agents auf diesem Computer können lesen und schreiben
+    out_of_date: Veraltet - Aktualisieren
+    port: Port
+    port_detail: Nur dieser Computer kann sich verbinden
+    port_in_use: "Port %{port} wird von einem anderen Programm verwendet. Wählen Sie einen anderen Port und klicken Sie dann für jeden Agent erneut auf Installieren."
+    port_invalid: Geben Sie einen Port von 1 bis 65535 ein. Es wurde nichts gespeichert.
+    removing: Wird entfernt...
+    review_off_detail: "Aus: Agents senden und reagieren sofort in Ihrem Namen"
+    review_on_detail: Karte über dem Eingabefeld, Hinweis unter einer Nachricht. Sie entscheiden
+    review_title: Vor dem Senden überprüfen
+    search_placeholder: Suchen
+    server_title: MCP-Server
+    token: Token
+    transcripts_detail: Gesprochener Text geht an den Anbieter des Agents
+    transcripts_title: Besprechungstranskripte
+    unknown_conversation: Unbekannt
+    updating: Wird aktualisiert...
+    write_detail: Agents können in den oben genannten Chats und Kanälen antworten
+    write_title: Nachrichten und Reaktionen schreiben
+    wsl_warning: WSL-Agents können 127.0.0.1 unter Windows nicht erreichen. Fügen Sie networkingMode=mirrored zu .wslconfig hinzu und führen Sie wsl --shutdown aus.
+  read_from_account: Aus Ihrem Teams-Konto gelesen
+  sound_preview: Vorschau
 rail:
   activity: Aktivität
   chat: Chat
@@ -360,6 +470,11 @@ notify:
   could_not_send: Senden fehlgeschlagen
   hide_all: Alle ausblenden
   more_waiting: "%{count} weitere warten"
+  auto_start_failed: "Der automatische Start konnte nicht geändert werden: %{detail}"
+  sent_picture: Hat ein Bild gesendet
+  agent_run_finished: "%{agent} abgeschlossen: %{action} für %{name}"
+  agent_run_failed: "%{agent} fehlgeschlagen: %{action} für %{name}"
+  test_notification: Dies ist eine Testbenachrichtigung.
 install:
   title: Rusty Teams installieren?
   body: "Rusty Teams nach %{folder} legen und ins Anwendungsmenü aufnehmen?"
@@ -476,6 +591,9 @@ calls:
     speed_dial_empty: Personen zur Kurzwahl hinzufügen für schnellen Zugriff.
     speed_dial_add: Zur Kurzwahl hinzufügen
     pick_one: Eine Person zum Anrufen wählen
+    call_back: Zurückrufen
+    open_chat: Chat öffnen
+    speed_dial_remove: Aus Kurzwahl entfernen
   chrome:
     video_call: Videoanruf
     audio_call: Audioanruf
@@ -534,6 +652,18 @@ calls:
     background_none: Keiner
     background_blur: Unscharf
     add_image: Bild hinzufügen...
+    view: Ansicht
+    reactions: Reaktionen
+    close_people: Personenliste schliessen
+    show_people: Personen anzeigen
+    open_chat_unread: "Chat öffnen (%{count})"
+    hold_local_detail: "%{name} hört Sie nicht, und Sie hören die Person nicht."
+    hold_remote_detail: "%{name} hat den Anruf gehalten."
+    held_call_fallback: Anruf
+    more: Mehr
+    mic: Mikrofon
+    share: Freigeben
+    react: Reagieren
   prejoin:
     camera_off: Ihre Kamera ist aus
     default_device: Standardgerät
@@ -545,6 +675,8 @@ calls:
     speaker: Lautsprecher
     join_now: Jetzt beitreten
     choose_av: "Video- und Audioeinstellungen wählen, dann beitreten"
+    computer_audio: Computeraudio
+    no_audio: Kein Audio verwenden
   join_dialog:
     title: Mit Besprechungs-ID beitreten
     meeting_id: Besprechungs-ID
@@ -562,6 +694,134 @@ calls:
     details: Details
     details_placeholder: Details hinzufügen
     teams_link_added: Teams-Besprechungslink wird hinzugefügt
+  record:
+    stop_description: Die Datei wird im OneDrive des Organisators gespeichert, und der Link erscheint im Besprechungschat.
+    record_and_transcribe: Aufzeichnen und transkribieren
+    show_transcript: Transkript anzeigen
+    captions_settings: Untertiteleinstellungen
+    spoken_language: Gesprochene Sprache
+    size: Grösse
+    position: Position
+  health:
+    quality: Qualität
+    measuring: Wird gemessen...
+    title: Anrufintegrität
+    network: Netzwerk
+    encryption: Verschlüsselung
+    secured: Durch Teams-Verschlüsselung geschützt
+    network_unstable: Ihr Netzwerk ist instabil. Das Ausschalten eingehender Videos kann helfen.
+    cpu_overloaded: Ihr Computer ist überlastet. Das Ausschalten von Videoeffekten kann helfen.
+    turn_off_incoming_video: Eingehendes Video ausschalten
+    turn_off_effects: Effekte ausschalten
+  stage:
+    show_without_video: Personen ohne Video anzeigen
+    without_video: "%{count} ohne Video"
+    show_me: Mich anzeigen
+    fullscreen_hint: Drücken Sie Esc, um den Vollbildmodus zu beenden
+    previous_page: Vorherige Seite
+    next_page: Nächste Seite
+    shared_content: Freigegebener Inhalt
+    loading_share: Der freigegebene Bildschirm wird geladen...
+    reset_zoom: Zoom zurücksetzen
+    popped_out: Der freigegebene Inhalt ist in einem eigenen Fenster geöffnet
+    bring_back: Zurückholen
+    full_window_hint: Doppelklicken oder Esc drücken, um das Vollfenster zu verlassen
+    pop_out: Abdocken
+  gallery:
+    maximize: Besprechungsfenster maximieren
+    speaker_only: Nur aktiven Sprecher anzeigen
+    more_people: Mehr Personen anzeigen
+  mini:
+    back_to_call: Zurück zum Anruf
+  recap:
+    view_recap: Zusammenfassung anzeigen
+    transcript: Transkript
+    expires_one_day: Läuft in 1 Tag ab
+    expires_days: "Läuft in %{count} Tagen ab"
+    content: Inhalt
+  organizer:
+    lobby_one: 1 Person wartet im Wartebereich
+    lobby_many: "%{count} Personen warten im Wartebereich"
+    remove_heading: "%{name} aus der Besprechung entfernen?"
+    remove_description: Die Person verlässt den Anruf und kann nur durch erneutes Beitreten zurückkehren.
+    hide_for_me: Für mich ausblenden
+    unpin: Lösen
+    pin_for_me: Für mich anheften
+    fill_frame: Rahmen füllen
+    fit_to_frame: An Rahmen anpassen
+    stop_spotlight: Spotlight beenden
+    spotlight_everyone: Für alle hervorheben
+    mute: Stummschalten
+    remove_from_meeting: Aus Besprechung entfernen...
+    disable_mic: Mikrofon deaktivieren
+    allow_mic: Mikrofon zulassen
+    disable_camera: Kamera deaktivieren
+    allow_camera: Kamera zulassen
+    make_attendee: Zum Teilnehmer machen
+    make_presenter: Zum Referenten machen
+    turn_on_incoming_video: Eingehendes Video einschalten
+    hold: Halten
+    transfer_ellipsis: Weiterleiten...
+    whiteboard: Whiteboard
+    captions_off: Liveuntertitel deaktivieren
+    captions_on: Liveuntertitel aktivieren
+    spotlight: Spotlight
+    captions_starting: Liveuntertitel werden gestartet...
+    captions_failed: Liveuntertitel konnten nicht gestartet werden
+  people:
+    admit_all: Alle zulassen
+    mute_all: Alle stummschalten
+    locked: Gesperrt
+    locked_banner: Die Besprechung ist gesperrt. Niemand Neues kann beitreten.
+    unlock: Entsperren
+    unlock_meeting: Besprechung entsperren
+    lock_meeting: Besprechung sperren
+    allow_attendee_mic: Mikrofon für Teilnehmer zulassen
+    disable_attendee_mic: Mikrofon für Teilnehmer deaktivieren
+    allow_attendee_camera: Kamera für Teilnehmer zulassen
+    disable_attendee_camera: Kamera für Teilnehmer deaktivieren
+    meeting_options_ellipsis: Besprechungsoptionen...
+    title_count: "Personen (%{count})"
+    ringing: Klingelt
+    lobby_count: "Im Wartebereich (%{count})"
+    lower_all: Alle senken
+    hands_count: "Gehobene Hände (%{count})"
+  options:
+    bypass_lobby: Wer kann den Wartebereich umgehen?
+    who_presents: Wer kann präsentieren?
+    meeting_chat: Besprechungschat
+    allow_reactions: Reaktionen zulassen
+    record_automatically: Automatisch aufzeichnen
+    loading: Besprechungsoptionen werden geladen...
+    saving: Wird gespeichert...
+    title: Besprechungsoptionen
+  share_bar:
+    sharing_window: "Fenster wird freigegeben %{time}"
+    sharing_screen: "Bildschirm wird freigegeben %{time}"
+    unpin: Leiste lösen
+    keep_visible: Leiste sichtbar lassen
+  transcript:
+    search: Transkript durchsuchen
+    jump_to_latest: Zum Neuesten springen
+    empty: Noch nichts gesagt. Gesprochene Worte erscheinen hier.
+    no_match: Kein Eintrag entspricht der Suche.
+    close: Transkript schliessen
+  view:
+    content_hint: Nur während jemand freigibt
+    layout: Layout
+    hide_no_video: Personen ohne Video ausblenden
+    hide_me: Mich ausblenden
+    hide_timer: Besprechungstimer ausblenden
+    chat_bubbles: Chatblasen
+    full_screen: Vollbild
+  transfer:
+    search_people: Personen suchen
+    consult_first: Zuerst Rücksprache halten
+    transfer_now: Jetzt weiterleiten
+    title: Anruf weiterleiten
+    invite_title: Personen einladen
+  ring:
+    ends_current_call: Annehmen beendet den aktuellen Anruf
 calendar:
   peek:
     all_day: Ganztägig
@@ -602,6 +862,7 @@ calendar:
     email_guests: Gäste per E-Mail
     canceled_prefix: "Abgesagt: "
     no_title: (Kein Titel)
+    send_response: Antwort senden
   view:
     title: Kalender
     today: Heute
@@ -660,6 +921,8 @@ calendar:
     m10: Oktober
     m11: November
     m12: Dezember
+  meeting:
+    request_cancelled: Die Anforderung wurde abgebrochen.
 agents:
   start:
     new_session: Neue Sitzung
@@ -733,6 +996,10 @@ shell:
   search_hint: Chats, Personen und Kanäle durchsuchen
   restart_to_update: Zum Aktualisieren neu starten
   restarting: Wird neu gestartet...
+  opening_link: Link wird geöffnet...
+  opening_host: "%{host} wird geöffnet..."
+  forwarded_to: "An %{name} weitergeleitet"
+  update_failed: "Update fehlgeschlagen: %{detail}"
 status_menu:
   guest_org: "%{name} (Gast)"
   view_account: Konto anzeigen
@@ -751,6 +1018,23 @@ status_menu:
   office: Büro
   remote: Remote
   clear_work_location: Arbeitsort löschen
+  message_placeholder: Wie lautet Ihre Statusmeldung?
+  clear_message_after: Statusmeldung löschen nach
+  show_when_messaged: Anzeigen, wenn mir Personen eine Nachricht senden
+  clear_message: Meldung löschen
+  for_duration:
+    half_hour: 30 Minuten
+    one_hour: 1 Stunde
+    two_hours: 2 Stunden
+    this_week: Diese Woche
+  state:
+    appear_away: Als abwesend anzeigen
+    appear_offline: Als offline anzeigen
+    available: Verfügbar
+    busy: Beschäftigt
+    be_right_back: Bin gleich zurück
+    away: Abwesend
+    offline: Offline
 sidebar:
   pinned: Angepinnt
   quick_views: Schnellansichten
@@ -814,6 +1098,8 @@ sidebar:
   empty_folder: Leer. Chats hierher ziehen.
   message_deleted: Nachricht gelöscht
   chat_message_deleted: Diese Nachricht wurde gelöscht
+  rename: Umbenennen
+  section_name: Abschnittsname
 shortcuts:
   title: Tastenkürzel
   group:
@@ -821,6 +1107,80 @@ shortcuts:
     navigation: Navigation
     composer: Nachrichten und Editor
     calls: Anrufe
+  action:
+    search_switch_chats: Chats suchen und wechseln
+    pop_out_chat: Ausgewählten Chat in neuem Fenster öffnen
+    zoom_in: Vergrössern
+    zoom_out: Verkleinern
+    zoom_reset: Zoomfaktor zurücksetzen
+    presence_available: Status auf Verfügbar festlegen
+    presence_busy: Status auf Beschäftigt festlegen
+    presence_dnd: Status auf Nicht stören festlegen
+    presence_brb: Status auf Bin gleich zurück festlegen
+    presence_away: Status auf Abwesend festlegen
+    open_activity: Aktivität öffnen
+    show_chats: Chats anzeigen
+    show_channels: Kanäle anzeigen
+    open_saved: Gespeichert öffnen
+    open_calendar: Kalender öffnen
+    show_calls: Anrufe anzeigen
+    open_agents: Agents öffnen
+    previous_conversation: Vorheriger Chat oder Kanal
+    next_conversation: Nächster Chat oder Kanal
+    previous_unread: Zur vorherigen ungelesenen Unterhaltung wechseln
+    next_unread: Zur nächsten ungelesenen Unterhaltung wechseln
+    go_to_conversation: Zu einem bestimmten Chat oder Kanal wechseln
+    go_to_compose: Zum Eingabefeld wechseln
+    open_filter: Filter öffnen
+    filter_unread: Chatliste nur nach ungelesenen Chats filtern
+    filter_chats: Chatliste nur nach Chats filtern
+    filter_meetings: Chatliste nur nach Besprechungschats filtern
+    filter_muted: Chatliste nur nach stummgeschalteten Chats filtern
+    clear_filters: Alle Filter in der Chatliste entfernen
+    find_in_chat: Im Chat suchen
+    reply_hovered: Auf die Nachricht unter dem Mauszeiger antworten
+    reply_last: Auf die letzte Nachricht antworten
+    edit_last: Letzte Nachricht bearbeiten
+    jump_last_read: Zur zuletzt gelesenen oder neuesten Nachricht springen
+    bold: Fett
+    italic: Kursiv
+    underline: Unterstrichen
+    expand_compose: Eingabefeld erweitern
+    send_expanded: Senden (erweitertes Eingabefeld)
+    strikethrough: Durchgestrichen
+    superscript: Hochgestellt
+    subscript: Tiefgestellt
+    code: Code
+    insert_link: Link einfügen
+    paste_plain: Als Nur-Text einfügen
+    schedule_send: Senden planen
+    insert_table_line: Spalte oder Zeile einfügen
+    remove_table_line: Spalte, Zeile oder Tabelle löschen
+    code_block: Codeblock
+    quote: Zitat
+    heading_1: Überschrift 1
+    heading_2: Überschrift 2
+    heading_3: Überschrift 3
+    paragraph: Absatz
+    accept_video: Videoanruf annehmen
+    accept_audio: Audioanruf annehmen
+    decline_call: Anruf ablehnen
+    join_from_reminder: Über die Erinnerung an der Besprechung teilnehmen
+    hang_up: Auflegen oder verlassen
+    mute: Stummschalten oder Stummschaltung aufheben
+    camera: Kamera ein- oder ausschalten
+    share: Freigabemenü öffnen oder Freigabe beenden
+    hand: Hand heben oder senken
+    background_blur: Hintergrundunschärfe ein- oder ausschalten
+    live_captions: Liveuntertitel ein- oder ausschalten
+    lobby: Wartebereichsliste öffnen
+    start_audio: Audioanruf in diesem Chat starten
+    start_video: Videoanruf in diesem Chat starten
+    full_screen: Vollbild
+    share_zoom_in: Freigegebene Inhalte vergrössern
+    share_zoom_out: Freigegebene Inhalte verkleinern
+    share_zoom_reset: Zoom für freigegebene Inhalte zurücksetzen
+    push_to_talk: Bei Stummschaltung zum Sprechen gedrückt halten
 regional:
   today: Heute
   yesterday: Gestern
@@ -852,6 +1212,12 @@ regional:
     pl: Polen
     se: Schweden
     us: Vereinigte Staaten
+  schedule:
+    later_today: Später heute
+    tomorrow_morning: Morgen früh
+    monday_morning: Montagmorgen
+    past: Dieser Zeitpunkt liegt in der Vergangenheit.
+    too_far: Teams plant bis zu 7 Tage im Voraus.
 text_viewer:
   too_large: "Diese Datei ist zu gross für die Vorschau (über %{size})."
   download: Herunterladen
@@ -899,12 +1265,126 @@ conversation:
     loading_message: Nachricht wird geladen ...
     taking_longer: Dauert länger als üblich ...
     loading_messages: Nachrichten werden geladen ...
+    schedule_meeting: Besprechung planen
+    more_channel_options: Weitere Kanaloptionen
+    more_chat_options: Weitere Chatoptionen
+    external: Extern
   pin:
     fallback: Angeheftete Nachricht
     unpin_for_everyone: Für alle lösen
     position: "%{position} von %{total}"
   deleted_tombstone: Diese Nachricht wurde gelöscht.
   undo_delete: Rückgängig
+  posted_without_banner: Gepostet, aber Teams hat das Banner nicht übernommen.
+  drop:
+    one_file: 1 Datei
+    files: "%{count} Dateien"
+    attach_to: "Hier ablegen, um an %{title} anzuhängen"
+    upload_to: "Hier ablegen, um in %{title} hochzuladen"
+    attach_to_new_chat: Hier ablegen, um an den neuen Chat anzuhängen
+    chat_detail: "%{files}. Bilder werden in die Nachricht eingefügt, andere Dateien in Ihr OneDrive."
+    channel_detail: "%{files}. Bilder werden in die Nachricht eingefügt, andere Dateien in die Dateien des Kanals."
+    library_detail: "%{files}. Dateien werden in den geöffneten Ordner hochgeladen."
+    new_chat_detail: "%{files}. Bilder werden in die Nachricht eingefügt. Dateien können hinzugefügt werden, sobald der Chat existiert."
+  video_failed: "Das Video konnte nicht wiedergegeben werden: %{detail}"
+  select_chat: Wählen Sie einen Chat oder Kanal aus
+  loading_older: Ältere Nachrichten werden geladen
+  loading_newer: Neuere Nachrichten werden geladen
+  beginning: Dies ist der Anfang der Unterhaltung
+  no_posts: Noch keine Beiträge in diesem Kanal
+  add_people: Personen hinzufügen
+  copilot:
+    greeting: Hallo, wie kann ich helfen?
+    summarize: Diesen Chat zusammenfassen
+    open_items: Welche Punkte sind offen?
+    decisions: Welche Entscheidungen wurden getroffen?
+    close: "%{name} schliessen"
+    open: "%{name} öffnen"
+    working: "%{name} liest den Chat ..."
+    failed: "%{name} konnte nicht antworten:"
+    unavailable: "%{name} benötigt ein angemeldetes Konto."
+  read_only_not_deleted: "Schreibgeschützter Modus: Nachricht nicht gelöscht"
+  delete_failed: "Löschen fehlgeschlagen: %{detail}"
+  load_message_failed: "Die Nachricht konnte nicht geladen werden: %{detail}"
+  message_not_found: Die Nachricht wurde nicht gefunden
+  load_messages_failed: "Nachrichten konnten nicht geladen werden: %{detail}"
+  load_replies_failed: "Nicht alle Antworten konnten geladen werden: %{detail}"
+  jump_to_newest: Zur neuesten Nachricht
+  notes_space:
+    title: Das ist Ihr Bereich
+    text: Dieser Chat ist nur für Sie ... mit Ihnen. Verwenden Sie ihn für Entwürfe, senden Sie sich selbst Dateien, oder lernen Sie die Chatfunktionen etwas besser kennen.
+  load_post_failed: "Der Beitrag konnte nicht geladen werden: %{detail}"
+  refresh_failed: "Aktualisierung fehlgeschlagen: %{detail}"
+  no_access: Kein Zugriff auf diesen Chat
+  receipt:
+    seen: Gesehen
+    sent: Gesendet
+  load_older_failed: "Ältere Nachrichten konnten nicht geladen werden: %{detail}"
+  read_only_reaction: "Schreibgeschützter Modus: Reaktion nicht gesendet"
+  reaction_failed: "Reaktion fehlgeschlagen: %{detail}"
+  recap:
+    search_transcript: Transkript durchsuchen
+    recording_not_deleted: "Aufzeichnung nicht gelöscht: %{reason}"
+    audio_only: Nur Audio
+    loading_recording: Aufzeichnung wird geladen ..
+    recording_unavailable: "Aufzeichnung nicht verfügbar: %{reason}"
+    play: Wiedergeben
+    recording: Aufzeichnung
+    loading_transcript: Transkript wird geladen ..
+    transcript_unavailable: "Transkript nicht verfügbar: %{reason}"
+    no_matches: Keine passenden Zeilen.
+    transcript: Transkript
+    joined: Beigetreten
+    left: Verlassen
+    loading_attendance: Anwesenheit wird geladen ..
+    no_attendees: Keine Teilnehmer erfasst.
+    attendance: Anwesenheit
+  scheduled:
+    edit_lost: "Diese geplante Nachricht kann nicht mehr geändert werden: Ihr Text ist wieder im Eingabefeld"
+    no_subject: Beiträge mit Betreff können noch nicht geplant werden
+    failed: "Planen fehlgeschlagen: %{detail}"
+  read_only_not_changed: "Schreibgeschützter Modus: Es wurde nichts geändert"
+  read_only_not_sent: "Schreibgeschützter Modus: Es wurde nichts gesendet"
+  not_connected_not_sent: "Noch nicht verbunden: Es wurde nichts gesendet"
+  new_chat:
+    add_person: Fügen Sie zuerst mindestens eine Person hinzu
+    still_creating: Der Chat wird noch erstellt
+    send_failed: Die Nachricht konnte nicht gesendet werden.
+    create_failed: Der Chat konnte nicht erstellt werden.
+  read_only_edit: "Schreibgeschützter Modus: Bearbeitung nicht gespeichert"
+  edit_failed: Bearbeiten fehlgeschlagen
+  edit_failed_restored: "Bearbeiten fehlgeschlagen: Ihr Text ist wieder im Eingabefeld"
+  not_sent: "Nicht gesendet: %{detail}"
+  unknown_author: Unbekannt
+  link_copied: Link kopiert
+  shared:
+    folder_name: Ordnername
+    uploading: "%{count} werden hochgeladen ..."
+    folder_not_created: Ordner nicht erstellt
+    not_uploaded: "%{name} nicht hochgeladen"
+    download_failed: Fehlgeschlagen, zum Wiederholen klicken
+    in_library: In Bibliothek
+    in_messages: In Nachrichten
+    name: Name
+    modified: Geändert
+    modified_by: Geändert von
+    size: Grösse
+    new_folder_hint: Enter zum Erstellen, Esc zum Abbrechen
+    new_folder: Neuer Ordner
+    open_sharepoint: In SharePoint öffnen
+    load_failed: "Die Dateien konnten nicht geladen werden: %{reason}"
+    empty_library: Noch keine Dateien. Laden Sie Dateien hoch, oder legen Sie sie hier ab.
+    empty_messages: In diesem Kanal wurden noch keine Dateien oder Links geteilt.
+    all: Alle
+    files: Dateien
+    links: Links
+    author_in: "%{author} in"
+  members:
+    view_and_add: Teilnehmer anzeigen und hinzufügen
+    people: "Personen (%{count})"
+    remove: Aus Chat entfernen
+    remove_title: "%{name} aus der Unterhaltung entfernen?"
+    remove_text: Die Person hat weiterhin Zugriff auf den Chatverlauf.
 proposal:
   send_and_allow: Senden und erlauben für
   free_writing: "%{agent} schreibt hier bis %{time} ohne Prüfung"
@@ -919,10 +1399,219 @@ proposal:
   mentions: "Erwähnungen: %{names}"
   edit: Bearbeiten
   discard: Verwerfen
+  reason_read_only: schreibgeschützter Modus
+  reason_not_connected: noch nicht verbunden
+  large_images: Grosse Bilder werden als Dateien hochgeladen - prüfen Sie den Entwurf und klicken Sie auf Senden
+  duration_minutes: "%{minutes} Min."
+  duration_hours: "%{hours} Std."
+  duration_hours_minutes: "%{hours} Std. %{minutes} Min."
+  free_writing_ask: "%{agent} möchte hier %{duration} lang ohne Überprüfung weiterschreiben%{reason}"
+  proposes_meeting: "%{agent} schlägt eine Besprechung vor - %{age}"
+  invites: "Lädt %{names} ein"
 composer:
   placeholder: Nachricht eingeben
   message_to: "Nachricht an %{name}"
   reply_in_thread: Im Thread antworten
+  loading: Wird geladen ...
+  attach:
+    button: Datei anfügen
+    search_placeholder: Clouddateien durchsuchen
+    recent_title: Zuletzt verwendete Clouddateien
+    results_title: Clouddateien
+    upload_from_device: Von diesem Gerät hochladen
+    no_recent: Ihre zuletzt verwendeten Dateien werden hier angezeigt.
+    no_results: Keine Dateien gefunden.
+    load_failed: Dateien konnten nicht geladen werden.
+    attach_failed: "%{name} konnte nicht angefügt werden."
+    cloud_files: Clouddateien anfügen
+    opened_just_now: Gerade eben geöffnet
+    opened_minute: Vor 1 Minute geöffnet
+    opened_minutes: "Vor %{count} Minuten geöffnet"
+    opened_hour: Vor 1 Stunde geöffnet
+    opened_hours: "Vor %{count} Stunden geöffnet"
+    opened_day: Vor 1 Tag geöffnet
+    opened_days: "Vor %{count} Tagen geöffnet"
+    files_later: Dateien können hinzugefügt werden, sobald der Chat besteht.
+    not_shared: Ihre Organisation lässt das Teilen mit diesem Chat nicht zu. Personen müssen möglicherweise Zugriff anfordern.
+    limit_one: "Bis zu %{max} Anlagen pro Nachricht. 1 Datei wurde nicht hinzugefügt."
+    limit_many: "Bis zu %{max} Anlagen pro Nachricht. %{count} Dateien wurden nicht hinzugefügt."
+    unreadable: "%{name} konnte nicht gelesen werden."
+    too_large: "%{name} ist grösser als %{size} MB."
+    empty: "%{name} ist leer."
+    reading: Wird gelesen ...
+    uploading: "Wird hochgeladen: %{percent} %"
+    sent_as_file: "%{size}, als Datei gesendet"
+    upload_failed: Fehler beim Hochladen.
+    sharing_failed: Fehler beim Teilen.
+  cloud:
+    column_name: Name
+    column_opened: Geöffnet
+    column_owner: Besitzer
+    column_date_shared: Freigabedatum
+    column_shared_by: Geteilt von
+    column_modified: Geändert
+    column_modified_by: Geändert von
+    just_now: Gerade eben
+    minutes_ago: "vor %{count} Min."
+    hours_ago: "vor %{count} Std."
+    documents: Dokumente
+    my_files: Meine Dateien
+    home: Startseite
+    shared_with_you: Mit Ihnen geteilt
+    quick_access: Schnellzugriff
+    folder_empty: Dieser Ordner ist leer.
+  draft_image_preview: Bild
+  delivery:
+    send_as_standard: Als Standard senden
+  format:
+    bold: Fett
+    italic: Kursiv
+    underline: Unterstrichen
+    strikethrough: Durchgestrichen
+    superscript: Hochgestellt
+    subscript: Tiefgestellt
+    small_text: Kleiner Text
+    normal_text: Normaler Text
+    large_text: Grosser Text
+    code: Code
+    link: Link
+    bulleted_list: Aufzählung
+    numbered_list: Nummerierte Liste
+    quote: Zitat
+    insert_table: Tabelle einfügen
+    insert_column_or_row: Spalte oder Zeile einfügen
+    delete_column_row_or_table: Spalte, Zeile oder Tabelle löschen
+    highlight_colour: Texthervorhebungsfarbe
+    font_colour: Schriftfarbe
+    rich_style: Formatvorlage
+    clear_formatting: Alle Formatierungen löschen
+    decrease_indent: Einzug verkleinern
+    increase_indent: Einzug vergrössern
+    code_block: Codeblock
+    horizontal_rule: Horizontale Linie einfügen
+    font_size: Schriftgrad
+    more_options: Weitere Optionen
+    hide_options: Formatierungsoptionen ausblenden
+    show_options: Formatierungsoptionen anzeigen
+    apply: Übernehmen
+    link_refused: Nur http-, https- und mailto-Links
+    color:
+      red: Rot
+      tuscan_orange: Toskanisches Orange
+      sunglow: Sonnengelb
+      pear: Birnengrün
+      eucalyptus: Eukalyptus
+      faded_jade: Blassjade
+      fun_blue: Kräftiges Blau
+      tyrian_purple: Purpur
+      kobi_red: Altrosa
+      rose_bud: Rosenknospe
+      goldenrod: Goldrute
+      primrose: Primel
+      mantis: Mantisgrün
+      regent_st_blue: Regent-Street-Blau
+      periwinkle_grey: Immergrüngrau
+      pale_rose: Blassrosa
+    paragraph: Absatz
+    heading_1: Überschrift 1
+    heading_2: Überschrift 2
+    heading_3: Überschrift 3
+    size_large: Gross
+    size_medium: Mittel
+    size_small: Klein
+    automatic: Automatisch
+    no_highlight: Keine Hervorhebung
+    link_placeholder: Link einfügen oder eingeben
+  plus:
+    title: Aktionen und Apps
+    schedule_message: Nachricht planen
+    schedule_meeting: Besprechung planen
+  mention:
+    channel: Kanal
+    team: Team
+    tag: Tag
+  post:
+    announcement: Ankündigung
+    upload_image: Bild hochladen
+    headline_placeholder: Überschrift eingeben
+    subject_placeholder: Betreff hinzufügen
+    subheading_placeholder: Unterüberschrift hinzufügen
+    post: Beitrag
+    audience_one: 1 Person wird Ihre Nachricht sehen.
+    audience_many: "%{count} Personen werden Ihre Nachricht sehen."
+  paste_hint:
+    formatted: Aus Markdown formatiert
+    plain_text: Nur-Text
+  editing_scheduled: "Geplante Nachricht bearbeiten - %{time}"
+  editing_message: Nachricht bearbeiten
+  replying_to: "Antwort an %{name}"
+  rewrite:
+    button: Mit Copilot schreiben
+    rewrite_with: "Mit %{name} umschreiben"
+    switch_hint: "Wählen Sie unter Einstellungen > Agenten, Schreiben mit, ein anderes Modell."
+    adjust: Anpassen
+    customised: Benutzerdefiniert
+    custom_placeholder: Beschreiben Sie die Anpassung, z. B. freundlicher formulieren
+    replace: Ersetzen
+    disclaimer: KI-generierte Inhalte können fehlerhaft sein
+    rewrite: Umschreiben
+    proofread: Korrekturlesen
+    working: "%{name} schreibt ..."
+    failed: "%{name} konnte dies nicht umschreiben:"
+    empty_draft: "Geben Sie zuerst eine Nachricht ein, und lassen Sie sie dann von %{name} umschreiben."
+    text_only: "%{name} schreibt nur Text um. Entfernen Sie zuerst Bilder und Tabellen aus der Nachricht."
+  schedule:
+    bad_time: "Geben Sie eine Uhrzeit wie 14:30 ein."
+    read_only: Schreibgeschützter Modus
+    open_conversation: Öffnen Sie die Unterhaltung, um eine Antwort zu planen
+    not_in_notes: In Ihren Notizen nicht verfügbar
+    not_in_new_chat: In einem neuen Chat noch nicht verfügbar
+    while_editing: Während der Bearbeitung kann nicht geplant werden
+    with_mentions: Nachrichten mit Erwähnungen können noch nicht geplant werden
+    with_attachments: Nachrichten mit Bildern oder Dateien können noch nicht geplant werden
+    replies: Antworten können noch nicht geplant werden
+    nothing: Noch nichts zu planen
+    schedule_send: Senden planen
+    custom: Benutzerdefiniert...
+    schedule: Planen
+  slash:
+    header: Befehle
+    no_results: Keine Ergebnisse
+    set_available: 'Ihren Status auf "Verfügbar" festlegen'
+    set_away: 'Ihren Status auf "Abwesend" festlegen'
+    set_be_right_back: 'Ihren Status auf "Bin gleich zurück" festlegen'
+    set_busy: 'Ihren Status auf "Beschäftigt" festlegen'
+    set_do_not_disturb: 'Ihren Status auf "Nicht stören" festlegen'
+    set_offline: 'Ihren Status auf "Offline" festlegen'
+    reset_presence: Ihren Anwesenheitsstatus zurücksetzen
+    goto: Direkt zu einem Chat oder Kanal wechseln
+    leave_chat: Chat verlassen
+    mute: Chat stummschalten
+    unmute: Stummschaltung des Chats aufheben
+    schedule_message: Nachricht planen
+    settings: Einstellungen öffnen
+    shortcuts: Tastenkombinationen öffnen
+    status_available: 'Ihr Status ist auf "Verfügbar" festgelegt.'
+    status_away: 'Ihr Status ist auf "Abwesend" festgelegt.'
+    status_be_right_back: 'Ihr Status ist auf "Bin gleich zurück" festgelegt.'
+    status_busy: 'Ihr Status ist auf "Beschäftigt" festgelegt.'
+    status_do_not_disturb: 'Ihr Status ist auf "Nicht stören" festgelegt.'
+    status_offline: 'Ihr Status ist auf "Offline" festgelegt.'
+    status_reset: Ihr Anwesenheitsstatus wurde zurückgesetzt.
+  table:
+    insert_row_above: Zeile oberhalb einfügen
+    insert_row_below: Zeile unterhalb einfügen
+    insert_column_left: Spalte links einfügen
+    insert_column_right: Spalte rechts einfügen
+    delete_row: Zeile löschen
+    delete_column: Spalte löschen
+    delete_table: Tabelle löschen
+    insert_size: "%{columns}x%{rows}-Tabelle einfügen"
+  emoji_hint:
+    select: auswählen
+    insert: einfügen
+  scheduled:
+    send_now: Jetzt senden
 typing:
   one_on_one: schreibt...
   named: "%{name} schreibt..."
@@ -930,3 +1619,220 @@ typing:
   tooltip_one: "%{name} schreibt"
   tooltip_two: "%{first} und %{second} schreiben"
   tooltip_many: Schreiben gerade
+fun_picker:
+  tooltip: Emoji, GIFs und Sticker
+  tab_emoji: Emoji
+  tab_gif: GIF
+  tab_stickers: Sticker
+  search_emoji: Emoji suchen
+  search_gifs: GIFs suchen
+  search_stickers: Sticker suchen
+  recently_used: Zuletzt verwendet
+  all_emoji: Alle Emojis
+  no_emoji_for: 'Keine Emojis zu "%{query}"'
+  no_gifs: Keine GIFs gefunden
+  no_gifs_for: 'Keine GIFs zu "%{query}"'
+  gifs_failed: GIFs konnten nicht geladen werden.
+  gifs_disabled: GIFs sind in Ihrer Organisation deaktiviert.
+  popular: Beliebt
+  no_stickers_for: 'Keine Sticker zu "%{query}"'
+reactions:
+  no_emoji_found: Keine Emojis gefunden
+  results: Ergebnisse
+  customize_tooltip: Standardreaktionen anpassen
+  customize_title: Reaktionen und Darstellung in Teams anpassen
+  customize_description: Klicken Sie unten auf eine Reaktion, und wählen Sie dann ein Emoji aus, durch das sie ersetzt werden soll.
+  skin_tone_description: Wählen Sie einen Hautton aus. Danach werden Reaktionen und Emojis in diesem Hautton angezeigt.
+  choose_emoji: Emoji auswählen
+  remove_reaction: Reaktion entfernen
+message:
+  copy_text: Text kopieren
+  unsave: Diese Nachricht nicht mehr speichern
+  save: Diese Nachricht speichern
+  unpin: Lösen
+  pin: Für alle anheften
+  refresh_card: Karte aktualisieren
+  mark_unread: Als ungelesen markieren
+  manage_actions: Aktionen verwalten...
+  new: Neu
+  forwarded: Weitergeleitet
+  edited: Bearbeitet
+  failed_to_send: Senden fehlgeschlagen.
+  scheduled_send_failed: Konnte zum geplanten Zeitpunkt nicht gesendet werden.
+  scheduled_change_failed: Die geplante Nachricht konnte nicht geändert werden.
+  send_now: Jetzt senden
+  post_in_channel: Im Kanal posten
+  post: Beitrag
+  announcement: Ankündigung
+  loading_image: Bild wird geladen
+  file_kind:
+    word: Word-Dokument
+    excel: Excel-Tabelle
+    pdf: PDF-Dokument
+    image: Bild
+    archive: Archiv
+    loop: Loop-Komponente
+    other: Datei
+  card:
+    more_actions: Weitere Aktionen
+    not_supported: In dieser App nicht unterstützt
+    copy_code: Code kopieren
+    collapse: Reduzieren
+    expand: "Erweitern (%{count} weitere Zeilen)"
+  unsave_short: Nicht mehr speichern
+  copied: Kopiert
+image_viewer:
+  rotate_failed: Drehen fehlgeschlagen
+  rotating: Wird gedreht
+  image_copied: Bild kopiert
+  path_copied: Dateipfad kopiert
+  saved: "%{name} gespeichert"
+  save_failed: Das Bild konnte nicht gespeichert werden
+  zoom_out: Verkleinern
+  zoom_in: Vergrössern
+  rotate: Drehen
+  copy_image: Bild kopieren
+  save_as: Speichern unter
+  full_screen: Vollbild
+  open_in_photos: In Fotos öffnen
+  unavailable: Bild nicht verfügbar
+  share: Teilen
+forward:
+  title: Diese Nachricht weiterleiten
+  subtitle: Sie können an jeden Chat oder Kanal weiterleiten.
+  attachment: Anlage
+  search: Chats und Kanäle durchsuchen
+  add_message: Nachricht hinzufügen (optional)
+  read_only: "Schreibgeschützter Modus: Nachricht nicht weitergeleitet"
+  not_connected: Nicht verbunden
+  to: "An: %{name}"
+  forward: Weiterleiten
+chat_menu:
+  move_to_section: In Abschnitt verschieben
+  remove_from_section: Aus Abschnitt entfernen
+  mute: Stummschalten
+  unmute: Stummschaltung aufheben
+  remove_history: Chatverlauf entfernen
+  remove_history_title: Chatverlauf entfernen?
+  remove_history_text: Dadurch wird der Chat aus Ihrer Liste und der Suche entfernt. Dies betrifft nur Sie.
+  leave_chat: Chat verlassen...
+  leave_title: '"%{name}" verlassen?'
+  leave_description_others: Die anderen Mitglieder sehen, dass Sie den Chat verlassen haben. Sie können nur zurückkehren, wenn jemand Sie hinzufügt.
+  leave_description_one: Das andere Mitglied sieht, dass Sie den Chat verlassen haben. Sie können nur zurückkehren, wenn jemand Sie hinzufügt.
+  leave_description_count: "Die %{count} anderen Mitglieder sehen, dass Sie den Chat verlassen haben. Sie können nur zurückkehren, wenn jemand Sie hinzufügt."
+  all_new_messages: Alle neuen Nachrichten
+  match_all_chats: Einstellungen aller Chats übernehmen
+  no_desktop_notifications: Keine Desktopbenachrichtigungen erhalten
+  manage_notifications: Benachrichtigungen verwalten
+  notification_mode: Chatbenachrichtigungsmodus
+  desktop_preference: Einstellung für Desktopbenachrichtigungen festlegen
+  pop_out: Chat in neuem Fenster öffnen
+  pop_in: Zurück ins Hauptfenster
+activity:
+  agent_proposals: Agentenvorschläge
+  mentioned_everyone: "%{names} hat alle erwähnt"
+  mentioned_name: "%{names} hat %{name} erwähnt"
+  mentioned_the_channel: "%{names} hat den Kanal erwähnt"
+  mentioned_the_team: "%{names} hat das Team erwähnt"
+  mentioned_you: "%{names} hat Sie erwähnt"
+  reacted: "%{names} hat auf Ihre Nachricht reagiert"
+  missed_call_from: "Verpasster Anruf von %{name}"
+  voicemail_from: "Voicemail von %{name}"
+  asked_to_join: "%{name} hat Sie gebeten, an einer Besprechung teilzunehmen"
+  replied: "%{names} hat geantwortet"
+  posted: "%{names} hat eine neue Nachricht gepostet"
+  made_owner: "%{name} hat Sie zum Besitzer von %{team} gemacht"
+  added_you: "%{name} hat Sie zu %{team} hinzugefügt"
+  replied_to_post: "%{names} hat auf Ihren Beitrag geantwortet"
+  replied_to_message: "%{names} hat auf eine Nachricht geantwortet"
+  a_team: einem Team
+  reaction_detail: "%{glyphs} auf: %{preview}"
+  missed_calls: "%{count} verpasste Anrufe"
+  chat_with: "Chat mit %{name}"
+title_bar:
+  demo: Demo
+  read_only: Schreibgeschützt
+switcher:
+  unknown_sender: Unbekannt
+  channels: Kanäle
+  messages: Nachrichten
+  group_chat: "Gruppenchat, %{count} Teilnehmer"
+  placeholder: Zu einem Chat, Kanal, einer Person oder Nachricht springen
+  in_conversation: "in %{name}"
+  hint_open: Eingabetaste zum Öffnen
+  hint_select: Pfeiltasten zum Auswählen
+  hint_close: Esc zum Schliessen
+new_chat:
+  to_placeholder: Namen oder E-Mail-Adresse eingeben
+  group_name_placeholder: Gruppenname (optional)
+  suggested: Vorgeschlagen
+  search_failed: Suche fehlgeschlagen
+  searching: Suche läuft ...
+  no_people_found: 'Keine Personen für "%{query}" gefunden'
+  to: "An:"
+  name: Name
+  new_conversation_title: Sie beginnen eine neue Unterhaltung
+  new_conversation_hint: Geben Sie unten Ihre erste Nachricht ein.
+  no_messages_yet: Noch keine Nachrichten. Sagen Sie Hallo.
+  new_group_chat: "Neuer Gruppenchat mit Ihnen und %{count} Personen"
+profile:
+  unknown_person: Unbekannte Person
+  schedule_meeting: Besprechung planen
+  email: E-Mail
+  copy_email: E-Mail-Adresse kopieren
+  contact: Kontakt
+  organization: Organisation
+  manager: Vorgesetzte(r)
+  one_direct_report: 1 direkt unterstellte Person
+  direct_reports: "%{count} direkt unterstellte Personen"
+  load_failed: Die Profildetails konnten nicht geladen werden.
+  video_call_tooltip: "Videoanruf mit %{name} starten"
+  audio_call_tooltip: "Audioanruf mit %{name} starten"
+dialogs:
+  group_name:
+    too_long: "Der Gruppenname darf nicht länger als %{count} Zeichen sein."
+    invalid_character: "'%{character}' ist in Gruppennamen kein gültiges Zeichen."
+    placeholder: Gruppennamen eingeben
+    label: Gruppenname
+    tooltip: Gruppenchat benennen
+  add_people:
+    title: Personen hinzufügen
+    no_history: Chatverlauf nicht einschliessen
+    some_history: "Verlauf der letzten Anzahl von Tagen einschliessen:"
+    all_history: Gesamten Chatverlauf einschliessen
+team:
+  channel_name_placeholder: Buchstaben, Zahlen und Leerzeichen sind zulässig
+  channel_description_placeholder: Helfen Sie anderen, den richtigen Kanal zu finden, indem Sie eine Beschreibung angeben
+  channel_standard: "Standard: Jeder im Team hat Zugriff"
+  channel_private: "Privat: Bestimmte Teammitglieder haben Zugriff"
+  channel_name: Kanalname
+  description_optional: Beschreibung (optional)
+  channel_type: Kanaltyp auswählen
+  create_channel_title: 'Kanal für das Team "%{team}" erstellen'
+  description: Beschreibung
+  edit_channel_title: 'Kanal "%{channel}" im Team "%{team}" bearbeiten'
+  delete_private_channel_body: "Möchten Sie den Kanal %{channel} wirklich löschen? Alle Dateien und Unterhaltungen werden gelöscht."
+  delete_channel_body: "Möchten Sie den Kanal %{channel} wirklich löschen? Alle Unterhaltungen werden gelöscht."
+  delete_channel: Kanal löschen
+  search_members: Nach Mitgliedern suchen
+  members: Mitglieder
+  owner: Besitzer
+  member: Mitglied
+  loading_members: Mitglieder werden geladen...
+  no_members_match: 'Keine Mitglieder entsprechen "%{query}"'
+  owners: Besitzer
+  members_and_guests: Mitglieder und Gäste
+  banner_color:
+    indigo: Indigo
+    rose: Rosé
+    orange_sherbet: Orangensorbet
+    periwinkle: Immergrün
+zoom:
+  default_size: Standardgrösse
+  minimum: Minimaler Zoom
+  maximum: Maximaler Zoom
+  zoomed_in: Vergrössert
+  zoomed_out: Verkleinert
+  zoom_out: Verkleinern
+  zoom_in: Vergrössern
+  reset: Zoom zurücksetzen

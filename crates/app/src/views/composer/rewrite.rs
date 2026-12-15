@@ -9,6 +9,7 @@ use gpui_kit::*;
 use teams_core::{ComposeAction, ComposeAdjustment, Draft, OBJECT_MARK, TABLE_MARK, html_to_spans};
 
 use super::{COMPOSER_BUTTON_SIZE, COMPOSER_ICON_SIZE, Composer};
+use crate::i18n::{tr, tr_with};
 use crate::runtime;
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::widgets::symbol;
@@ -16,15 +17,7 @@ use app_ui_kit::spinner::spinner;
 
 pub const REWRITE_BUTTON_TAG: &str = "composer/actions/copilot";
 pub const REWRITE_PANEL_TAG: &str = "composer/copilot";
-const BUTTON_LABEL: &str = "Write with Copilot";
 const REWRITE_SYSTEM: &str = "You rewrite a Teams chat draft. Reply with only the new message text. Keep the meaning. Do not add a preamble. Write in the same language as the draft.";
-const SWITCH_HINT: &str = "Choose another model under Settings > Agents, Write with.";
-const CLOSE_LABEL: &str = "Close";
-const ADJUST_LABEL: &str = "Adjust";
-const CUSTOM_LABEL: &str = "Customised";
-const CUSTOM_PLACEHOLDER: &str = "Describe how to adjust it, e.g. make it sound friendlier";
-const REPLACE_LABEL: &str = "Replace";
-const DISCLAIMER: &str = "AI-generated content may be incorrect";
 const COPILOT_NAME: &str = "Copilot";
 const BUTTON_ICON: &str = "auto_fix_high";
 const LOCAL_BUTTON_ICON: &str = "smart_toy";
@@ -104,8 +97,8 @@ impl Composer {
         let local = writer.is_some();
         let tooltip = writer
             .as_ref()
-            .map(|profile| format!("Rewrite with {}", profile.name))
-            .unwrap_or_else(|| BUTTON_LABEL.to_owned());
+            .map(|profile| tr_with("composer.rewrite.rewrite_with", &[("name", &profile.name)]))
+            .unwrap_or_else(|| tr("composer.rewrite.button"));
         Some(
             div()
                 .id("composer-copilot")
@@ -167,6 +160,7 @@ impl Composer {
         };
         let writer = writer_display_name(cx);
         let failed = failed_rewrite(&writer);
+        let switch_hint = tr("composer.rewrite.switch_hint");
         let refusal = if draft.is_blank() {
             Some(empty_draft_message(&writer))
         } else if draft.text().contains([OBJECT_MARK, TABLE_MARK]) {
@@ -228,9 +222,9 @@ impl Composer {
                         RewriteAnswer::Ready(Draft::from_spans(&html_to_spans(&html)).trimmed())
                     }
                     Ok(Err(error)) => {
-                        RewriteAnswer::Failed(format!("{failed} {error} {SWITCH_HINT}"))
+                        RewriteAnswer::Failed(format!("{failed} {error} {switch_hint}"))
                     }
-                    Err(error) => RewriteAnswer::Failed(format!("{failed} {error} {SWITCH_HINT}")),
+                    Err(error) => RewriteAnswer::Failed(format!("{failed} {error} {switch_hint}")),
                 },
             };
             this.update(cx, |this, cx| {
@@ -270,7 +264,9 @@ impl Composer {
         self.rewrite.adjust_menu = false;
         self.rewrite.custom_open = true;
         if self.rewrite.custom_input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(CUSTOM_PLACEHOLDER));
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr("composer.rewrite.custom_placeholder"))
+            });
             let subscription = cx.subscribe_in(
                 &input,
                 window,
@@ -325,7 +321,7 @@ impl Composer {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|button| button.bg(theme::popup_hover()))
-                    .popup_trigger_tooltip_text(false, CLOSE_LABEL)
+                    .popup_trigger_tooltip_text(false, tr("common.close"))
                     .child(symbol("close", CHIP_ICON, theme::text_soft()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_rewrite();
@@ -368,12 +364,7 @@ impl Composer {
         )
     }
 
-    fn chip(
-        id: &'static str,
-        icon: &'static str,
-        label: &'static str,
-        busy: bool,
-    ) -> Stateful<Div> {
+    fn chip(id: &'static str, icon: &'static str, label: String, busy: bool) -> Stateful<Div> {
         h_flex()
             .id(id)
             .h(px(CHIP_HEIGHT))
@@ -408,8 +399,8 @@ impl Composer {
             ),
         };
         let label = match choice {
-            Choice::Rewrite => "Rewrite",
-            Choice::Proofread => "Proofread",
+            Choice::Rewrite => tr("composer.rewrite.rewrite"),
+            Choice::Proofread => tr("composer.rewrite.proofread"),
         };
         Self::chip(id, icon, label, busy).when(!busy, |chip| {
             chip.on_click(
@@ -419,21 +410,26 @@ impl Composer {
     }
 
     fn adjust_chip(&self, busy: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        Self::chip("composer-copilot-adjust", "more_horiz", ADJUST_LABEL, busy)
-            .child(symbol("keyboard_arrow_down", CHIP_ICON, theme::text_soft()))
-            .when(!busy, |chip| {
-                chip.on_click(cx.listener(|this, _, _, cx| {
-                    this.rewrite.adjust_menu = !this.rewrite.adjust_menu;
-                    cx.notify();
-                }))
-            })
+        Self::chip(
+            "composer-copilot-adjust",
+            "more_horiz",
+            tr("composer.rewrite.adjust"),
+            busy,
+        )
+        .child(symbol("keyboard_arrow_down", CHIP_ICON, theme::text_soft()))
+        .when(!busy, |chip| {
+            chip.on_click(cx.listener(|this, _, _, cx| {
+                this.rewrite.adjust_menu = !this.rewrite.adjust_menu;
+                cx.notify();
+            }))
+        })
     }
 
     fn render_adjust_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.rewrite.adjust_menu {
             return None;
         }
-        let item = |id: &'static str, label: &'static str| {
+        let item = |id: &'static str, label: SharedString| {
             div()
                 .id(id)
                 .w_full()
@@ -448,10 +444,13 @@ impl Composer {
                 .text_color(theme::text())
                 .child(label)
         };
-        let custom = item("composer-copilot-custom", CUSTOM_LABEL)
-            .on_click(cx.listener(|this, _, window, cx| this.open_custom(window, cx)));
+        let custom = item(
+            "composer-copilot-custom",
+            tr("composer.rewrite.customised").into(),
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.open_custom(window, cx)));
         let adjustments = ComposeAdjustment::ALL.into_iter().map(|adjustment| {
-            item(adjustment.label(), adjustment.label()).on_click(cx.listener(
+            item(adjustment.label(), adjustment.label().into()).on_click(cx.listener(
                 move |this, _, _, cx| this.request_rewrite(ComposeAction::Adjust(adjustment), cx),
             ))
         });
@@ -537,7 +536,7 @@ impl Composer {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
                                 .hover(|button| button.opacity(0.85))
-                                .child(REPLACE_LABEL)
+                                .child(tr("composer.rewrite.replace"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.replace_with_rewrite(window, cx)
                                 })),
@@ -546,7 +545,7 @@ impl Composer {
                             div()
                                 .text_size(px(11.))
                                 .text_color(theme::text_muted())
-                                .child(DISCLAIMER),
+                                .child(tr("composer.rewrite.disclaimer")),
                         ),
                 ),
         })
@@ -564,19 +563,19 @@ fn writer_display_name(cx: &App) -> String {
 }
 
 fn working_message(name: &str) -> String {
-    format!("{name} is writing ...")
+    tr_with("composer.rewrite.working", &[("name", name)])
 }
 
 fn failed_rewrite(name: &str) -> String {
-    format!("{name} could not rewrite this:")
+    tr_with("composer.rewrite.failed", &[("name", name)])
 }
 
 fn empty_draft_message(name: &str) -> String {
-    format!("Type a message first, then let {name} rewrite it.")
+    tr_with("composer.rewrite.empty_draft", &[("name", name)])
 }
 
 fn text_only_message(name: &str) -> String {
-    format!("{name} rewrites text only. Move images and tables out of the message first.")
+    tr_with("composer.rewrite.text_only", &[("name", name)])
 }
 
 fn rewrite_instruction(action: &ComposeAction, draft: &str) -> String {

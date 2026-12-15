@@ -16,6 +16,7 @@ use super::shortcuts::{ZoomIn, ZoomOut, ZoomReset};
 use super::widgets::symbol;
 use crate::app_state::AppState;
 use crate::downloads;
+use crate::i18n::{tr, tr_with};
 use crate::image_clipboard::ClipboardImage;
 use crate::image_view_gallery::{GalleryItem, ViewerRequest};
 use crate::image_view_math::{
@@ -189,7 +190,7 @@ fn header_left_padding(under_traffic_lights: bool, fullscreen: bool) -> f32 {
 fn control_button(
     id: &'static str,
     glyph: &'static str,
-    tooltip: &'static str,
+    tooltip: String,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -208,7 +209,7 @@ fn control_button(
                 .hover(|button| button.bg(white().opacity(0.12)))
         })
         .when(!enabled, |button| button.opacity(DISABLED_OPACITY))
-        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(symbol(glyph, BUTTON_ICON_SIZE, white()))
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
@@ -582,7 +583,7 @@ impl ImageViewer {
                     }
                     None => {
                         this.quarter_turns = 0;
-                        this.show_notice("Could not rotate", cx);
+                        this.show_notice(tr("image_viewer.rotate_failed"), cx);
                     }
                 }
                 cx.notify();
@@ -627,7 +628,7 @@ impl ImageViewer {
             return;
         };
         if self.rotation_pending() {
-            self.show_notice("Rotating", cx);
+            self.show_notice(tr("image_viewer.rotating"), cx);
             return;
         }
         let quarter_turns = self.quarter_turns;
@@ -639,13 +640,13 @@ impl ImageViewer {
             this.update(cx, |this, cx| match item {
                 Some(image) => {
                     image.write(cx);
-                    this.show_notice("Image copied", cx);
+                    this.show_notice(tr("image_viewer.image_copied"), cx);
                 }
                 None => {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         fallback.display().to_string(),
                     ));
-                    this.show_notice("Copied file path", cx);
+                    this.show_notice(tr("image_viewer.path_copied"), cx);
                 }
             })
             .ok();
@@ -658,7 +659,7 @@ impl ImageViewer {
             return;
         };
         if self.rotation_pending() {
-            self.show_notice("Rotating", cx);
+            self.show_notice(tr("image_viewer.rotating"), cx);
             return;
         }
         let quarter_turns = self.quarter_turns;
@@ -686,9 +687,9 @@ impl ImageViewer {
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    this.show_notice(format!("Saved {name}"), cx)
+                    this.show_notice(tr_with("image_viewer.saved", &[("name", &name)]), cx)
                 }
-                Err(_) => this.show_notice("Could not save the image", cx),
+                Err(_) => this.show_notice(tr("image_viewer.save_failed"), cx),
             })
             .ok();
         })
@@ -701,7 +702,7 @@ impl ImageViewer {
         };
         let message_key = item.message_key.clone();
         if self.app.read(cx).mode.read_only {
-            self.show_notice("Read-only mode: message not forwarded", cx);
+            self.show_notice(tr("forward.read_only"), cx);
             return;
         }
         let conversation_id = self.conversation_id.clone();
@@ -811,7 +812,7 @@ impl ImageViewer {
                     .child(control_button(
                         "viewer-zoom-out",
                         "zoom_out",
-                        "Zoom out (Ctrl -)",
+                        format!("{} (Ctrl -)", tr("image_viewer.zoom_out")),
                         can_zoom_out,
                         cx.listener(|this, _, window, cx| this.zoom_step(-1, window, cx)),
                     ))
@@ -827,56 +828,56 @@ impl ImageViewer {
                     .child(control_button(
                         "viewer-zoom-in",
                         "zoom_in",
-                        "Zoom in (Ctrl +)",
+                        format!("{} (Ctrl +)", tr("image_viewer.zoom_in")),
                         can_zoom_in,
                         cx.listener(|this, _, window, cx| this.zoom_step(1, window, cx)),
                     ))
                     .child(control_button(
                         "viewer-rotate",
                         "rotate_right",
-                        "Rotate (R)",
+                        format!("{} (R)", tr("image_viewer.rotate")),
                         loaded,
                         cx.listener(|this, _, window, cx| this.rotate(window, cx)),
                     ))
                     .child(control_button(
                         "viewer-copy",
                         "content_copy",
-                        "Copy image (Ctrl C)",
+                        format!("{} (Ctrl C)", tr("image_viewer.copy_image")),
                         loaded,
                         cx.listener(|this, _, _, cx| this.copy_image(cx)),
                     ))
                     .child(control_button(
                         "viewer-save",
                         "download",
-                        "Save as (Ctrl S)",
+                        format!("{} (Ctrl S)", tr("image_viewer.save_as")),
                         loaded,
                         cx.listener(|this, _, _, cx| this.save_as(cx)),
                     ))
                     .child(control_button(
                         "viewer-forward",
                         "forward",
-                        "Forward",
+                        tr("forward.forward"),
                         true,
                         cx.listener(|this, _, _, cx| this.forward(cx)),
                     ))
                     .child(control_button(
                         "viewer-fullscreen",
                         "fullscreen",
-                        "Full screen (F11)",
+                        format!("{} (F11)", tr("image_viewer.full_screen")),
                         true,
                         cx.listener(|this, _, window, _| this.toggle_fullscreen(window)),
                     ))
                     .child(control_button(
                         "viewer-open",
                         "open_in_new",
-                        "Open in Photos",
+                        tr("image_viewer.open_in_photos"),
                         loaded,
                         cx.listener(|this, _, _, cx| this.open_externally(cx)),
                     ))
                     .child(control_button(
                         "viewer-close",
                         "close",
-                        "Close (Esc)",
+                        format!("{} (Esc)", tr("common.close")),
                         true,
                         cx.listener(|_, _, _, cx| cx.emit(ImageViewerEvent::Close)),
                     )),
@@ -1059,7 +1060,7 @@ impl ImageViewer {
     }
 }
 
-fn status_placeholder(text: &'static str) -> AnyElement {
+fn status_placeholder(text: String) -> AnyElement {
     v_flex()
         .size_full()
         .gap(px(6.))
@@ -1076,7 +1077,7 @@ fn status_placeholder(text: &'static str) -> AnyElement {
 }
 
 fn loading_placeholder() -> AnyElement {
-    status_placeholder("Loading image")
+    status_placeholder(tr("message.loading_image"))
 }
 
 impl Render for ImageViewer {
@@ -1088,7 +1089,7 @@ impl Render for ImageViewer {
         let has_next = self.index + 1 < self.items.len();
         let picture = match layout {
             Some(layout) => self.picture(layout, cx),
-            None if self.current_failed(cx) => status_placeholder("Image unavailable"),
+            None if self.current_failed(cx) => status_placeholder(tr("image_viewer.unavailable")),
             None => loading_placeholder(),
         };
         let header = self.header(layout, window, cx);

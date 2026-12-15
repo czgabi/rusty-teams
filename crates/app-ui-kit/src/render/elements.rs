@@ -12,6 +12,7 @@ use super::syntax::{self, Token};
 use crate::widgets::symbol;
 use app_base::emoji::fluent;
 use app_base::theme;
+use app_base::ui_locale::tr;
 
 const LIST_GAP: f32 = 2.;
 const INDENT_STEP: f32 = teams_core::INDENT_PIXELS as f32;
@@ -407,7 +408,12 @@ fn code_header(language: &str, code: &str, id: &str, own: bool) -> Div {
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::inline_code_fill(false)))
                 .tooltip(move |window, cx| {
-                    Tooltip::new(if copied { "Copied" } else { "Copy" }).build(window, cx)
+                    Tooltip::new(if copied {
+                        tr("message.copied")
+                    } else {
+                        tr("app_menu.copy")
+                    })
+                    .build(window, cx)
                 })
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));

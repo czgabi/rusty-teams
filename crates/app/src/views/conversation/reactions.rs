@@ -4,6 +4,7 @@ use super::super::message_actions::ReactionAdder;
 use super::super::reaction_picker::PickHandler;
 use super::super::reaction_pills::{ReactionControls, ReactionPopover};
 use crate::emoticons;
+use crate::i18n::{tr, tr_with};
 use crate::notice::short_error;
 use crate::people::resolve_names;
 use crate::reaction_model::UNKNOWN_REACTOR;
@@ -152,7 +153,7 @@ impl ConversationView {
             let message = if mode.context == app_base::account_context::TeamsContext::Personal {
                 crate::i18n::tr("notice.personal_reaction_unavailable")
             } else {
-                "Read-only mode: reaction not sent".to_owned()
+                tr("conversation.read_only_reaction")
             };
             self.show_notice(&message, cx);
             return ReactionAttempt::Blocked;
@@ -328,7 +329,10 @@ impl ConversationView {
         }
         self.rebuild(false, cx);
         if let Err(error) = outcome {
-            self.show_notice(&format!("Reaction failed: {error}"), cx);
+            self.show_notice(
+                &tr_with("conversation.reaction_failed", &[("detail", &error)]),
+                cx,
+            );
         }
     }
     pub(super) fn record_reaction_use(&mut self, glyph: &str, cx: &mut Context<Self>) {

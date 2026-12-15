@@ -13,7 +13,7 @@ use super::rows::{
 };
 use crate::app_state::AppState;
 use crate::call::{BackgroundPick, CameraPreview};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::theme;
 use crate::views::call_extras::{CameraMenu, background_items};
 use crate::views::prejoin_view::demo_devices;
@@ -22,14 +22,17 @@ const FPS_TICK: Duration = Duration::from_millis(500);
 const PREVIEW_WIDTH: f32 = 288.;
 const PREVIEW_HEIGHT: f32 = 162.;
 const PREVIEW_RADIUS: f32 = 10.;
-const SOFT_FOCUS_LEVELS: [(&str, u8); 3] = [("Low", 25), ("Medium", 50), ("High", 75)];
-const CAMERA_IN_USE: &str = "Camera is in use by the call";
-const DEFAULT_DEVICE_LABEL: &str = "Default device";
+/// Element id, label and strength of each soft focus level.
+const SOFT_FOCUS_LEVELS: [(&str, fn() -> String, u8); 3] = [
+    ("Low", || tr("settings.devices.soft_focus_low"), 25),
+    ("Medium", || tr("settings.devices.soft_focus_medium"), 50),
+    ("High", || tr("settings.devices.soft_focus_high"), 75),
+];
 const DISABLED_OPACITY: f32 = 0.4;
 
 struct Effect {
     id: &'static str,
-    title: &'static str,
+    title: fn() -> String,
     read: fn(&CameraEffects) -> bool,
     flip: fn(&mut CameraEffects),
 }
@@ -37,25 +40,25 @@ struct Effect {
 const EFFECTS: [Effect; 4] = [
     Effect {
         id: "effect-mirror",
-        title: "Mirror my video",
+        title: || tr("calls.chrome.mirror_video"),
         read: |effects| effects.mirror,
         flip: |effects| effects.mirror = !effects.mirror,
     },
     Effect {
         id: "effect-framing",
-        title: "Auto framing",
+        title: || tr("calls.chrome.auto_framing"),
         read: |effects| effects.auto_framing,
         flip: |effects| effects.auto_framing = !effects.auto_framing,
     },
     Effect {
         id: "effect-brightness",
-        title: "Adjust brightness",
+        title: || tr("calls.chrome.adjust_brightness"),
         read: |effects| effects.adjust_brightness,
         flip: |effects| effects.adjust_brightness = !effects.adjust_brightness,
     },
     Effect {
         id: "effect-soft-focus",
-        title: "Soft focus",
+        title: || tr("calls.chrome.soft_focus"),
         read: |effects| effects.soft_focus,
         flip: |effects| effects.soft_focus = !effects.soft_focus,
     },
@@ -232,16 +235,17 @@ impl DevicesView {
 
     fn preview_status(&self) -> String {
         if self.preview_blocked {
-            return CAMERA_IN_USE.to_owned();
+            return tr("settings.devices.camera_in_use");
         }
         match self.preview.failure() {
-            Some(reason) => format!("Camera could not start: {reason}"),
-            None => self
-                .preview
-                .fps()
-                .map_or("Starting camera...".to_owned(), |fps| {
-                    format!("{fps:.0} fps")
-                }),
+            Some(reason) => tr_with(
+                "calls.prejoin.camera_failed",
+                &[("detail", reason.as_str())],
+            ),
+            None => self.preview.fps().map_or_else(
+                || tr("calls.prejoin.starting_camera"),
+                |fps| format!("{fps:.0} fps"),
+            ),
         }
     }
 
@@ -275,13 +279,14 @@ impl DevicesView {
             self.audio_devices.output_entries(),
             self.audio_devices.input_entries(),
         );
-        let speaker_label = label_of(&outputs, &output, DEFAULT_DEVICE_LABEL);
-        let microphone_label = label_of(&inputs, &input, DEFAULT_DEVICE_LABEL);
+        let default_device = tr("calls.prejoin.default_device");
+        let speaker_label = label_of(&outputs, &output, &default_device);
+        let microphone_label = label_of(&inputs, &input, &default_device);
         let music_view = view.clone();
         let call_app = self.app.clone();
         vec![
             control_row(
-                "Speaker",
+                tr("calls.prejoin.speaker"),
                 "",
                 select(
                     "settings-speaker",
@@ -292,7 +297,7 @@ impl DevicesView {
             )
             .into_any_element(),
             control_row(
-                "Microphone",
+                tr("calls.prejoin.microphone"),
                 "",
                 select(
                     "settings-microphone",
@@ -307,7 +312,7 @@ impl DevicesView {
             toggle_row(
                 "music-mode-row",
                 tr("calls.chrome.music_mode"),
-                "Keeps echo cancellation, turns off the rest",
+                tr("settings.devices.music_mode_detail"),
                 theme::text_muted(),
                 mic.music_mode,
             )
@@ -324,11 +329,11 @@ impl DevicesView {
             })
             .into_any_element(),
             control_row(
-                "Make a test call",
-                "Echo bot, checks your speaker and microphone",
-                text_button("settings-test-call", "Make a test call").on_click(move |_, _, cx| {
-                    call_app.update(cx, |state, cx| state.start_test_call(cx))
-                }),
+                tr("status_menu.test_call"),
+                tr("settings.devices.test_call_detail"),
+                text_button("settings-test-call", tr("status_menu.test_call")).on_click(
+                    move |_, _, cx| call_app.update(cx, |state, cx| state.start_test_call(cx)),
+                ),
             )
             .into_any_element(),
         ]
@@ -440,9 +445,9 @@ impl DevicesView {
                     .child(
                         v_flex()
                             .gap(px(12.))
-                            .child(device_label("Camera"))
+                            .child(device_label(tr("calls.prejoin.camera")))
                             .child(select("camera-select", camera_label, false, camera_choices))
-                            .child(device_label("Background"))
+                            .child(device_label(tr("calls.prejoin.background")))
                             .child(menu_select(
                                 "background-select",
                                 background_label,
@@ -472,7 +477,7 @@ impl DevicesView {
                 let flip = effect.flip;
                 toggle_row(
                     effect.id,
-                    effect.title,
+                    (effect.title)(),
                     "",
                     theme::text_muted(),
                     (effect.read)(&effects),
@@ -494,9 +499,9 @@ impl DevicesView {
     }
 
     fn strength_row(&self, effects: CameraEffects, cx: &mut Context<Self>) -> Div {
-        let levels = SOFT_FOCUS_LEVELS.map(|(label, level)| {
+        let levels = SOFT_FOCUS_LEVELS.map(|(id, label, level)| {
             let view = cx.entity();
-            text_button(label, label)
+            text_button(id, label())
                 .when(effects.soft_focus_strength == level, |button| {
                     button.bg(theme::accent()).text_color(theme::on_accent())
                 })
@@ -511,18 +516,18 @@ impl DevicesView {
                 })
         });
         control_row(
-            "Soft focus strength",
+            tr("settings.devices.soft_focus_strength"),
             "",
             h_flex().gap(px(8.)).children(levels),
         )
     }
 }
 
-fn device_label(text: &'static str) -> Div {
+fn device_label(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .text_color(theme::text_muted())
-        .child(text)
+        .child(text.into())
 }
 
 impl Render for DevicesView {
@@ -531,17 +536,17 @@ impl Render for DevicesView {
         let report_app = self.app.clone();
         v_flex()
             .w_full()
-            .child(caption("AUDIO DEVICES"))
+            .child(caption(tr("settings.caption.audio_devices")))
             .children(self.audio_rows(cx))
-            .child(caption("CAMERA"))
+            .child(caption(tr("settings.caption.camera")))
             .child(self.camera_block(cx))
             .children(self.effect_rows(cx))
-            .child(caption("DIAGNOSTICS"))
+            .child(caption(tr("settings.caption.diagnostics")))
             .child(
                 toggle_row(
                     "call-report-row",
-                    "Save a test report after each call",
-                    "Pseudonymized, stays on this computer",
+                    tr("settings.devices.call_report"),
+                    tr("settings.devices.call_report_detail"),
                     theme::text_muted(),
                     report_on,
                 )

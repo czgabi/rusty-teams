@@ -76,7 +76,7 @@ use crate::channel_files::DownloadSource;
 use crate::demo_library::DemoLibrary;
 use crate::downloads::{self, ClickAction, DownloadKey, Downloads, PartFile, RevealTarget};
 use crate::emoji;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_with};
 use crate::image_view_gallery::{ViewerRequest, collect_gallery, position_of};
 use crate::notice::short_error;
 use crate::read_state::ReadTrigger;
@@ -103,7 +103,9 @@ pub const TIMELINE_TAG: &str = "shell/islands/main/timeline";
 pub const FEED_EDGE_TAG: &str = "shell/islands/main/timeline/divider-feed";
 const SENT_PREVIEWS_KEPT: usize = 16;
 const HOVER_LEAVE_GRACE: Duration = Duration::from_millis(250);
-const POSTED_WITHOUT_BANNER: &str = "Posted, but Teams did not take the banner.";
+fn posted_without_banner() -> String {
+    tr("conversation.posted_without_banner")
+}
 const QUIET_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(5),
@@ -423,28 +425,27 @@ enum DropTarget {
 
 fn drop_overlay_text(title: &str, target: DropTarget, count: usize) -> (String, String) {
     let files = if count == 1 {
-        "1 file".to_owned()
+        tr("conversation.drop.one_file")
     } else {
-        format!("{count} files")
+        tr_with("conversation.drop.files", &[("count", &count.to_string())])
     };
+    let files = files.as_str();
     match target {
         DropTarget::Chat => (
-            format!("Drop to attach to {title}"),
-            format!("{files}. Images go into the message, other files to your OneDrive."),
+            tr_with("conversation.drop.attach_to", &[("title", title)]),
+            tr_with("conversation.drop.chat_detail", &[("files", files)]),
         ),
         DropTarget::Channel => (
-            format!("Drop to attach to {title}"),
-            format!("{files}. Images go into the message, other files to the channel's Files."),
+            tr_with("conversation.drop.attach_to", &[("title", title)]),
+            tr_with("conversation.drop.channel_detail", &[("files", files)]),
         ),
         DropTarget::Library => (
-            format!("Drop to upload to {title}"),
-            format!("{files}. Files go into the folder you have open."),
+            tr_with("conversation.drop.upload_to", &[("title", title)]),
+            tr_with("conversation.drop.library_detail", &[("files", files)]),
         ),
         DropTarget::NewChat => (
-            "Drop to attach to the new chat".to_owned(),
-            format!(
-                "{files}. Images go into the message. Files can be added once the chat exists."
-            ),
+            tr("conversation.drop.attach_to_new_chat"),
+            tr_with("conversation.drop.new_chat_detail", &[("files", files)]),
         ),
     }
 }
@@ -600,7 +601,10 @@ impl ConversationView {
                 Ok(Some(path)) => cx.open_with_system(&path),
                 Ok(None) => {}
                 Err(error) => this.show_notice(
-                    &format!("Could not play the video: {}", short_error(&error)),
+                    &tr_with(
+                        "conversation.video_failed",
+                        &[("detail", &short_error(&error))],
+                    ),
                     cx,
                 ),
             })
@@ -1684,7 +1688,7 @@ impl Render for ConversationView {
                 .items_center()
                 .justify_center()
                 .text_color(theme::text_muted())
-                .child("Select a chat or channel")
+                .child(tr("conversation.select_chat"))
                 .into_any_element();
         }
         let in_feed = self.in_feed();
@@ -1766,7 +1770,7 @@ impl Render for ConversationView {
                             .text_size(px(12.))
                             .text_color(theme::text_muted())
                             .child(icon(IconName::Loader, 12., theme::text_muted()))
-                            .child("Loading older messages")
+                            .child(tr("conversation.loading_older"))
                             .into_any_element()
                     }
                     Some(Row::LoadNewer) => {
@@ -1785,7 +1789,7 @@ impl Render for ConversationView {
                             .text_size(px(12.))
                             .text_color(theme::text_muted())
                             .child(icon(IconName::Loader, 12., theme::text_muted()))
-                            .child("Loading newer messages")
+                            .child(tr("conversation.loading_newer"))
                             .into_any_element()
                     }
                     Some(Row::Start(start)) => {
@@ -1823,7 +1827,7 @@ impl Render for ConversationView {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(theme::text_muted())
-                                    .child("This is the beginning of the conversation"),
+                                    .child(tr("conversation.beginning")),
                             )
                             .into_any_element()
                     }
@@ -1836,10 +1840,10 @@ impl Render for ConversationView {
         .wheel_mask(false)
         .jump_button(!in_feed)
         .force_jump_button(detached)
-        .with_jump_button_label(jump::JUMP_TO_NEWEST_LABEL)
+        .with_jump_button_label(jump::jump_to_newest_label())
         .with_jump_button_renderer(|button| {
             button
-                .label(jump::JUMP_TO_NEWEST_LABEL)
+                .label(jump::jump_to_newest_label())
                 .tooltip(jump::jump_to_newest_tooltip())
                 .border_0()
                 .bg(theme::accent())
@@ -1931,7 +1935,7 @@ impl Render for ConversationView {
                 .justify_center()
                 .text_size(px(13.))
                 .text_color(theme::text_muted())
-                .child("No posts in this channel yet")
+                .child(tr("conversation.no_posts"))
                 .into_any_element()
         } else {
             scroller.into_any_element()
@@ -2285,7 +2289,7 @@ fn add_people_button(app: &Entity<AppState>, chat_id: &str) -> AnyElement {
         .ghost()
         .compact()
         .icon(IconName::UserPlus)
-        .tooltip("Add people")
+        .tooltip(tr("conversation.add_people"))
         .on_click(move |_, window, cx| open_add_people(&app, &chat_id, true, window, cx))
         .into_any_element()
 }

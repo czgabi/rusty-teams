@@ -6,6 +6,7 @@ use super::super::new_chat::{NewChatDraft, NewChatEvent, Pick, composer_placehol
 use crate::app_state::{Selection, selection_title};
 use crate::chat_settings_actions::shown_receipt;
 use crate::data::{existing_one_on_one, is_one_on_one, others};
+use crate::i18n::{tr, tr_with};
 use crate::notice::short_error;
 use crate::people::{local_names, resolve_names};
 use crate::read_state::{ReadTrigger, late_divider, plan_read};
@@ -454,7 +455,10 @@ impl ConversationView {
             Ok(Ok(Some(_))) => self.rebuild(true, cx),
             failure => {
                 if let Ok(Err(error)) = &failure {
-                    self.notice = Some(format!("Could not load the post: {}", short_error(error)));
+                    self.notice = Some(tr_with(
+                        "conversation.load_post_failed",
+                        &[("detail", &short_error(error))],
+                    ));
                 }
                 if still_waiting {
                     self.back_to_threads(cx);
@@ -1066,7 +1070,10 @@ impl ConversationView {
             sync.failed = true;
             sync.receipts = false;
         }
-        self.notice = Some(format!("Could not refresh: {error}"));
+        self.notice = Some(tr_with(
+            "conversation.refresh_failed",
+            &[("detail", &error.to_string())],
+        ));
     }
     pub(super) fn denies_access(error: &teams_core::Error) -> bool {
         matches!(error, teams_core::Error::Graph(graph::Error::NotAMember))
@@ -1076,7 +1083,7 @@ impl ConversationView {
             sync.failed = true;
             sync.receipts = false;
         }
-        self.notice = Some("No access to this chat".to_owned());
+        self.notice = Some(tr("conversation.no_access"));
     }
     pub(super) fn mark_fetched_new(
         &mut self,
@@ -1196,11 +1203,11 @@ impl ConversationView {
                 .iter()
                 .map(|(key, receipt)| {
                     let label = if *receipt == Receipt::Read {
-                        "Seen"
+                        tr("conversation.receipt.seen")
                     } else {
-                        "Sent"
+                        tr("conversation.receipt.sent")
                     };
-                    (key.clone(), label.to_owned())
+                    (key.clone(), label)
                 })
                 .collect();
             return (receipts, labels);
@@ -1395,9 +1402,9 @@ impl ConversationView {
                     short_error(&error)
                 ));
                 current.older_blocked = true;
-                self.notice = Some(format!(
-                    "Could not load older messages: {}",
-                    short_error(&error)
+                self.notice = Some(tr_with(
+                    "conversation.load_older_failed",
+                    &[("detail", &short_error(&error))],
                 ));
             }
             Err(_) => current.older_blocked = true,

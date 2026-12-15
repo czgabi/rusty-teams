@@ -9,6 +9,7 @@ use gpui_kit::*;
 use teams_core::FormatState;
 
 use super::widgets::{icon, symbol};
+use crate::i18n::tr;
 use crate::theme::{self, ElevatedSurface as _};
 
 const PADDING: f32 = 4.;
@@ -178,9 +179,9 @@ pub const TOGGLE_SHORTCUT: &str = "Ctrl+Shift+X";
 
 pub fn toggle_tooltip(open: bool) -> String {
     let label = if open {
-        "Hide Formatting options"
+        tr("composer.format.hide_options")
     } else {
-        "Show Formatting options"
+        tr("composer.format.show_options")
     };
     format!("{label} ({TOGGLE_SHORTCUT})")
 }
@@ -193,11 +194,11 @@ pub fn toggle_symbol(open: bool) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ButtonState {
     pub format: FormatState,
     pub enabled: bool,
-    pub label: Option<&'static str>,
+    pub label: Option<SharedString>,
 }
 
 impl ButtonState {
@@ -217,50 +218,71 @@ impl ButtonState {
         }
     }
 
-    pub fn with_label(self, label: &'static str) -> Self {
+    pub fn with_label(self, label: impl Into<SharedString>) -> Self {
         ButtonState {
-            label: Some(label),
+            label: Some(label.into()),
             ..self
         }
     }
 }
 
 impl FormatButton {
-    fn tooltip(self) -> &'static str {
-        match self {
-            FormatButton::Bold => "Bold (Ctrl+B)",
-            FormatButton::Italic => "Italic (Ctrl+I)",
-            FormatButton::Underline => "Underline (Ctrl+U)",
-            FormatButton::Strike => "Strikethrough (Ctrl+Alt+X)",
-            FormatButton::Superscript => "Superscript (Ctrl+Shift+=)",
-            FormatButton::Subscript => "Subscript (Ctrl+=)",
-            FormatButton::SizeSmall => "Small text",
-            FormatButton::SizeNormal => "Normal text",
-            FormatButton::SizeLarge => "Large text",
-            FormatButton::Code => "Code (Ctrl+Shift+C)",
-            FormatButton::Link => "Link (Ctrl+K)",
-            FormatButton::Bulleted => "Bulleted list",
-            FormatButton::Numbered => "Numbered list",
-            FormatButton::Quote => "Quote (Ctrl+Alt+4)",
-            FormatButton::Table => "Insert table",
-            FormatButton::TableInsertLine => "Insert column or row (Ctrl+Alt+=)",
-            FormatButton::TableRemoveLine => "Delete column, row, or table (Ctrl+Alt+-)",
-            FormatButton::Highlight => "Text highlight colour",
-            FormatButton::FontColor => "Font colour",
-            FormatButton::ParagraphStyle => "Rich style",
-            FormatButton::ClearFormatting => "Clear all formatting",
-            FormatButton::Outdent => "Decrease indent",
-            FormatButton::Indent => "Increase indent",
-            FormatButton::CodeBlock => "Code block (Ctrl+Shift+B)",
-            FormatButton::Rule => "Insert horizontal rule",
-            FormatButton::FontSize => "Font size",
-            FormatButton::More => "More options",
+    fn tooltip(self) -> String {
+        let label = self.menu_label();
+        match self.shortcut() {
+            Some(shortcut) => format!("{label} ({shortcut})"),
+            None => label,
         }
     }
 
-    pub fn menu_label(self) -> &'static str {
-        let tooltip = self.tooltip();
-        tooltip.split(" (").next().unwrap_or(tooltip)
+    pub fn menu_label(self) -> String {
+        match self {
+            FormatButton::Bold => tr("composer.format.bold"),
+            FormatButton::Italic => tr("composer.format.italic"),
+            FormatButton::Underline => tr("composer.format.underline"),
+            FormatButton::Strike => tr("composer.format.strikethrough"),
+            FormatButton::Superscript => tr("composer.format.superscript"),
+            FormatButton::Subscript => tr("composer.format.subscript"),
+            FormatButton::SizeSmall => tr("composer.format.small_text"),
+            FormatButton::SizeNormal => tr("composer.format.normal_text"),
+            FormatButton::SizeLarge => tr("composer.format.large_text"),
+            FormatButton::Code => tr("composer.format.code"),
+            FormatButton::Link => tr("composer.format.link"),
+            FormatButton::Bulleted => tr("composer.format.bulleted_list"),
+            FormatButton::Numbered => tr("composer.format.numbered_list"),
+            FormatButton::Quote => tr("composer.format.quote"),
+            FormatButton::Table => tr("composer.format.insert_table"),
+            FormatButton::TableInsertLine => tr("composer.format.insert_column_or_row"),
+            FormatButton::TableRemoveLine => tr("composer.format.delete_column_row_or_table"),
+            FormatButton::Highlight => tr("composer.format.highlight_colour"),
+            FormatButton::FontColor => tr("composer.format.font_colour"),
+            FormatButton::ParagraphStyle => tr("composer.format.rich_style"),
+            FormatButton::ClearFormatting => tr("composer.format.clear_formatting"),
+            FormatButton::Outdent => tr("composer.format.decrease_indent"),
+            FormatButton::Indent => tr("composer.format.increase_indent"),
+            FormatButton::CodeBlock => tr("composer.format.code_block"),
+            FormatButton::Rule => tr("composer.format.horizontal_rule"),
+            FormatButton::FontSize => tr("composer.format.font_size"),
+            FormatButton::More => tr("composer.format.more_options"),
+        }
+    }
+
+    fn shortcut(self) -> Option<&'static str> {
+        match self {
+            FormatButton::Bold => Some("Ctrl+B"),
+            FormatButton::Italic => Some("Ctrl+I"),
+            FormatButton::Underline => Some("Ctrl+U"),
+            FormatButton::Strike => Some("Ctrl+Alt+X"),
+            FormatButton::Superscript => Some("Ctrl+Shift+="),
+            FormatButton::Subscript => Some("Ctrl+="),
+            FormatButton::Code => Some("Ctrl+Shift+C"),
+            FormatButton::Link => Some("Ctrl+K"),
+            FormatButton::Quote => Some("Ctrl+Alt+4"),
+            FormatButton::TableInsertLine => Some("Ctrl+Alt+="),
+            FormatButton::TableRemoveLine => Some("Ctrl+Alt+-"),
+            FormatButton::CodeBlock => Some("Ctrl+Shift+B"),
+            _ => None,
+        }
     }
 
     fn edits_table(self) -> bool {
@@ -285,7 +307,7 @@ impl FormatButton {
         )
     }
 
-    fn content(self, color: Hsla, label: Option<&'static str>) -> AnyElement {
+    fn content(self, color: Hsla, label: Option<SharedString>) -> AnyElement {
         let letter = |text: &'static str| div().text_size(px(15.)).text_color(color).child(text);
         match self {
             FormatButton::Bold => letter("B").font_weight(FontWeight::BOLD).into_any_element(),
@@ -664,7 +686,7 @@ fn link_editor(field: &Entity<InputState>, refused: bool, on_apply: ApplyHandler
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(|button| button.opacity(0.9))
-                .child("Apply")
+                .child(tr("composer.format.apply"))
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -678,7 +700,7 @@ fn link_editor(field: &Entity<InputState>, refused: bool, on_apply: ApplyHandler
                 .px(px(2.))
                 .text_size(px(11.5))
                 .text_color(theme::red_soft())
-                .child("Only http, https and mailto links"),
+                .child(tr("composer.format.link_refused")),
         )
     })
 }

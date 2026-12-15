@@ -17,13 +17,12 @@ use super::toolbar_placement::{HoverChange, TOOLBAR_HEIGHT, toolbar_slot};
 use super::widgets::{icon, symbol};
 use crate::emoticons::emoji_presentation;
 use crate::forward_selection::{FORWARD_LABEL, MULTIPLE_MESSAGES_LABEL, THIS_MESSAGE_LABEL};
+use crate::i18n::tr;
 use crate::post_follow::follow_label;
 use crate::rows::reaction_glyph;
 use crate::share_outlook::SHARE_TO_OUTLOOK_LABEL;
 use crate::theme::{self, ElevatedSurface as _};
 
-const TRANSLATION_LABEL: &str = "Translation";
-const AGENTS_LABEL: &str = "Agents";
 const BAR_BUTTON: f32 = 30.;
 const BAR_PADDING: f32 = 3.;
 const BAR_ICON: f32 = 16.;
@@ -262,7 +261,7 @@ impl MenuActions {
         if right_click {
             if let Some(reply) = self.reply.clone() {
                 popup = popup.item(
-                    PopupMenuItem::new("Reply")
+                    PopupMenuItem::new(tr("notify.reply"))
                         .icon(IconName::Reply)
                         .on_click(move |_, window, cx| reply(window, cx)),
                 );
@@ -271,7 +270,7 @@ impl MenuActions {
                 let (entries, manage_agents) = (self.delegate.clone(), self.manage_agents.clone());
                 popup = popup.submenu_with_icon(
                     Some(IconName::Bot.into()),
-                    AGENTS_LABEL,
+                    tr("rail.agents"),
                     window,
                     cx,
                     move |submenu, _, _| delegate_entries(submenu, &entries, manage_agents.clone()),
@@ -288,11 +287,6 @@ impl MenuActions {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        let item = |label: &'static str, glyph: IconName, action: Action| {
-            PopupMenuItem::new(label)
-                .icon(glyph)
-                .on_click(move |_, window, cx| action(window, cx))
-        };
         let mut popup = popup;
         match (self.forward.clone(), self.forward_multiple.clone()) {
             (Some(forward), Some(forward_multiple)) => {
@@ -316,47 +310,63 @@ impl MenuActions {
                 );
             }
             (Some(forward), None) => {
-                popup = popup.item(item(FORWARD_LABEL, IconName::Forward, forward));
+                popup = popup.item(menu_item(FORWARD_LABEL, IconName::Forward, forward));
             }
             (None, _) => {}
         }
         if let Some(copy_link) = self.copy_link.clone() {
-            popup = popup.item(item("Copy link", IconName::Link, copy_link));
+            popup = popup.item(menu_item(
+                tr("settings.calendar.copy_link"),
+                IconName::Link,
+                copy_link,
+            ));
         }
-        popup = popup.item(item("Copy text", IconName::Copy, self.copy.clone()));
+        popup = popup.item(menu_item(
+            tr("message.copy_text"),
+            IconName::Copy,
+            self.copy.clone(),
+        ));
         if let Some(save) = self.save.clone() {
             popup = popup.item(if self.saved {
-                item("Unsave this message", IconName::BookmarkOff, save)
+                menu_item(tr("message.unsave"), IconName::BookmarkOff, save)
             } else {
-                item("Save this message", IconName::Bookmark, save)
+                menu_item(tr("message.save"), IconName::Bookmark, save)
             });
         }
         if let Some(toggle_pinned) = self.toggle_pinned.clone() {
             popup = popup.item(if self.pinned {
-                item("Unpin", IconName::PinOff, toggle_pinned)
+                menu_item(tr("message.unpin"), IconName::PinOff, toggle_pinned)
             } else {
-                item("Pin for everyone", IconName::Pin, toggle_pinned)
+                menu_item(tr("message.pin"), IconName::Pin, toggle_pinned)
             });
         }
         if let Some(edit) = self.edit.clone() {
-            popup = popup.item(item("Edit", IconName::Pencil, edit));
+            popup = popup.item(menu_item(tr("proposal.edit"), IconName::Pencil, edit));
         }
         if let Some(toggle_follow) = self.toggle_follow.clone() {
             popup = popup.item(if self.followed {
-                item(follow_label(true), IconName::BellOff, toggle_follow)
+                menu_item(follow_label(true), IconName::BellOff, toggle_follow)
             } else {
-                item(follow_label(false), IconName::Bell, toggle_follow)
+                menu_item(follow_label(false), IconName::Bell, toggle_follow)
             });
         }
         if let Some(refresh_card) = self.refresh_card.clone() {
-            popup = popup.item(item("Refresh card", IconName::RefreshCw, refresh_card));
+            popup = popup.item(menu_item(
+                tr("message.refresh_card"),
+                IconName::RefreshCw,
+                refresh_card,
+            ));
         }
         popup = popup.separator();
         if let Some(mark_unread) = self.mark_unread.clone() {
-            popup = popup.item(item("Mark as unread", IconName::EyeOff, mark_unread));
+            popup = popup.item(menu_item(
+                tr("message.mark_unread"),
+                IconName::EyeOff,
+                mark_unread,
+            ));
         }
         if let Some(share_to_outlook) = self.share_to_outlook.clone() {
-            popup = popup.item(item(
+            popup = popup.item(menu_item(
                 SHARE_TO_OUTLOOK_LABEL,
                 IconName::Mail,
                 share_to_outlook,
@@ -366,7 +376,7 @@ impl MenuActions {
         if let Some(translate) = self.translate.clone() {
             popup = popup.submenu_with_icon(
                 Some(IconName::Languages.into()),
-                TRANSLATION_LABEL,
+                tr("status_menu.translation"),
                 window,
                 cx,
                 move |submenu, _, _| {
@@ -381,10 +391,16 @@ impl MenuActions {
         if let Some(delete) = self.delete.clone() {
             popup = popup
                 .separator()
-                .item(item("Delete", IconName::Trash, delete));
+                .item(menu_item(tr("common.delete"), IconName::Trash, delete));
         }
         popup
     }
+}
+
+fn menu_item(label: impl Into<SharedString>, glyph: IconName, action: Action) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+        .icon(glyph)
+        .on_click(move |_, window, cx| action(window, cx))
 }
 
 fn more_button(menu: &MessageMenu, cx: &App) -> AnyElement {
@@ -416,7 +432,7 @@ fn delegate_entries(
             PopupMenuItem::element(|_, _| {
                 div()
                     .text_color(theme::text_muted())
-                    .child("Manage actions...")
+                    .child(tr("message.manage_actions"))
             })
             .on_click(move |_, window, cx| manage_agents(window, cx)),
         );

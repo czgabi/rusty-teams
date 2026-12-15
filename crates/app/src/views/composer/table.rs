@@ -11,6 +11,7 @@ use gpui_kit::*;
 use teams_core::{Cell, PICKER_COLUMNS, PICKER_ROWS, TABLE_MARK, Table, TableEdit};
 
 use super::{Composer, StepKind};
+use crate::i18n::{tr, tr_with};
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::actions::{
     DeleteTable, DeleteTableColumn, DeleteTableRow, InsertTableColumnLeft, InsertTableColumnRight,
@@ -599,7 +600,7 @@ impl Composer {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.accept_table_menu(Some(edit), window, cx)
                 }))
-                .child(edit.label())
+                .child(edit_label(edit))
         });
         Some(
             v_flex()
@@ -673,7 +674,13 @@ impl Composer {
                     div()
                         .text_size(px(12.))
                         .text_color(theme::text_muted())
-                        .child(format!("Insert {}x{} table", picker.columns, picker.rows)),
+                        .child(tr_with(
+                            "composer.table.insert_size",
+                            &[
+                                ("columns", &picker.columns.to_string()),
+                                ("rows", &picker.rows.to_string()),
+                            ],
+                        )),
                 )
                 .child(grid)
                 .into_any_element(),
@@ -738,18 +745,30 @@ fn table_menu(menu: NativeMenu) -> NativeMenu {
     let menu = TableEdit::INSERTS
         .into_iter()
         .fold(menu, |menu, edit| {
-            menu.menu(edit.label(), edit_action(edit))
+            menu.menu(edit_label(edit), edit_action(edit))
         })
         .separator();
     TableEdit::DELETES
         .into_iter()
         .fold(menu, |menu, edit| {
-            menu.menu(edit.label(), edit_action(edit))
+            menu.menu(edit_label(edit), edit_action(edit))
         })
         .separator()
-        .menu("Cut", Box::new(Cut))
-        .menu("Copy", Box::new(Copy))
-        .menu("Paste", Box::new(Paste))
+        .menu(tr("app_menu.cut"), Box::new(Cut))
+        .menu(tr("app_menu.copy"), Box::new(Copy))
+        .menu(tr("app_menu.paste"), Box::new(Paste))
+}
+
+fn edit_label(edit: TableEdit) -> String {
+    match edit {
+        TableEdit::InsertRowAbove => tr("composer.table.insert_row_above"),
+        TableEdit::InsertRowBelow => tr("composer.table.insert_row_below"),
+        TableEdit::InsertColumnLeft => tr("composer.table.insert_column_left"),
+        TableEdit::InsertColumnRight => tr("composer.table.insert_column_right"),
+        TableEdit::DeleteRow => tr("composer.table.delete_row"),
+        TableEdit::DeleteColumn => tr("composer.table.delete_column"),
+        TableEdit::DeleteTable => tr("composer.table.delete_table"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

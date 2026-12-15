@@ -7,6 +7,7 @@ use teams_core::{Draft, FormatState, LineKind, MarkKind, SizeStep, TypingStyle};
 
 use super::Composer;
 use super::FormatButton;
+use crate::i18n::tr;
 use crate::theme::{self, ElevatedSurface as _};
 
 const SWATCH: f32 = 24.;
@@ -29,101 +30,108 @@ pub(super) enum FormatPopup {
 }
 
 pub(super) struct Swatch {
-    pub(super) name: &'static str,
+    pub(super) name: fn() -> String,
     pub(super) color: u32,
 }
 
 /// Teams' font colour palette (`categoryColors`, shades in the compose bundle).
 pub(super) const FONT_COLORS: [Swatch; 8] = [
     Swatch {
-        name: "Red",
+        name: || tr("composer.format.color.red"),
         color: 0xB6424C,
     },
     Swatch {
-        name: "Tuscan orange",
+        name: || tr("composer.format.color.tuscan_orange"),
         color: 0xCD5937,
     },
     Swatch {
-        name: "Sunglow",
+        name: || tr("composer.format.color.sunglow"),
         color: 0xFDC030,
     },
     Swatch {
-        name: "Pear",
+        name: || tr("composer.format.color.pear"),
         color: 0xBDCB4C,
     },
     Swatch {
-        name: "Eucalyptus",
+        name: || tr("composer.format.color.eucalyptus"),
         color: 0x2B9B62,
     },
     Swatch {
-        name: "Faded jade",
+        name: || tr("composer.format.color.faded_jade"),
         color: 0x37797B,
     },
     Swatch {
-        name: "Fun blue",
+        name: || tr("composer.format.color.fun_blue"),
         color: 0x1E53A3,
     },
     Swatch {
-        name: "Tyrian purple",
+        name: || tr("composer.format.color.tyrian_purple"),
         color: 0xA5397A,
     },
 ];
 
 pub(super) const HIGHLIGHT_COLORS: [Swatch; 8] = [
     Swatch {
-        name: "Kobi red",
+        name: || tr("composer.format.color.kobi_red"),
         color: 0xDF9299,
     },
     Swatch {
-        name: "Rose bud",
+        name: || tr("composer.format.color.rose_bud"),
         color: 0xF4A593,
     },
     Swatch {
-        name: "Goldenrod",
+        name: || tr("composer.format.color.goldenrod"),
         color: 0xFDD472,
     },
     Swatch {
-        name: "Primrose",
+        name: || tr("composer.format.color.primrose"),
         color: 0xE5F18F,
     },
     Swatch {
-        name: "Mantis",
+        name: || tr("composer.format.color.mantis"),
         color: 0x82CDA8,
     },
     Swatch {
-        name: "Regent St. blue",
+        name: || tr("composer.format.color.regent_st_blue"),
         color: 0x9DD9DB,
     },
     Swatch {
-        name: "Periwinkle grey",
+        name: || tr("composer.format.color.periwinkle_grey"),
         color: 0xC7D4E8,
     },
     Swatch {
-        name: "Pale rose",
+        name: || tr("composer.format.color.pale_rose"),
         color: 0xEBD3E1,
     },
 ];
 
-pub(super) const PARAGRAPH_STYLES: [(Option<u8>, &str); 4] = [
-    (None, "Paragraph"),
-    (Some(1), "Heading 1"),
-    (Some(2), "Heading 2"),
-    (Some(3), "Heading 3"),
+pub(super) const PARAGRAPH_STYLES: [(Option<u8>, fn() -> String); 4] = [
+    (None, || tr("composer.format.paragraph")),
+    (Some(1), || tr("composer.format.heading_1")),
+    (Some(2), || tr("composer.format.heading_2")),
+    (Some(3), || tr("composer.format.heading_3")),
 ];
 
 /// Teams' Font size menu (`compose_font_size`): Large is `x-large`, Medium removes the size,
 /// Small is `xx-small`.
-pub(super) const FONT_SIZES: [(Option<SizeStep>, FormatButton, &str); 3] = [
-    (Some(SizeStep::Large), FormatButton::SizeLarge, "Large"),
-    (None, FormatButton::SizeNormal, "Medium"),
-    (Some(SizeStep::Small), FormatButton::SizeSmall, "Small"),
+pub(super) const FONT_SIZES: [(Option<SizeStep>, FormatButton, fn() -> String); 3] = [
+    (Some(SizeStep::Large), FormatButton::SizeLarge, || {
+        tr("composer.format.size_large")
+    }),
+    (None, FormatButton::SizeNormal, || {
+        tr("composer.format.size_medium")
+    }),
+    (Some(SizeStep::Small), FormatButton::SizeSmall, || {
+        tr("composer.format.size_small")
+    }),
 ];
 
-pub(super) fn paragraph_label(level: Option<u8>) -> &'static str {
-    PARAGRAPH_STYLES
+pub(super) fn paragraph_label(level: Option<u8>) -> String {
+    let label = PARAGRAPH_STYLES
         .iter()
         .find(|(style, _)| *style == level)
-        .map_or(PARAGRAPH_STYLES[0].1, |(_, label)| label)
+        .map_or(PARAGRAPH_STYLES[0].1, |(_, label)| *label);
+    label()
 }
 
 impl FormatPopup {
@@ -134,10 +142,10 @@ impl FormatPopup {
         }
     }
 
-    fn clear_label(self) -> &'static str {
+    fn clear_label(self) -> String {
         match self {
-            FormatPopup::FontColor => "Automatic",
-            _ => "No highlight",
+            FormatPopup::FontColor => tr("composer.format.automatic"),
+            _ => tr("composer.format.no_highlight"),
         }
     }
 
@@ -382,7 +390,7 @@ impl Composer {
                                 transparent_black()
                             })
                             .hover(|swatch| swatch.opacity(0.85))
-                            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx)),
+                            .tooltip(move |window, cx| Tooltip::new(name()).build(window, cx)),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.apply_color(popup, Some(color), window, cx)
@@ -419,7 +427,7 @@ impl Composer {
                 size.is_some() && self.format_state(*button, &selection) == FormatState::On;
             swallow_mouse_down(
                 div()
-                    .id(ElementId::Name(format!("font-size-{label}").into()))
+                    .id(ElementId::Name(format!("font-size-{button:?}").into()))
                     .px(px(MENU_ROW_PADDING_X))
                     .py(px(MENU_ROW_PADDING_Y))
                     .rounded(px(6.))
@@ -430,7 +438,7 @@ impl Composer {
                     .hover(|row| row.bg(theme::popup_hover())),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.apply_font_size(size, cx)))
-            .child(*label)
+            .child(label())
         });
         v_flex()
             .min_w(px(FONT_SIZE_MENU_WIDTH))
@@ -461,7 +469,7 @@ impl Composer {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.set_paragraph_style(level, window, cx)
                 }))
-                .child(*label)
+                .child(label())
             });
         v_flex()
             .min_w(px(MENU_WIDTH))
@@ -479,7 +487,7 @@ mod tests {
     #[test]
     fn font_sizes_read_like_teams() {
         assert_eq!(
-            FONT_SIZES.map(|(_, _, label)| label),
+            FONT_SIZES.map(|(_, _, label)| label()),
             ["Large", "Medium", "Small"]
         );
         assert_eq!(
@@ -493,13 +501,13 @@ mod tests {
         assert_eq!(FONT_COLORS.len(), 8);
         assert_eq!(HIGHLIGHT_COLORS.len(), 8);
         assert_eq!(FONT_COLORS[0].color, 0xB6424C);
-        assert_eq!(HIGHLIGHT_COLORS[2].name, "Goldenrod");
+        assert_eq!((HIGHLIGHT_COLORS[2].name)(), "Goldenrod");
     }
 
     #[test]
     fn paragraph_styles_read_like_teams() {
         assert_eq!(
-            PARAGRAPH_STYLES.map(|(_, label)| label),
+            PARAGRAPH_STYLES.map(|(_, label)| label()),
             ["Paragraph", "Heading 1", "Heading 2", "Heading 3"]
         );
         assert_eq!(paragraph_label(Some(2)), "Heading 2");

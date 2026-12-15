@@ -3,6 +3,7 @@ use gpui_kit::*;
 use teams_core::{JumpPlan, WindowDirection, WindowPage, jump_plan};
 
 use super::ConversationView;
+use crate::i18n::{tr, tr_with};
 use crate::notice::short_error;
 use crate::runtime;
 
@@ -99,9 +100,9 @@ impl ConversationView {
         let page = match result {
             Ok(Ok(page)) => page,
             Ok(Err(error)) => {
-                self.notice = Some(format!(
-                    "Could not load the message: {}",
-                    short_error(&error)
+                self.notice = Some(tr_with(
+                    "conversation.load_message_failed",
+                    &[("detail", &short_error(&error))],
                 ));
                 cx.notify();
                 return;
@@ -109,7 +110,7 @@ impl ConversationView {
             Err(_) => return,
         };
         let (Some(oldest), Some(newest)) = (page.oldest, page.newest) else {
-            self.notice = Some("Could not find the message".to_owned());
+            self.notice = Some(tr("conversation.message_not_found"));
             cx.notify();
             return;
         };
@@ -212,7 +213,10 @@ impl ConversationView {
                     _ => detached.newer_cursor = None,
                 }
                 if let Ok(Err(error)) = failure {
-                    self.notice = Some(format!("Could not load messages: {}", short_error(&error)));
+                    self.notice = Some(tr_with(
+                        "conversation.load_messages_failed",
+                        &[("detail", &short_error(&error))],
+                    ));
                 }
                 self.rebuild(false, cx);
                 return;

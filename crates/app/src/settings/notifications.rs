@@ -140,7 +140,7 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
             |settings| &mut settings.sounds.urgent_sound_type,
         ))
         .children(call_sounds)
-        .child(caption("TEAMS AND CHANNELS"))
+        .child(caption(tr("settings.caption.teams_channels")))
         .child(account_select(
             app,
             (
@@ -154,19 +154,27 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
         ))
         .child(account_select(
             app,
-            ("settings-team-mentions", "Team @mentions", ""),
+            (
+                "settings-team-mentions",
+                tr("settings.notifications.team_mentions"),
+                "",
+            ),
             &ACTIVITY_OR_OFF,
             account.team_mentions,
             ChatSettingChange::TeamMentions,
         ))
         .child(account_select(
             app,
-            ("settings-channel-mentions", "Channel @mentions", ""),
+            (
+                "settings-channel-mentions",
+                tr("settings.notifications.channel_mentions"),
+                "",
+            ),
             &ACTIVITY_OR_OFF,
             account.channel_mentions,
             ChatSettingChange::ChannelMentions,
         ))
-        .child(caption("CHAT"))
+        .child(caption(tr("settings.caption.chat")))
         .child(account_select(
             app,
             (
@@ -180,7 +188,11 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
         ))
         .child(account_select(
             app,
-            ("settings-personal-mentions", "Personal @mentions", ""),
+            (
+                "settings-personal-mentions",
+                tr("settings.notifications.personal_mentions"),
+                "",
+            ),
             &MENTIONS,
             account.personal_mentions,
             ChatSettingChange::PersonalMentions,
@@ -189,7 +201,7 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
             app,
             (
                 "settings-everyone-mentions",
-                "Everyone in chat @mentions",
+                tr("settings.notifications.everyone_mentions"),
                 "",
             ),
             &ACTIVITY_OR_OFF,
@@ -207,7 +219,7 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
             account.likes,
             ChatSettingChange::Likes,
         ))
-        .child(caption("MEETINGS AND CALLS"))
+        .child(caption(tr("settings.caption.meetings_calls")))
         .child(account_select(
             app,
             (
@@ -220,7 +232,7 @@ pub fn render(center: &Entity<NotificationCenter>, app: &Entity<AppState>, cx: &
             ChatSettingChange::MeetingChats,
         ))
         .child(hide_in_calls)
-        .child(caption("PEOPLE"))
+        .child(caption(tr("settings.caption.people")))
         .child(control_row(
             MANAGE_STATUS_NOTIFICATIONS,
             STATUS_NOTIFICATIONS_DESCRIPTION,
@@ -256,7 +268,7 @@ fn preview_toggle(app: &Entity<AppState>, on: bool) -> Stateful<Div> {
     toggle_row(
         "settings-preview",
         tr("settings.notifications.show_preview"),
-        "Off: only \"New message\"",
+        tr("settings.notifications.show_preview_detail"),
         theme::text_muted(),
         on,
     )
@@ -332,7 +344,7 @@ fn sound_row(
             .items_center()
             .child(select(id, current.label(), !enabled, choices))
             .child(
-                text_button(preview_id, "Preview").on_click(move |_, _, cx| {
+                text_button(preview_id, tr("settings.sound_preview")).on_click(move |_, _, cx| {
                     preview_center.update(cx, |center, cx| {
                         center.preview_sound(current.file_name(), cx)
                     })

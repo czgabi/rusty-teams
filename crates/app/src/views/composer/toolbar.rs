@@ -11,6 +11,7 @@ use super::super::actions::OpenSwitcher;
 use super::super::format_toolbar::{self, ButtonState, FormatButton};
 use super::format_menus::{FormatPopup, paragraph_label};
 use super::table::TableLineMenu;
+use crate::i18n::tr;
 use crate::theme::{self};
 use gpui_kit::component::{
     h_flex,
@@ -316,7 +317,7 @@ impl Composer {
             .unwrap_or_default();
         let field = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Paste or type a link")
+                .placeholder(tr("composer.format.link_placeholder"))
                 .default_value(prefill)
         });
         field.update(cx, |state, cx| {

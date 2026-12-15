@@ -1,3 +1,4 @@
+use app_base::status_choice::choice_text;
 use chrono::{Local, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -18,7 +19,7 @@ use crate::data::{Person, PresenceKind};
 use crate::i18n::tr;
 use crate::notify::pause;
 use crate::own_status::{
-    STATUS_CHOICES, STATUS_DURATIONS, StateSummary, StatusDuration, choice_label, duration_target,
+    STATUS_CHOICES, STATUS_DURATIONS, StateSummary, StatusDuration, duration_target,
     presence_kind_for, state_summary, work_location_label,
 };
 use crate::settings_section::SettingsSection;
@@ -309,7 +310,7 @@ fn pause_item(
             let app = app.clone();
             let duration = *duration;
             menu.item(
-                PopupMenuItem::new(duration.label()).on_click(move |_, _, cx| {
+                PopupMenuItem::new(duration.text()).on_click(move |_, _, cx| {
                     let until = duration.expires_at(Local::now());
                     app.update(cx, |state, cx| state.pause_notifications(until, cx));
                 }),
@@ -494,7 +495,7 @@ fn state_menu(
     for kind in STATUS_CHOICES {
         let app = context.app.clone();
         popup = popup.item(
-            PopupMenuItem::new(choice_label(kind))
+            PopupMenuItem::new(choice_text(kind))
                 .icon(status_icon(presence_kind_for(kind)))
                 .checked(current == Some(kind))
                 .on_click(move |_, _, cx| {
@@ -536,7 +537,7 @@ fn duration_item(
     duration: StatusDuration,
 ) -> PopupMenuItem {
     let app = app.clone();
-    PopupMenuItem::new(duration.label())
+    PopupMenuItem::new(duration.text())
         .disabled(target.is_none())
         .on_click(move |_, _, cx| {
             let Some(kind) = target else {
