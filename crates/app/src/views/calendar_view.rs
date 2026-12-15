@@ -808,18 +808,7 @@ impl CalendarView {
                     PopupMenuItem::new(tr("calendar.view.new_meeting"))
                         .icon(IconName::Plus)
                         .on_click(move |_, window, cx| {
-                            let picked = view
-                                .update(cx, |view, cx| {
-                                    let picked = view.slot_selection;
-                                    view.clear_slot_selection(cx);
-                                    picked
-                                })
-                                .ok()
-                                .flatten();
-                            match picked {
-                                Some(picked) => open_meeting_for(state.clone(), picked, window, cx),
-                                None => open_new_meeting(state.clone(), window, cx),
-                            }
+                            open_meeting_for_selection(&view, state.clone(), window, cx)
                         }),
                 )
             })
@@ -870,6 +859,7 @@ impl CalendarView {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn header(
         &self,
         start: NaiveDate,
@@ -878,7 +868,9 @@ impl CalendarView {
         layout: &WeekLayout,
         compact: bool,
         labels: HeaderLabels,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
+        let new_view = cx.entity().downgrade();
         let span_state = self.state.clone();
         let label = |key: &'static str| labels.primary.then(|| tr(key));
         let secondary = |key: &'static str| labels.secondary.then(|| tr(key));
@@ -1026,7 +1018,9 @@ impl CalendarView {
                         button.label(text)
                     })
                     .tooltip(tr("calendar.view.new_meeting"))
-                    .on_click(move |_, window, cx| open_new_meeting(new_state.clone(), window, cx)),
+                    .on_click(move |_, window, cx| {
+                        open_meeting_for_selection(&new_view, new_state.clone(), window, cx)
+                    }),
             )
     }
 
@@ -1548,6 +1542,27 @@ fn open_meeting_for(
     open_new_meeting_at(state, form.date, form.start, form.end, window, cx);
 }
 
+/// New meeting for the block picked on the grid, or for the next free half hour without one.
+fn open_meeting_for_selection(
+    view: &WeakEntity<CalendarView>,
+    state: Entity<AppState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let picked = view
+        .update(cx, |view, cx| {
+            let picked = view.slot_selection;
+            view.clear_slot_selection(cx);
+            picked
+        })
+        .ok()
+        .flatten();
+    match picked {
+        Some(picked) => open_meeting_for(state, picked, window, cx),
+        None => open_new_meeting(state, window, cx),
+    }
+}
+
 /// Loading line and one notice per failed source, under the calendar header.
 fn load_notices(
     state: &Entity<AppState>,
@@ -1817,7 +1832,7 @@ impl Render for CalendarView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.header(start, span, &dates, &layout, compact, labels))
+                    .child(self.header(start, span, &dates, &layout, compact, labels, cx))
                     .children(load_notices(&self.state, &failures, loading))
                     .children(meeting_proposal_cards(cx))
                     .map(|calendar| {
