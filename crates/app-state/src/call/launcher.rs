@@ -10,7 +10,7 @@ use calling::{
     CallUpdate, DefaultBackground, DeviceChoice, EndReason, EngineConfig, EngineEvent,
     MeetingTarget, MicSettings, call_channel,
 };
-use chatsvc::{SaveError, SeenEvent};
+use chatsvc::{SaveError, SeenEvent, WantedEvent};
 use session::{Session, SessionConfig, Transport};
 
 use super::schedule::{MeetingDraft, attendee_for};
@@ -286,9 +286,7 @@ impl CallLauncher {
 
     pub async fn event_for_edit(
         &self,
-        event_id: &str,
-        ical_uid: Option<&str>,
-        occurrence_start: Option<chrono::DateTime<chrono::Utc>>,
+        wanted: &WantedEvent,
     ) -> Result<(SeenEvent, Option<SeenEvent>), String> {
         let session = self
             .ready_engine()
@@ -296,7 +294,7 @@ impl CallLauncher {
             .ok_or_else(|| not_ready())?
             .session();
         chatsvc::Calendar::new(&session)
-            .event_for_edit(event_id, ical_uid, occurrence_start)
+            .event_for_edit(wanted)
             .await
             .map_err(|error| error.to_string())
     }
@@ -304,6 +302,7 @@ impl CallLauncher {
     pub async fn save_meeting_edit(
         &self,
         seen: &SeenEvent,
+        reference: &SeenEvent,
         original: MeetingDraft,
         edited: MeetingDraft,
     ) -> Result<(), SaveError> {
@@ -321,7 +320,7 @@ impl CallLauncher {
             .ok_or_else(|| SaveError::Refused(not_ready()))?
             .session();
         chatsvc::Calendar::new(&session)
-            .save_edit(seen, &original, &edited)
+            .save_edit(seen, reference, &original, &edited)
             .await
     }
 

@@ -202,16 +202,15 @@ impl AppState {
     /// Runs a calendar write for a signed-in, writable account (`read_only_key` names the locale
     /// message for read-only mode). The calendar reloads afterwards even when the write failed:
     /// the event may have changed elsewhere, or the change may have arrived after all.
-    pub(super) fn spawn_calendar_write<Write, Done, Failure>(
+    pub(super) fn spawn_calendar_write<Write, Done>(
         &mut self,
         read_only_key: &str,
         write: Write,
         cx: &mut Context<Self>,
-    ) -> oneshot::Receiver<Result<(), Failure>>
+    ) -> oneshot::Receiver<Result<(), SaveFailure>>
     where
         Write: FnOnce(Arc<CallLauncher>) -> Done,
-        Done: Future<Output = Result<(), Failure>> + Send + 'static,
-        Failure: From<String> + Send + 'static,
+        Done: Future<Output = Result<(), SaveFailure>> + Send + 'static,
     {
         let (sender, receiver) = oneshot::channel();
         if self.mode.read_only {
@@ -227,7 +226,7 @@ impl AppState {
         let written = runtime::spawn(write(launcher));
         cx.spawn(async move |this, cx| {
             let outcome = written.await.unwrap_or_else(|_| {
-                Err(app_base::ui_locale::tr("calls.meeting.err_cancelled").into())
+                Err(chatsvc::SaveError::Unclear("task lost".to_owned()).into())
             });
             this.update(cx, |state, cx| state.refresh_calendar(cx)).ok();
             let _ = sender.send(outcome);

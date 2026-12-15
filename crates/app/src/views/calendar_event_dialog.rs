@@ -692,8 +692,12 @@ impl EventPeek {
                         });
                         this.update_in(cx, |peek, window, cx| match outcome {
                             Ok(loaded) => {
-                                open_edit(state.clone(), loaded, window, cx);
+                                // Closing gives the focus back, so the next dialog opens after it.
                                 peek.close(cx);
+                                let state = state.clone();
+                                window.defer(cx, move |window, cx| {
+                                    open_edit(state, loaded, window, cx)
+                                });
                             }
                             Err(message) => {
                                 state.update(cx, |state, cx| state.raise_notice(message, None, cx))

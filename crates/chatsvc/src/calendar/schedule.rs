@@ -579,24 +579,36 @@ impl<T: CardTransport> Calendar<T> {
         Err(api_error(retried, &event_item_url(&graph_id)))
     }
 
-    /// Sends the change once, to exactly this id.
-    pub(super) async fn update_event(&self, event_id: &str, patch: Value) -> Result<()> {
+    /// Sends the change once, to exactly this id. With an `etag` the server refuses it when the
+    /// event is no longer that version.
+    pub(super) async fn update_event(
+        &self,
+        event_id: &str,
+        etag: Option<String>,
+        patch: Value,
+    ) -> Result<()> {
         if patch.as_object().is_some_and(|fields| fields.is_empty()) {
             return Ok(());
         }
-        let answer = self.send_update(event_id, patch).await?;
+        let answer = self.send_update(event_id, etag, patch).await?;
         if answer.is_success() {
             return Ok(());
         }
         Err(api_error(answer, &event_item_url(event_id)))
     }
 
-    async fn send_update(&self, event_id: &str, patch: Value) -> Result<session::ApiResponse> {
+    async fn send_update(
+        &self,
+        event_id: &str,
+        etag: Option<String>,
+        patch: Value,
+    ) -> Result<session::ApiResponse> {
+        let mut request = Request::with_body(Method::Patch, &event_item_url(event_id), patch);
+        if let Some(etag) = etag {
+            request.headers.push(("If-Match".to_owned(), etag));
+        }
         self.transport
-            .send(
-                Request::with_body(Method::Patch, &event_item_url(event_id), patch),
-                Scope::graph(CALENDARS_SCOPE),
-            )
+            .send(request, Scope::graph(CALENDARS_SCOPE))
             .await
     }
 
@@ -1096,10 +1108,13 @@ mod tests {
     #[tokio::test]
     async fn update_event_sends_a_graph_patch_and_skips_an_empty_one() {
         let calendar = Calendar::with_transport(Scripted::new(vec![(200, json!({}))]), "emea");
-        calendar.update_event("AAMk=", json!({})).await.unwrap();
+        calendar
+            .update_event("AAMk=", None, json!({}))
+            .await
+            .unwrap();
         assert!(calendar.transport.sent.lock().unwrap().is_empty());
         calendar
-            .update_event("AAMk=", json!({"subject": "New"}))
+            .update_event("AAMk=", None, json!({"subject": "New"}))
             .await
             .unwrap();
         let sent = calendar.transport.sent.lock().unwrap();

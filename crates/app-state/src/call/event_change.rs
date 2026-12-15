@@ -13,7 +13,7 @@ use crate::app_state::AppState;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveFailure {
     pub message: String,
-    /// Nothing was saved and the event is still the one shown, so the same change may go again.
+    /// The same request may be sent again.
     pub retry: bool,
 }
 
@@ -103,12 +103,10 @@ pub struct EventChange {
 
 #[derive(Debug, Clone)]
 enum ChangeTarget {
-    Event(String),
+    /// One event, while it is still at its old time: a reload may bring the new one first.
+    Event { id: String, start: DateTime<Utc> },
     /// The events of a series at its old time of day; ones moved on their own are left alone.
-    Series {
-        master_id: String,
-        time: NaiveTime,
-    },
+    Series { master_id: String, time: NaiveTime },
 }
 
 #[derive(Debug, Clone)]
@@ -120,7 +118,8 @@ struct ChangedContent {
 
 impl EventChange {
     pub fn of_event(event_id: &str, change: &EventMove) -> Self {
-        Self::new(ChangeTarget::Event(event_id.to_owned()), change)
+        let (id, start) = (event_id.to_owned(), change.old.0);
+        Self::new(ChangeTarget::Event { id, start }, change)
     }
 
     pub fn of_series(master_id: &str, change: &EventMove) -> Self {
@@ -149,7 +148,7 @@ impl EventChange {
 
     fn concerns(&self, event: &CalendarEvent) -> bool {
         match &self.target {
-            ChangeTarget::Event(id) => event.object_id == *id,
+            ChangeTarget::Event { id, start } => event.object_id == *id && event.start == *start,
             ChangeTarget::Series { master_id, time } => {
                 event.series_master_id.as_ref() == Some(master_id)
                     && event.start.with_timezone(&Local).time() == *time

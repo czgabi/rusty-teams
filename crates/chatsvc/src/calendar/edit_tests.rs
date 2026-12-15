@@ -107,6 +107,14 @@ fn seen(entry: Value) -> SeenEvent {
     SeenEvent::parse(entry).unwrap()
 }
 
+fn wanted(id: &str, ical_uid: Option<&str>) -> WantedEvent {
+    WantedEvent {
+        id: id.into(),
+        ical_uid: ical_uid.map(str::to_owned),
+        ..Default::default()
+    }
+}
+
 fn series_answers() -> Vec<(u16, Value)> {
     vec![
         (200, occurrence()),
@@ -361,13 +369,27 @@ async fn a_server_that_ignores_the_zone_header_stops_the_write() {
 
 #[tokio::test]
 async fn reading_an_occurrence_also_reads_its_series() {
-    let calendar = calendar(vec![(200, occurrence()), (200, master())]);
+    let own_changes = json!({
+        "id": "master",
+        "cancelledOccurrences": ["OID.master.2026-12-24"],
+        "exceptionOccurrences": [{"id": "moved", "occurrenceId": "OID.master.2026-12-17"}],
+    });
+    let calendar = calendar(vec![
+        (200, occurrence()),
+        (200, master()),
+        (200, own_changes),
+    ]);
     let (event, series) = calendar
-        .event_for_edit("occurrence", None, None)
+        .event_for_edit(&wanted("occurrence", None))
         .await
         .unwrap();
     assert_eq!(event.kind, EditKind::Occurrence);
-    assert_eq!(series.unwrap().id, "master");
+    let series = series.unwrap();
+    assert_eq!(series.id, "master");
+    assert_eq!(
+        series.own_changes,
+        Some(vec![at(12, 17, 0, 0).date(), at(12, 24, 0, 0).date()])
+    );
 }
 
 #[tokio::test]
@@ -380,13 +402,18 @@ async fn a_uid_lookup_never_opens_a_series() {
             (200, found),
         ]);
         let read = calendar
-            .event_for_edit("list-id", Some("uid-1"), None)
+            .event_for_edit(&wanted("list-id", Some("uid-1")))
             .await;
         assert_eq!(read.is_ok(), allowed);
     }
     // A master id in the list must not turn "this event" into the whole series.
     let calendar = calendar(vec![(200, master())]);
-    assert!(calendar.event_for_edit("master", None, None).await.is_err());
+    assert!(
+        calendar
+            .event_for_edit(&wanted("master", None))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -401,15 +428,20 @@ async fn an_occurrence_graph_does_not_know_is_found_in_its_series_by_its_start()
         ),
         (200, occurrence()),
         (200, master()),
+        (500, json!({})),
     ]);
-    let (event, _) = calendar
-        .event_for_edit("list-id", Some("uid-1"), Some(utc(12, 15, 7, 30)))
+    let (event, series) = calendar
+        .event_for_edit(&WantedEvent {
+            occurrence_start: Some(utc(12, 15, 7, 30)),
+            ..wanted("list-id", Some("uid-1"))
+        })
         .await
         .unwrap();
     assert_eq!(
         (event.id.as_str(), event.kind),
         ("occurrence", EditKind::Occurrence)
     );
+    assert_eq!(series.unwrap().own_changes, None);
     let sent = calendar.transport.sent.lock().unwrap();
     assert!(
         sent[2]
@@ -468,7 +500,7 @@ async fn the_series_form_writes_the_length_in_the_series_zone() {
         ..form(at(7, 6, 8, 30), 30, 2)
     };
     calendar
-        .save_edit(&seen(master()), &original, &edited)
+        .save_edit(&seen(master()), &seen(master()), &original, &edited)
         .await
         .unwrap();
     assert_eq!(
@@ -493,7 +525,7 @@ async fn a_new_title_for_the_series_leaves_its_times_alone() {
         ..original.clone()
     };
     calendar
-        .save_edit(&seen(master()), &original, &edited)
+        .save_edit(&seen(master()), &seen(master()), &original, &edited)
         .await
         .unwrap();
     assert_eq!(patches(&calendar)[0].1, json!({"subject": "Plan"}));
@@ -515,7 +547,12 @@ async fn an_event_that_starts_to_repeat_gets_its_times_in_a_real_zone() {
         ..form(at(12, 15, 9, 0), 15, 1)
     };
     calendar
-        .save_edit(&seen(single.clone()), &original, &edited)
+        .save_edit(
+            &seen(single.clone()),
+            &seen(single.clone()),
+            &original,
+            &edited,
+        )
         .await
         .unwrap();
     let patch = &patches(&calendar)[0].1;
@@ -533,7 +570,12 @@ async fn an_event_that_starts_to_repeat_gets_its_times_in_a_real_zone() {
         ..edited
     };
     let result = calendar
-        .save_edit(&seen(single), &original, &without_zone)
+        .save_edit(
+            &seen(single.clone()),
+            &seen(single),
+            &original,
+            &without_zone,
+        )
         .await;
     assert_eq!(result, Err(SaveError::TimeZone));
     assert!(patches(&calendar).is_empty());
@@ -565,4 +607,68 @@ fn the_form_starts_from_what_the_server_has() {
     assert_eq!(stale.show_as, ShowAs::Free);
     assert_eq!(stale.body_html, None);
     assert!(stale.series);
+}
+
+#[tokio::test]
+async fn the_series_form_counts_from_the_occurrence_it_was_opened_on() {
+    let calendar = calendar(vec![
+        (200, master()),
+        (200, occurrence()),
+        (200, wall("master", "2026-07-06T08:30:00", BERLIN)),
+        (200, wall("occurrence", "2026-12-15T08:30:00", BERLIN)),
+        (200, json!({})),
+    ]);
+    calendar
+        .save_edit(
+            &seen(master()),
+            &seen(occurrence()),
+            &form(at(12, 15, 8, 30), 15, 1),
+            &form(at(12, 15, 9, 0), 15, 1),
+        )
+        .await
+        .unwrap();
+    let (id, patch) = &patches(&calendar)[0];
+    assert_eq!(id, "master");
+    assert_eq!(
+        patch["start"],
+        json!({"dateTime": "2026-07-06T09:00:00", "timeZone": BERLIN})
+    );
+}
+
+#[tokio::test]
+async fn the_write_names_the_version_it_was_checked_against() {
+    let mut tagged = occurrence();
+    tagged["@odata.etag"] = json!("tag-1");
+    let calendar = calendar(vec![(200, tagged), (412, json!({}))]);
+    let result = calendar
+        .change_time(&seen(occurrence()), utc(12, 15, 8, 0), utc(12, 15, 8, 15))
+        .await;
+    assert_eq!(result, Err(SaveError::Changed));
+    let sent = calendar.transport.sent.lock().unwrap();
+    assert_eq!(
+        sent[1].headers,
+        [("If-Match".to_owned(), "tag-1".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_text_changed_elsewhere_only_blocks_an_edit_of_the_text() {
+    let mut rewritten = master();
+    rewritten["body"]["content"] = json!("<div>New</div>");
+    let original = form(at(7, 6, 8, 30), 15, 2);
+    let details = NewEvent {
+        details: "Mine".into(),
+        ..original.clone()
+    };
+    let title = NewEvent {
+        subject: "Plan".into(),
+        ..original.clone()
+    };
+    for (edited, expected) in [(details, Err(SaveError::Changed)), (title, Ok(()))] {
+        let calendar = calendar(vec![(200, rewritten.clone()), (200, json!({}))]);
+        let result = calendar
+            .save_edit(&seen(master()), &seen(master()), &original, &edited)
+            .await;
+        assert_eq!(result, expected);
+    }
 }

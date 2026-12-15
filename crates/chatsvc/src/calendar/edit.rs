@@ -23,6 +23,9 @@ const MICROSOFT_ZONE_PREFIX: &str = "tzone://";
 const MICROSOFT_UTC: &str = "tzone://Microsoft/Utc";
 const UTC_ZONE: &str = "UTC";
 const REQUEST_TIMEOUT: u16 = 408;
+const PRECONDITION_FAILED: u16 = 412;
+/// Only a read of one series master returns these.
+const OWN_CHANGES_QUERY: &str = "$select=id,start,occurrenceId,exceptionOccurrences,cancelledOccurrences&$expand=exceptionOccurrences";
 const INSTANCE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,16 @@ pub enum EditKind {
     Exception,
     /// The series master: an edit of it changes every occurrence.
     Series,
+}
+
+/// An event of the calendar list that the user wants to change.
+#[derive(Debug, Clone, Default)]
+pub struct WantedEvent {
+    pub id: String,
+    pub ical_uid: Option<String>,
+    pub series_master_id: Option<String>,
+    /// Set for an event of a series.
+    pub occurrence_start: Option<DateTime<Utc>>,
 }
 
 /// An event as Graph had it when the user started to change it.
@@ -47,6 +60,9 @@ pub struct SeenEvent {
     pub editable: bool,
     /// People or rooms besides the organizer, who get an update when it changes.
     pub invites: bool,
+    /// Days of a series whose event was changed or deleted on its own, as far as known. A new
+    /// series time can undo those changes.
+    pub own_changes: Option<Vec<NaiveDate>>,
     entry: Value,
 }
 
@@ -133,6 +149,7 @@ impl SeenEvent {
                 && flag("isCancelled") == Some(false)
                 && flag("isAllDay") == Some(false),
             invites: !attendee_keys(&entry).is_empty(),
+            own_changes: None,
             entry,
         })
     }
@@ -168,11 +185,16 @@ impl SeenEvent {
             && attendee_keys(&self.entry) == attendee_keys(&other.entry)
     }
 
-    /// [`Self::same_plan`], and the same text and status too, which the form also writes.
-    fn same_content(&self, other: &SeenEvent) -> bool {
-        self.same_plan(other)
-            && self.entry.get("showAs") == other.entry.get("showAs")
-            && self.entry.pointer("/body/content") == other.entry.pointer("/body/content")
+    /// Whether text and status, as far as `patch` writes them, are still those of `other`.
+    fn same_content(&self, other: &SeenEvent, patch: &Value) -> bool {
+        ["body", "showAs"]
+            .into_iter()
+            .all(|key| patch.get(key).is_none() || self.entry.get(key) == other.entry.get(key))
+    }
+
+    /// A series that keeps its UTC hour, so its clock time shifts with daylight saving.
+    pub fn repeats_in_utc(&self) -> bool {
+        self.kind == EditKind::Series && self.time_zone().as_deref() == Some(UTC_ZONE)
     }
 
     /// The zone the event's time repeats in, as a name Graph takes back.
@@ -218,6 +240,28 @@ fn series_times(
     Ok((new_start, new_start + (end - start)))
 }
 
+/// The day in an occurrence id, `OID.<series id>.2026-12-15`.
+fn occurrence_day(occurrence_id: &str) -> Option<NaiveDate> {
+    occurrence_id.rsplit('.').next()?.parse().ok()
+}
+
+fn own_changes(entry: &Value) -> Option<Vec<NaiveDate>> {
+    let cancelled = entry.get("cancelledOccurrences")?.as_array()?;
+    let changed = entry.get("exceptionOccurrences")?.as_array()?;
+    let mut days = cancelled
+        .iter()
+        .map(|id| occurrence_day(id.as_str()?))
+        .chain(
+            changed
+                .iter()
+                .map(|event| occurrence_day(event.get("occurrenceId")?.as_str()?)),
+        )
+        .collect::<Option<Vec<_>>>()?;
+    days.sort_unstable();
+    days.dedup();
+    Some(days)
+}
+
 fn zoned(time: NaiveDateTime, zone: &str) -> Value {
     json!({"dateTime": time.format(GRAPH_TIME_FORMAT).to_string(), "timeZone": zone})
 }
@@ -240,6 +284,8 @@ fn write_failure(error: &Error) -> SaveError {
         Error::Session(session::Error::Api { status, body, .. }) => {
             if body.pointer("/error/code").and_then(Value::as_str) == Some(CROSSING_CODE) {
                 SaveError::Neighbour
+            } else if *status == PRECONDITION_FAILED {
+                SaveError::Changed
             } else if (400..500).contains(status) && *status != REQUEST_TIMEOUT {
                 SaveError::Refused(message)
             } else {
@@ -292,12 +338,11 @@ impl<T: CardTransport> Calendar<T> {
             .ok_or_else(|| Error::UnexpectedAnswer("event without times or type".to_owned()))
     }
 
-    /// Graph's id of the occurrence starting at `start`, in the series `ical_uid` names.
-    async fn occurrence_id(&self, ical_uid: &str, start: DateTime<Utc>) -> Result<String> {
-        let master = self.graph_event_id(ical_uid).await?;
+    /// Graph's id of the occurrence starting at `start` in the series `master`.
+    async fn occurrence_id(&self, master: &str, start: DateTime<Utc>) -> Result<String> {
         let url = format!(
             "{}/instances?startDateTime={}&endDateTime={}&$select=id,start",
-            event_item_url(&master),
+            event_item_url(master),
             encode(&start.format(INSTANCE_TIME_FORMAT).to_string()),
             encode(
                 &(start + Duration::minutes(1))
@@ -322,40 +367,50 @@ impl<T: CardTransport> Calendar<T> {
         }
     }
 
+    /// The event `wanted` means, when Graph does not know the id the calendar has for it.
+    async fn looked_up(&self, wanted: &WantedEvent) -> Result<SeenEvent> {
+        let id = match (wanted.occurrence_start, &wanted.series_master_id) {
+            (Some(start), Some(master)) => self.occurrence_id(master, start).await?,
+            (start, _) => {
+                let uid = wanted.ical_uid.as_deref().ok_or_else(|| {
+                    Error::UnexpectedAnswer("the event is not in the Outlook calendar".to_owned())
+                })?;
+                let found = self.graph_event_id(uid).await?;
+                match start {
+                    Some(start) => self.occurrence_id(&found, start).await?,
+                    None => found,
+                }
+            }
+        };
+        self.seen_event(&id).await
+    }
+
     /// The event as it is now and, for an occurrence, its series.
-    ///
-    /// `ical_uid` finds an id Graph does not know. The uid of an occurrence belongs to its whole
-    /// series, so such an event is looked up by `occurrence_start` too.
     pub async fn event_for_edit(
         &self,
-        event_id: &str,
-        ical_uid: Option<&str>,
-        occurrence_start: Option<DateTime<Utc>>,
+        wanted: &WantedEvent,
     ) -> Result<(SeenEvent, Option<SeenEvent>)> {
-        let event = match (self.seen_event(event_id).await, ical_uid) {
-            (
-                Err(Error::Session(session::Error::Api {
-                    status: NOT_FOUND, ..
-                })),
-                Some(uid),
-            ) => {
-                let found = match occurrence_start {
-                    Some(start) => self.occurrence_id(uid, start).await?,
-                    None => self.graph_event_id(uid).await?,
-                };
-                self.seen_event(&found).await?
-            }
-            (read, _) => read?,
+        let event = match self.seen_event(&wanted.id).await {
+            Err(Error::Session(session::Error::Api {
+                status: NOT_FOUND, ..
+            })) => self.looked_up(wanted).await?,
+            read => read?,
         };
         let master = match (event.kind, &event.series_master_id) {
             (EditKind::Single, _) => None,
             (EditKind::Occurrence | EditKind::Exception, Some(master_id)) => {
-                let master = self.seen_event(master_id).await?;
+                let mut master = self.seen_event(master_id).await?;
                 if master.kind != EditKind::Series {
                     return Err(Error::UnexpectedAnswer(
                         "the series id is not a series".to_owned(),
                     ));
                 }
+                let url = format!("{}?{OWN_CHANGES_QUERY}", event_item_url(master_id));
+                // Without it the dialog warns in general instead of naming the days.
+                master.own_changes = match self.get_graph(url, None).await {
+                    Ok(entry) => own_changes(&entry),
+                    Err(_) => None,
+                };
                 Some(master)
             }
             // A change of this id would reach every occurrence without asking.
@@ -382,11 +437,7 @@ impl<T: CardTransport> Calendar<T> {
         }
     }
 
-    async fn unchanged(
-        &self,
-        seen: &SeenEvent,
-        same: fn(&SeenEvent, &SeenEvent) -> bool,
-    ) -> std::result::Result<SeenEvent, SaveError> {
+    async fn unchanged(&self, seen: &SeenEvent) -> std::result::Result<SeenEvent, SaveError> {
         let current = match self.seen_event(&seen.id).await {
             Ok(current) => current,
             // Deleted since the user saw it.
@@ -400,16 +451,21 @@ impl<T: CardTransport> Calendar<T> {
         if !current.editable {
             return Err(SaveError::NotOwn);
         }
-        if !same(&current, seen) {
+        if !current.same_plan(seen) {
             return Err(SaveError::Changed);
         }
         Ok(current)
     }
 
-    async fn write(&self, event_id: &str, patch: Value) -> std::result::Result<(), SaveError> {
-        self.update_event(event_id, patch)
-            .await
-            .map_err(|error| write_failure(&error))
+    /// Sends the change once, for the version of the event that `current` was read as.
+    async fn write(&self, current: &SeenEvent, patch: Value) -> std::result::Result<(), SaveError> {
+        self.update_event(
+            &current.id,
+            super::text(&current.entry, "@odata.etag"),
+            patch,
+        )
+        .await
+        .map_err(|error| write_failure(&error))
     }
 
     /// Moves or resizes one event. An occurrence changes alone.
@@ -425,9 +481,9 @@ impl<T: CardTransport> Calendar<T> {
         if (start, end) == (seen.start, seen.end) {
             return Ok(());
         }
-        self.unchanged(seen, SeenEvent::same_plan).await?;
+        let current = self.unchanged(seen).await?;
         self.write(
-            &seen.id,
+            &current,
             json!({"start": utc_time(start), "end": utc_time(end)}),
         )
         .await
@@ -448,10 +504,10 @@ impl<T: CardTransport> Calendar<T> {
         if (start, end) == (seen.start, seen.end) {
             return Ok(());
         }
-        self.unchanged(seen, SeenEvent::same_plan).await?;
-        let current = self.unchanged(master, SeenEvent::same_plan).await?;
+        self.unchanged(seen).await?;
+        let current = self.unchanged(master).await?;
         let patch = self.series_time_patch(seen, &current, start, end).await?;
-        self.write(&master.id, patch).await
+        self.write(&current, patch).await
     }
 
     /// `start` and `end` of the series master, in the zone it repeats in: a UTC time would keep its
@@ -481,18 +537,23 @@ impl<T: CardTransport> Calendar<T> {
         Ok(json!({"start": zoned(new_start, &zone), "end": zoned(new_end, &zone)}))
     }
 
-    /// Saves the meeting form: only what differs between `original` and `edited`.
+    /// Saves the meeting form: only what differs between `original` and `edited`. `reference` is
+    /// the event whose times the form showed, for a series the occurrence the user opened.
     pub async fn save_edit(
         &self,
         seen: &SeenEvent,
+        reference: &SeenEvent,
         original: &NewEvent,
         edited: &NewEvent,
     ) -> std::result::Result<(), SaveError> {
         if original == edited {
             return Ok(());
         }
-        let current = self.unchanged(seen, SeenEvent::same_content).await?;
+        let current = self.unchanged(seen).await?;
         let mut patch = event_update_body(original, edited, &current.entry);
+        if !current.same_content(seen, &patch) {
+            return Err(SaveError::Changed);
+        }
         let moved = patch.get("start").is_some();
         match seen.kind {
             EditKind::Series => {
@@ -502,8 +563,11 @@ impl<T: CardTransport> Calendar<T> {
                     if !same_clock_shift(original, edited) {
                         return Err(SaveError::ClockChange);
                     }
+                    if reference.id != seen.id {
+                        self.unchanged(reference).await?;
+                    }
                     let times = self
-                        .series_time_patch(&current, &current, edited.start, edited.end)
+                        .series_time_patch(reference, &current, edited.start, edited.end)
                         .await?;
                     patch["start"] = times["start"].clone();
                     patch["end"] = times["end"].clone();
@@ -520,7 +584,7 @@ impl<T: CardTransport> Calendar<T> {
             }
             EditKind::Single => {}
         }
-        self.write(&seen.id, patch).await
+        self.write(&current, patch).await
     }
 
     /// The zone a single event starts to repeat in: one that shows the event at the same wall clock
@@ -533,12 +597,15 @@ impl<T: CardTransport> Calendar<T> {
     ) -> std::result::Result<String, SaveError> {
         // An event last moved by a UTC write says UTC, which would repeat at a fixed UTC hour.
         let own = current.time_zone().filter(|zone| zone != UTC_ZONE);
+        let mut problem = SaveError::TimeZone;
         for zone in edited.time_zone_name.clone().into_iter().chain(own) {
-            if self.start_in(&current.id, &zone).await == Ok(original.local_start) {
-                return Ok(zone);
+            match self.start_in(&current.id, &zone).await {
+                Ok(start) if start == original.local_start => return Ok(zone),
+                Ok(_) => {}
+                Err(error) => problem = error,
             }
         }
-        Err(SaveError::TimeZone)
+        Err(problem)
     }
 }
 

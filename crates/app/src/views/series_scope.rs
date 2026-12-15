@@ -2,7 +2,8 @@
 
 use std::rc::Rc;
 
-use chrono::Local;
+use app_base::format::date_label;
+use chrono::{Local, NaiveDate};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::radio::Radio;
@@ -12,19 +13,59 @@ use gpui_kit::*;
 
 use super::new_meeting_dialog::open_edit_meeting;
 use crate::app_state::AppState;
-use crate::call::{EditScope, LoadedEdit, can_edit};
-use crate::i18n::tr;
+use crate::call::{EditScope, EditSubject, LoadedEdit, can_edit};
+use crate::i18n::{tr, tr_with};
 use crate::theme;
 
 const DIALOG_WIDTH: f32 = 400.;
 const OPTION_GAP: f32 = 8.;
 const NOTE_SIZE: f32 = 12.;
+const NAMED_DAYS: usize = 4;
 
 pub(super) fn note(text: String) -> Div {
     div()
         .text_size(px(NOTE_SIZE))
         .text_color(theme::text_muted())
         .child(text)
+}
+
+/// What a new time does to the rest of a series beyond the obvious.
+pub(super) fn series_warnings(series: &EditSubject) -> Div {
+    let days = match series.own_changes.as_deref() {
+        Some([]) => None,
+        Some(days) => {
+            let dates = day_list(days, Local::now().date_naive());
+            let text = tr_with("calls.meeting.series_reset_days", &[("dates", &dates)]);
+            Some(note(text).text_color(theme::red_soft()))
+        }
+        None => Some(note(tr("calls.meeting.series_reset"))),
+    };
+    v_flex()
+        .gap(px(OPTION_GAP))
+        .children(days)
+        .when(series.repeats_in_utc, |notes| {
+            notes.child(note(tr("calls.meeting.series_in_utc")))
+        })
+}
+
+/// The next days first, then the latest past ones, and how many more there are.
+fn day_list(days: &[NaiveDate], today: NaiveDate) -> String {
+    let coming = days.iter().filter(|day| **day >= today);
+    let past = days.iter().rev().filter(|day| **day < today);
+    let named: Vec<String> = coming
+        .chain(past)
+        .take(NAMED_DAYS)
+        .map(|day| date_label(*day))
+        .collect();
+    let list = named.join(", ");
+    if days.len() <= NAMED_DAYS {
+        return list;
+    }
+    let more = (days.len() - NAMED_DAYS).to_string();
+    format!(
+        "{list} {}",
+        tr_with("calendar.view.more", &[("count", &more)])
+    )
 }
 
 /// `series_problem` says why the whole series is not available for this change.
@@ -74,15 +115,7 @@ pub fn open_edit(state: Entity<AppState>, loaded: LoadedEdit, window: &mut Windo
     window.open_dialog(cx, move |dialog: Dialog, _, cx| {
         let chosen = scope.clone();
         let current = *scope.read(cx);
-        let confirm = {
-            let (state, loaded, scope) = (state.clone(), loaded.clone(), scope.clone());
-            Rc::new(move |window: &mut Window, cx: &mut App| {
-                let scope = *scope.read(cx);
-                window.close_dialog(cx);
-                open_form(state.clone(), &loaded, scope, window, cx);
-            })
-        };
-        let on_enter = confirm.clone();
+        let (state, loaded, confirmed) = (state.clone(), loaded.clone(), scope.clone());
         let footer = DialogFooter::new()
             .child(
                 Button::new("series-scope-cancel")
@@ -93,7 +126,11 @@ pub fn open_edit(state: Entity<AppState>, loaded: LoadedEdit, window: &mut Windo
                 Button::new("series-scope-edit")
                     .primary()
                     .label(tr("calendar.peek.edit"))
-                    .on_click(move |_, window, cx| confirm(window, cx)),
+                    .on_click(move |_, window, cx| {
+                        let scope = *confirmed.read(cx);
+                        window.close_dialog(cx);
+                        open_form(state.clone(), &loaded, scope, window, cx);
+                    }),
             );
         dialog
             .title(tr("calls.meeting.scope_title"))
@@ -105,10 +142,8 @@ pub fn open_edit(state: Entity<AppState>, loaded: LoadedEdit, window: &mut Windo
                 })
             }))
             .footer(footer)
-            .on_ok(move |_, window, cx| {
-                on_enter(window, cx);
-                false
-            })
+            // Enter reaches this before the focused button, so it must not decide anything.
+            .on_ok(|_, _, _| false)
     });
 }
 
@@ -122,10 +157,25 @@ fn open_form(
     let subject = loaded.subject(scope);
     // The event may have become an all-day or longer one since the calendar was loaded.
     if can_edit(&subject.event, &state.read(cx).own_email, &Local) {
-        open_edit_meeting(state, subject, window, cx);
+        open_edit_meeting(state, loaded, scope, window, cx);
     } else {
-        state.update(cx, |state, cx| {
-            state.raise_notice(tr("calls.meeting.err_changed"), None, cx)
-        });
+        let key = match scope {
+            EditScope::ThisEvent => "calls.meeting.err_changed",
+            EditScope::WholeSeries => "calls.meeting.err_series_form",
+        };
+        state.update(cx, |state, cx| state.raise_notice(tr(key), None, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NaiveDate, date_label, day_list};
+
+    #[test]
+    fn the_coming_days_are_named_before_the_past_ones() {
+        let day = |day: u32| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        let list = day_list(&[day(1), day(8), day(17), day(24)], day(15));
+        let expected = [17, 24, 8, 1].map(|number| date_label(day(number)));
+        assert_eq!(list, expected.join(", "));
     }
 }

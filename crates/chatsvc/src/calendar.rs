@@ -15,7 +15,7 @@ mod reminders;
 mod schedule;
 
 pub use availability::{BusyTime, PersonSchedule, parse_schedules};
-pub use edit::{EditKind, SaveError, SeenEvent};
+pub use edit::{EditKind, SaveError, SeenEvent, WantedEvent};
 pub use merge::{HomeCalendar, merge_calendar_events, normalize_join_url};
 pub use reminders::{Reminder, parse_reminders};
 pub use schedule::{

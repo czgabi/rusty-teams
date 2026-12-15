@@ -1,4 +1,4 @@
-use chatsvc::{Repeat, ShowAs};
+use chatsvc::{Repeat, SaveError, ShowAs};
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -13,12 +13,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::new_chat::{NewChatDraft, Pick};
-use super::series_scope::note;
+use super::series_scope::{note, series_warnings};
 use super::widgets::icon;
 use crate::app_state::AppState;
 use crate::call::{
-    EditSubject, FormValues, Invitee, MeetingEdit, SaveFailure, default_window, draft_from_form,
-    edit_for,
+    EditScope, FormValues, Invitee, LoadedEdit, MeetingEdit, SaveFailure, default_window,
+    draft_from_form, edit_for,
 };
 use crate::i18n::tr;
 use crate::theme;
@@ -171,7 +171,7 @@ impl MeetingForm {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = created
                 .await
-                .unwrap_or_else(|_| Err(tr("calendar.dialog.request_cancelled").into()));
+                .unwrap_or_else(|_| Err(SaveError::Unclear("task lost".into()).into()));
             this.update_in(cx, |form, window, cx| match outcome {
                 Ok(()) => window.close_dialog(cx),
                 Err(SaveFailure { message, retry }) => {
@@ -297,13 +297,13 @@ impl Render for MeetingForm {
                             .child(labeled(&tr("calls.meeting.end"), TimeField::new(&self.end))),
                     ),
             )
-            .when(self.edits_a_series(), |form| {
-                form.child(note(format!(
-                    "{} {}",
-                    tr("calls.meeting.series_days_stay"),
-                    tr("calls.meeting.series_reset")
-                )))
-            })
+            .when_some(
+                self.edit.as_ref().filter(|edit| edit.is_series()),
+                |form, edit| {
+                    form.child(note(tr("calls.meeting.series_days_stay")))
+                        .child(series_warnings(&edit.subject))
+                },
+            )
             .child(
                 h_flex()
                     .debug_selector(|| "new-meeting/options".into())
@@ -358,11 +358,12 @@ pub fn open_new_meeting_at(
 
 pub fn open_edit_meeting(
     state: Entity<AppState>,
-    subject: &EditSubject,
+    loaded: &LoadedEdit,
+    scope: EditScope,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let edit = edit_for(subject, &Local);
+    let edit = edit_for(loaded, scope, &Local);
     let values = edit.original.clone();
     let date = values
         .date
@@ -459,6 +460,8 @@ fn open_meeting_form(
             .w(px(DIALOG_WIDTH))
             .child(form.clone())
             .footer(footer)
+            // The default closes the dialog on Enter and drops what was typed.
+            .on_ok(|_, _, _| false)
     });
     window.defer(cx, move |window, cx| {
         first_field.update(cx, |input, cx| input.focus(window, cx));

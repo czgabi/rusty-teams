@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_base::format::{self, WeekdayWidth, clock_format, weekday_name};
 use chatsvc::{CalendarEvent, ResponseType, join_info_text};
@@ -94,9 +94,11 @@ struct SlotDrag {
     anchor: i64,
 }
 
-/// How close to the grid's top or bottom a dragged meeting scrolls it, and how far per frame.
+/// How close to the grid's top or bottom a dragged meeting scrolls it, and how fast.
 const SCROLL_EDGE: f32 = 32.;
-const SCROLL_PER_FRAME: f32 = 6.;
+const SCROLL_PER_SECOND: f32 = 400.;
+/// Longest time one frame may count for, so a stall does not throw the grid far.
+const SCROLL_FRAME_LIMIT: Duration = Duration::from_millis(50);
 /// The meeting's own block while its new place is shown elsewhere.
 const MOVED_BLOCK_OPACITY: f32 = 0.4;
 const PREVIEW_FILL_OPACITY: f32 = 0.5;
@@ -110,6 +112,8 @@ struct HeldEvent {
     pressed_at: Point<Pixels>,
     /// Where the meeting would land. None until the pointer has travelled far enough.
     target: Option<Placement>,
+    /// It was at another place at least once. A shaky click never gets there and stays a click.
+    moved: bool,
 }
 
 /// A dropped meeting, shown at its new time until the confirmation is answered.
@@ -140,7 +144,8 @@ pub struct CalendarView {
     dropped_event: Option<DroppedEvent>,
     /// The release that ends a drag also clicks the block under it; that click opens nothing.
     swallow_click: bool,
-    edge_scrolling: bool,
+    /// Time of the last edge scroll while its next frame is due.
+    edge_scrolling: Option<Instant>,
     /// Focus for the hour grid, so Escape can drop the picked block.
     grid_focus: FocusHandle,
     _observation: Subscription,
@@ -185,7 +190,7 @@ impl CalendarView {
             held_event: None,
             dropped_event: None,
             swallow_click: false,
-            edge_scrolling: false,
+            edge_scrolling: None,
             grid_focus: cx.focus_handle(),
             _observation: observation,
             _agent_observation: agent_observation,
@@ -464,6 +469,7 @@ impl CalendarView {
             },
             pressed_at: press.position,
             target: None,
+            moved: false,
         });
     }
 
@@ -494,39 +500,62 @@ impl CalendarView {
         );
         if held.target != target {
             held.target = target;
+            held.moved |= target != Some(held.drag.from);
             cx.notify();
         }
         self.scroll_near_edge(position, window, cx);
     }
 
-    /// Scrolls on, frame by frame, while a dragged meeting is held near the grid's edge.
+    /// Scrolls on, frame by frame, while a meeting dragged towards the grid's edge is held there.
     fn scroll_near_edge(
         &mut self,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let bounds = self.scroll.bounds();
-        let step = if position.y < bounds.top() + px(SCROLL_EDGE) {
-            SCROLL_PER_FRAME
-        } else if position.y > bounds.bottom() - px(SCROLL_EDGE) {
-            -SCROLL_PER_FRAME
-        } else {
+        let Some(pressed_at) = self.held_event.as_ref().map(|held| held.pressed_at) else {
             return;
         };
+        let bounds = self.scroll.bounds();
+        let travel = f32::from(position.y - pressed_at.y);
         let offset = scroll_offset(&self.scroll);
-        let lowest = f32::from(bounds.size.height) - 24. * self.hour_height;
-        let scrolled = (f32::from(offset.y) + step).clamp(lowest.min(0.), 0.);
-        if self.edge_scrolling || scrolled == f32::from(offset.y) {
+        let top = f32::from(offset.y);
+        let lowest = -f32::from(self.scroll.max_offset().y);
+        let up = position.y < bounds.top() + px(SCROLL_EDGE) && travel < -DRAG_THRESHOLD;
+        let down = position.y > bounds.bottom() - px(SCROLL_EDGE) && travel > DRAG_THRESHOLD;
+        // Half a pixel short of the end counts as the end: the offset is rounded.
+        let direction = if up && top < -0.5 {
+            1.
+        } else if down && top > lowest + 0.5 {
+            -1.
+        } else {
+            self.edge_scrolling = None;
             return;
-        }
-        self.edge_scrolling = true;
+        };
+        let now = Instant::now();
+        let last = self.edge_scrolling.replace(now);
+        let elapsed = last.map_or(Duration::ZERO, |last| now.duration_since(last));
+        let step = SCROLL_PER_SECOND * elapsed.min(SCROLL_FRAME_LIMIT).as_secs_f32();
+        let scrolled = (top + direction * step).clamp(lowest, 0.);
         self.scroll.set_offset(point(offset.x, px(scrolled)));
-        cx.on_next_frame(window, |view, window, cx| {
-            view.edge_scrolling = false;
-            view.drag_event_to(window.mouse_position(), window, cx);
-        });
+        // One chain of frames: pointer moves in between only scroll by the time that passed.
+        if last.is_none() {
+            self.scroll_next_frame(window, cx);
+        }
         cx.notify();
+    }
+
+    fn scroll_next_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |view, window, cx| {
+            if view.edge_scrolling.is_none() || view.held_event.is_none() {
+                view.edge_scrolling = None;
+                return;
+            }
+            view.drag_event_to(window.mouse_position(), window, cx);
+            if view.edge_scrolling.is_some() {
+                view.scroll_next_frame(window, cx);
+            }
+        });
     }
 
     /// Drops the held meeting. A new time is only asked about here, never saved.
@@ -537,11 +566,11 @@ impl CalendarView {
             }
             return;
         };
-        let Some(place) = held.target else {
+        cx.notify();
+        let Some(place) = held.target.filter(|_| held.moved) else {
             return;
         };
         self.ignore_next_click(window, cx);
-        cx.notify();
         if place == held.drag.from {
             return;
         }
@@ -607,6 +636,19 @@ impl CalendarView {
                 if let Some(cursor) = cursor {
                     window.set_window_cursor_style(cursor);
                 }
+                let interrupted = view.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase.bubble() || event.button == MouseButton::Left {
+                        return;
+                    }
+                    // Another button calls the drag off instead of opening a menu over it.
+                    let cancelled = interrupted
+                        .update(cx, |view, cx| view.cancel_event_drag(window, cx))
+                        .unwrap_or(false);
+                    if cancelled {
+                        cx.stop_propagation();
+                    }
+                });
                 let moved = view.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if !phase.bubble() {

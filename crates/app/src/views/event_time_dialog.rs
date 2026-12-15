@@ -10,10 +10,10 @@ use gpui_kit::component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::series_scope::{note, scope_options};
+use super::series_scope::{note, scope_options, series_warnings};
 use crate::app_state::AppState;
 use crate::call::event_change::problem_text;
-use crate::call::{EditScope, EventMove, LoadedEdit, move_label, series_move_problem};
+use crate::call::{EditScope, EditSubject, EventMove, LoadedEdit, move_label, series_move_problem};
 use crate::i18n::tr;
 use crate::theme;
 
@@ -101,6 +101,16 @@ impl EventTimeForm {
             Phase::Ready(loaded) | Phase::Saving(loaded) => loaded.series.is_some(),
             Phase::Checking => self.event.series,
             Phase::Failed(_) => false,
+        }
+    }
+
+    fn chosen_series(&self) -> Option<&EditSubject> {
+        match &self.phase {
+            Phase::Ready(loaded) | Phase::Saving(loaded) => loaded
+                .series
+                .as_ref()
+                .filter(|_| self.scope == EditScope::WholeSeries),
+            Phase::Checking | Phase::Failed(_) => None,
         }
     }
 
@@ -247,10 +257,9 @@ impl Render for EventTimeForm {
                     },
                 ))
             })
-            .when(
-                self.in_series() && self.scope == EditScope::WholeSeries,
-                |body| body.child(note(tr("calls.meeting.series_reset"))),
-            )
+            .when_some(self.chosen_series(), |body, series| {
+                body.child(series_warnings(series))
+            })
             .when(self.sends_updates(), |body| {
                 body.child(note(tr("calls.meeting.update_goes_out")))
             })
@@ -275,7 +284,8 @@ pub fn open_event_time_dialog(
     let form = cx.new(|cx| EventTimeForm::new(state, event, change, Rc::new(on_end), cx));
     window.open_dialog(cx, move |dialog: Dialog, _, cx| {
         let saving = matches!(form.read(cx).phase, Phase::Saving(_));
-        let (entered, cancelled, closed) = (form.clone(), form.clone(), form.clone());
+        let failed = matches!(form.read(cx).phase, Phase::Failed(_));
+        let (cancelled, closed) = (form.clone(), form.clone());
         dialog
             .title(tr("calls.meeting.time_title"))
             .w(px(DIALOG_WIDTH))
@@ -283,10 +293,8 @@ pub fn open_event_time_dialog(
             .overlay_closable(false)
             .child(form.clone())
             .footer(EventTimeForm::footer(&form, cx))
-            .on_ok(move |_, window, cx| {
-                entered.update(cx, |form, cx| form.submit(window, cx));
-                false
-            })
+            // Enter reaches this before the focused button, so it must never save.
+            .on_ok(move |_, _, _| failed)
             .on_cancel(move |_, _, cx| !matches!(cancelled.read(cx).phase, Phase::Saving(_)))
             .on_close(move |_, _, cx| {
                 let on_end = closed.read(cx).on_end.clone();

@@ -1,8 +1,8 @@
 use chatsvc::{
     CalendarEvent, CalendarSource, EditKind, Repeat, ResponseType, SaveError, SeenEvent,
-    split_event_body,
+    WantedEvent, split_event_body,
 };
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use gpui_kit::Context;
 use tokio::sync::oneshot;
 
@@ -26,6 +26,9 @@ pub struct EditSubject {
     pub kind: EditKind,
     /// Somebody else is invited and gets an update.
     pub invites: bool,
+    /// See [`SeenEvent::own_changes`].
+    pub own_changes: Option<Vec<NaiveDate>>,
+    pub repeats_in_utc: bool,
     /// What the save compares with and writes to. None in the demo.
     pub(super) seen: Option<SeenEvent>,
 }
@@ -53,6 +56,8 @@ impl LoadedEdit {
                 event,
                 kind: seen.kind,
                 invites: seen.invites,
+                own_changes: seen.own_changes.clone(),
+                repeats_in_utc: seen.repeats_in_utc(),
                 seen: Some(seen),
             }
         };
@@ -67,6 +72,8 @@ impl LoadedEdit {
             invites: !invited(&event).is_empty(),
             event,
             kind,
+            own_changes: Some(Vec::new()),
+            repeats_in_utc: false,
             seen: None,
         };
         match event.series_master_id.clone().filter(|_| event.series) {
@@ -92,6 +99,9 @@ impl LoadedEdit {
 #[derive(Debug, Clone)]
 pub struct MeetingEdit {
     pub subject: EditSubject,
+    /// The event whose times the form shows: for a series the occurrence it was opened on, since
+    /// the series' first day can lie on the other side of a daylight saving switch.
+    reference: Option<SeenEvent>,
     pub original: FormValues,
     pub original_start: DateTime<Utc>,
     pub original_end: DateTime<Utc>,
@@ -185,12 +195,18 @@ fn invited(event: &CalendarEvent) -> Vec<Invitee> {
         .collect()
 }
 
-/// `subject` must carry the full details (body and attendees), see
-/// [`AppState::load_event_for_edit`].
-pub fn edit_for(subject: &EditSubject, zone: &impl TimeZone) -> MeetingEdit {
+/// The form for `loaded`, which carries body and attendees, see [`AppState::load_event_for_edit`].
+pub fn edit_for(loaded: &LoadedEdit, scope: EditScope, zone: &impl TimeZone) -> MeetingEdit {
+    let subject = loaded.subject(scope);
     let event = &subject.event;
-    let start = event.start.with_timezone(zone).naive_local();
-    let end = event.end.with_timezone(zone).naive_local();
+    // An occurrence moved on its own says nothing about the series' time.
+    let timed = match loaded.event.kind {
+        EditKind::Occurrence => &loaded.event,
+        _ => subject,
+    };
+    let (original_start, original_end) = (timed.event.start, timed.event.end);
+    let start = original_start.with_timezone(zone).naive_local();
+    let end = original_end.with_timezone(zone).naive_local();
     let details = event
         .body_html
         .as_deref()
@@ -207,8 +223,9 @@ pub fn edit_for(subject: &EditSubject, zone: &impl TimeZone) -> MeetingEdit {
             show_as: event.show_as,
             people: invited(event),
         },
-        original_start: event.start,
-        original_end: event.end,
+        original_start,
+        original_end,
+        reference: timed.seen.clone(),
         subject: subject.clone(),
     }
 }
@@ -231,13 +248,13 @@ impl AppState {
             return receiver;
         };
         let loaded = runtime::spawn(async move {
-            let (seen, series) = launcher
-                .event_for_edit(
-                    &event.object_id,
-                    event.ical_uid.as_deref(),
-                    event.series.then_some(event.start),
-                )
-                .await?;
+            let wanted = WantedEvent {
+                id: event.object_id.clone(),
+                ical_uid: event.ical_uid.clone(),
+                series_master_id: event.series_master_id.clone(),
+                occurrence_start: event.series.then_some(event.start),
+            };
+            let (seen, series) = launcher.event_for_edit(&wanted).await?;
             if !seen.editable || series.as_ref().is_some_and(|series| !series.editable) {
                 return Err(problem_text(&SaveError::NotOwn));
             }
@@ -279,11 +296,11 @@ impl AppState {
         self.spawn_calendar_write(
             "calls.meeting.err_edit_read_only",
             move |launcher| async move {
-                let Some(seen) = &edit.subject.seen else {
+                let (Some(seen), Some(reference)) = (&edit.subject.seen, &edit.reference) else {
                     return Err(SaveError::Changed.into());
                 };
                 launcher
-                    .save_meeting_edit(seen, original, edited)
+                    .save_meeting_edit(seen, reference, original, edited)
                     .await
                     .map_err(SaveFailure::from)
             },
@@ -368,7 +385,7 @@ mod tests {
 
     #[test]
     fn the_form_opens_with_the_meeting_in_local_time() {
-        let edit = edit_for(&demo_edit(own_meeting()).event, &plus_one());
+        let edit = edit_for(&demo_edit(own_meeting()), EditScope::ThisEvent, &plus_one());
         assert_eq!(edit.original.subject, "Planning");
         assert_eq!(edit.original.start.to_string(), "15:00:00");
         assert_eq!(edit.original.end.to_string(), "16:00:00");
@@ -436,12 +453,30 @@ mod tests {
             ..own_meeting()
         });
         assert_eq!(EditScope::default(), EditScope::ThisEvent);
-        let occurrence = edit_for(loaded.subject(EditScope::ThisEvent), &plus_one());
+        let occurrence = edit_for(&loaded, EditScope::ThisEvent, &plus_one());
         assert_eq!(occurrence.subject.event.object_id, "AAMk");
         assert!(!occurrence.can_repeat() && !occurrence.is_series());
-        let series = edit_for(loaded.subject(EditScope::WholeSeries), &plus_one());
+        let series = edit_for(&loaded, EditScope::WholeSeries, &plus_one());
         assert_eq!(series.subject.event.object_id, "master");
         assert!(!series.can_repeat() && series.is_series());
+    }
+
+    #[test]
+    fn a_series_form_shows_the_opened_occurrence_unless_that_was_moved() {
+        let mut loaded = demo_edit(CalendarEvent {
+            series: true,
+            series_master_id: Some("master".into()),
+            ..own_meeting()
+        });
+        if let Some(series) = &mut loaded.series {
+            series.event.start -= Duration::days(150) - Duration::hours(1);
+            series.event.end -= Duration::days(150) - Duration::hours(1);
+        }
+        let edit = edit_for(&loaded, EditScope::WholeSeries, &plus_one());
+        assert_eq!(edit.original.start.to_string(), "15:00:00");
+        loaded.event.kind = EditKind::Exception;
+        let edit = edit_for(&loaded, EditScope::WholeSeries, &plus_one());
+        assert_eq!(edit.original.start.to_string(), "16:00:00");
     }
 
     #[test]
@@ -450,7 +485,12 @@ mod tests {
             subject: String::new(),
             ..own_meeting()
         };
-        let draft = edit_for(&demo_edit(untitled.clone()).event, &plus_one()).original_draft(None);
+        let draft = edit_for(
+            &demo_edit(untitled.clone()),
+            EditScope::ThisEvent,
+            &plus_one(),
+        )
+        .original_draft(None);
         assert_eq!(draft.subject, "");
         assert_eq!(draft.start, untitled.start);
         assert_eq!(draft.local_start.to_string(), "2026-12-14 15:00:00");
