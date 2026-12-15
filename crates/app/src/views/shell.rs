@@ -1337,7 +1337,9 @@ impl AppShell {
         if let Some(lightbox) = &self.lightbox {
             let handle = lightbox.focus_handle(cx);
             window.focus(&handle, cx)
-        } else if let Some(dialog) = &self.agent_dialog {
+        } else if let Some(dialog) = &self.agent_dialog
+            && self.settings_dialog.is_none()
+        {
             // Its own button can open the settings on top of it.
             dialog.update(cx, |dialog, cx| dialog.take_focus(window, cx));
         } else {

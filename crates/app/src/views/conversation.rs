@@ -1689,6 +1689,7 @@ impl ConversationView {
                     action_id: action.id.clone(),
                     conversation_id: conversation_id.clone(),
                     message_id: key.to_owned(),
+                    extra: String::new(),
                 };
                 let agent_name = settings
                     .agents

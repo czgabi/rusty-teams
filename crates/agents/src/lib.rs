@@ -21,9 +21,9 @@ pub use desktop_sessions::{DesktopSession, desktop_sessions};
 pub use inbox::{DeliveryError, can_deliver, deliver, inbox_frame};
 pub use invocation::{
     Invocation, InvocationError, McpEndpoint, RunPlan, TerminalLaunch, build_invocation,
-    kill_process_invocation, linux_path, open_session_invocation, resume_invocation,
-    supports_resume, terminal_launch, version_check_invocation, windows_path, wsl_path,
-    wsl_stop_invocation, wsl_unc_distro,
+    depends_on_home, kill_process_invocation, linux_path, open_session_invocation,
+    resume_invocation, supports_resume, terminal_launch, version_check_invocation, windows_path,
+    wsl_path, wsl_stop_invocation, wsl_unc_distro,
 };
 pub use machine::{AgentFix, AgentProblem, Machine, WslState, product_name};
 pub use parse::{OutputParser, RunEvent, parse_line};

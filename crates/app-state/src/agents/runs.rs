@@ -303,6 +303,8 @@ pub struct StartRequest {
     pub action_id: String,
     pub conversation_id: String,
     pub message_id: String,
+    /// Instructions the dialog starts with.
+    pub extra: String,
 }
 
 pub fn needs_dialog(action: &AgentAction, chat_allowed: bool) -> bool {
@@ -1488,6 +1490,10 @@ impl AgentRuns {
             if dismissed && !was_dismissed {
                 return;
             }
+            if let Some(request) = runs.retry_to_confirm(run_id) {
+                cx.emit(AgentRunsEvent::StartRequested(request));
+                return;
+            }
             if let Err(error) = runs.retry(run_id, cx) {
                 raise_notice(
                     tr_with("agent_run.could_not_start", &[("error", error.as_str())]),
@@ -1503,6 +1509,33 @@ impl AgentRuns {
         } else {
             retry(self, cx);
         }
+    }
+
+    /// A run from WSL that would start on Windows in another folder, or as the first one there,
+    /// goes through the dialog.
+    fn retry_to_confirm(&self, run_id: u64) -> Option<StartRequest> {
+        let run = self.get(run_id).filter(|run| run.sent_to.is_none())?;
+        let agent = self
+            .settings
+            .agents
+            .iter()
+            .find(|agent| agent.id == run.agent_id)?;
+        let other_folder = agent.environment == Environment::Host
+            && !run.lives_with(agent)
+            && agents::depends_on_home(&run.working_dir);
+        let known = self
+            .settings
+            .actions
+            .iter()
+            .any(|action| action.id == run.action_id);
+        (known && (other_folder || self.first_run_on_windows(&run.agent_id))).then(|| {
+            StartRequest {
+                action_id: run.action_id.clone(),
+                conversation_id: run.conversation_id.clone(),
+                message_id: run.message_id.clone(),
+                extra: run.extra.clone(),
+            }
+        })
     }
 
     pub fn retry(&mut self, run_id: u64, cx: &mut Context<Self>) -> Result<u64, String> {

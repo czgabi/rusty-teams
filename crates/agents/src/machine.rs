@@ -253,15 +253,31 @@ fn windows_version(agent: &AgentProfile) -> Option<AgentProfile> {
     } else {
         edited_on_windows(agent)?
     };
-    Some(AgentProfile {
-        command: ask_before_tools(&on_windows.command),
+    Some(pinned(on_windows))
+}
+
+fn pinned(agent: AgentProfile) -> AgentProfile {
+    AgentProfile {
+        command: ask_before_tools(&agent.command),
         // The opened session contains the same text from other people.
-        open_session_command: on_windows.open_session_command.replace(
+        open_session_command: agent.open_session_command.replace(
             " claude --resume ",
             " claude --permission-mode default --resume ",
         ),
-        ..on_windows
-    })
+        ..agent
+    }
+}
+
+impl AgentProfile {
+    /// The user chose where the agent runs. Out of WSL it must not take over a looser mode from
+    /// the user's Windows settings, as with [`Machine::on_windows`].
+    pub fn set_environment(&mut self, environment: Environment) {
+        let leaves_wsl = self.environment != Environment::Host && environment == Environment::Host;
+        self.environment = environment;
+        if leaves_wsl {
+            *self = pinned(self.clone());
+        }
+    }
 }
 
 fn edited_on_windows(agent: &AgentProfile) -> Option<AgentProfile> {
@@ -505,6 +521,20 @@ mod tests {
             ask_before_tools("claude -p --permission-prompt-tool ask"),
             "claude --permission-mode default -p --permission-prompt-tool ask"
         );
+    }
+
+    #[test]
+    fn an_agent_switched_to_windows_in_the_settings_asks_before_tools() {
+        let mut agent = AgentProfile::claude_wsl();
+        agent.set_environment(Environment::Host);
+        assert!(
+            agent
+                .command
+                .starts_with("claude --permission-mode default -p")
+        );
+        let pinned = agent.clone();
+        agent.set_environment(Environment::Host);
+        assert_eq!(agent, pinned);
     }
 
     #[test]

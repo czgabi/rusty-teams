@@ -152,8 +152,7 @@ impl AgentSettings {
                 action.has_default_rights()
                     && !action.edits_in_home("")
                     && windows_path(&action.working_dir).is_some()
-                    && (!action.working_dir.starts_with('~')
-                        || action.working_dir.starts_with("~/.rusty-teams/"))
+                    && !crate::invocation::depends_on_home(&action.working_dir)
             })
     }
 

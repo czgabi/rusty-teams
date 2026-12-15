@@ -427,8 +427,10 @@ impl AgentsSettings {
         let Some(form) = &mut self.agent_form else {
             return;
         };
+        let leaves_wsl = form.in_wsl && environment == Environment::Host;
         form.in_wsl = environment != Environment::Host;
         let id = form.id.clone();
+        let agent_id = id.clone();
         if matches!(environment, Environment::Wsl { distro: Some(_) })
             && form.distro.read(cx).value().trim().is_empty()
         {
@@ -446,7 +448,7 @@ impl AgentsSettings {
             runs.update_settings(
                 |settings| {
                     if let Some(agent) = settings.agents.iter_mut().find(|agent| agent.id == id) {
-                        agent.environment = environment;
+                        agent.set_environment(environment);
                     }
                 },
                 cx,
@@ -454,6 +456,10 @@ impl AgentsSettings {
             runs.detect(cx);
         });
         self.probe = Probe::Idle;
+        if leaves_wsl {
+            // The command changed. The old text in the field would put it back.
+            self.open_agent(&agent_id, window, cx);
+        }
     }
 
     pub(super) fn set_output(&mut self, output: OutputFormat, cx: &mut Context<Self>) {

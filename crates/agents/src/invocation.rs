@@ -127,6 +127,11 @@ pub fn wsl_path(path: &str) -> String {
     }
 }
 
+/// `~` is the Linux home in WSL and the Windows home there. Only the app's own folders do not care.
+pub fn depends_on_home(folder: &str) -> bool {
+    folder.starts_with('~') && !folder.starts_with("~/.rusty-teams/")
+}
+
 /// The Windows folder behind a WSL path, or `None` when it lies inside the Linux system.
 pub fn windows_path(path: &str) -> Option<String> {
     if !path.starts_with('/') {

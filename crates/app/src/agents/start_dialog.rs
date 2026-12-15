@@ -119,7 +119,12 @@ impl StartDialog {
                 .auto_grow(FIELD_MIN_ROWS, FIELD_MAX_ROWS)
                 .placeholder(tr("agents.start.extra_placeholder"))
         });
-        input.update(cx, |input, cx| input.focus(window, cx));
+        input.update(cx, |input, cx| {
+            if !request.extra.is_empty() {
+                input.set_value(request.extra.clone(), window, cx);
+            }
+            input.focus(window, cx)
+        });
         cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -924,6 +929,7 @@ mod tests {
             action_id: action.id.clone(),
             conversation_id,
             message_id,
+            extra: String::new(),
         };
         let mut opened = None;
         // Tab moves the focus only inside the window root.
