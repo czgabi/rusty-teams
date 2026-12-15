@@ -655,9 +655,8 @@ pub(super) fn defer_to_new_peer(
     control: &CallControl,
 ) {
     match change {
-        Change::Camera(true) => {
-            // A hold meanwhile stopped the camera.
-            control.send(CallUpdate::Camera(local_video.camera_on()));
+        Change::Camera(true) if local_video.camera_on() => {
+            control.send(CallUpdate::Camera(true));
             deferred.push(change);
         }
         Change::Share(true) => deferred.push(change),

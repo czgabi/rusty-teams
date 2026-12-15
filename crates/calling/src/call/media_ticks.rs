@@ -31,6 +31,7 @@ pub(super) async fn on_stats(
     report: &mut CallReport,
 ) -> Result<DriveStep> {
     report_effects_failure(s, timeline, control);
+    let stats_started = std::time::Instant::now();
     let speaking =
         active_speakers::speaking_sources(&active_speakers::audio_sources(&s.current.peer));
     if speaking != s.speaking_sources {
@@ -64,6 +65,15 @@ pub(super) async fn on_stats(
         log_video_out,
     )
     .await;
+    if stats_started.elapsed() >= SLOW_STEP {
+        timeline.record(
+            "slow stats",
+            format!(
+                "WebRTC answered after {} ms",
+                stats_started.elapsed().as_millis()
+            ),
+        );
+    }
     s.ticks += 1;
     use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
     if !s.remote_audio_played && snapshot.played_samples > 0 && s.factory.adm_playout_enabled() {
