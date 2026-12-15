@@ -851,7 +851,7 @@ impl AppShell {
                     } => {
                         let (selection, message_id) = (selection.clone(), message_id.clone());
                         this.state.update(cx, |state, cx| {
-                            state.jump_to_message(selection, message_id, cx)
+                            state.open_from_notification(selection, message_id, cx)
                         });
                     }
                     SwitcherEvent::PickPerson { user_id } => {
