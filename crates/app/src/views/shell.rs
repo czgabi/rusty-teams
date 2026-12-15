@@ -333,9 +333,12 @@ impl AppShell {
     }
 
     fn leave_calendar_on_selection(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar.read(cx).tab() != SidebarTab::Calendar {
-            return;
+        if self.sidebar.read(cx).tab() == SidebarTab::Calendar {
+            self.show_selected_tab(cx);
         }
+    }
+
+    fn show_selected_tab(&mut self, cx: &mut Context<Self>) {
         let selection = self.state.read(cx).selection.clone();
         let sidebar = self.sidebar.clone();
         cx.defer(move |cx| {
@@ -469,6 +472,11 @@ impl AppShell {
                 }
                 if matches!(event, AppEvent::Selection) {
                     this.leave_calendar_on_selection(cx);
+                }
+                if matches!(event, AppEvent::ShowConversation)
+                    && !this.sidebar.read(cx).tab().shows_conversation()
+                {
+                    this.show_selected_tab(cx);
                 }
                 if matches!(event, AppEvent::Forward) {
                     this.open_forward_dialog(window, cx);
@@ -877,11 +885,7 @@ impl AppShell {
         };
         let message_id = message_id.to_owned();
         self.state.update(cx, |state, cx| {
-            if !message_id.is_empty() {
-                state.jump_to_message(selection, message_id, cx);
-            } else {
-                state.select_or_refresh(selection, cx);
-            }
+            state.open_from_notification(selection, message_id, cx);
         });
         true
     }
@@ -1317,8 +1321,8 @@ impl AppShell {
     }
 
     fn press_tab_key(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
-        // Behind the image viewer or a dialog the list must not move unseen.
-        let list_covered = self.lightbox.is_some() || self.navigation_blocked(cx);
+        // Behind the image viewer, a dialog or a menu the list must not move unseen.
+        let list_covered = self.context_menu_blocked(window, cx);
         self.close_lightbox(window, cx);
         self.sidebar.update(cx, |sidebar, cx| {
             if list_covered {

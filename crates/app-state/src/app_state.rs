@@ -75,6 +75,8 @@ pub enum AppEvent {
     Sidebar,
     Activity,
     Selection,
+    /// The selected conversation was asked for from outside: leave a page that hides it.
+    ShowConversation,
     Messages(String),
     Images(Vec<String>),
     Jump,
@@ -1273,11 +1275,10 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.pending_jump = Some((selection.conversation_id().to_owned(), message_id));
-        let already_open = !self.new_chat && self.selection.as_ref() == Some(&selection);
-        // Also when it is open: it may be covered by Saved, Manage team or the call-end screen.
-        self.select(selection, cx);
-        if already_open {
+        if self.selection.as_ref() == Some(&selection) {
             cx.emit(AppEvent::Jump);
+        } else {
+            self.select(selection, cx);
         }
     }
 
@@ -1856,18 +1857,38 @@ impl AppState {
         cx.notify();
     }
 
-    /// [`Self::select`] for a click on a notification: a conversation that is already open comes out
-    /// from under whatever covers it, and a chat scrolls and refreshes. A channel does not: opening
-    /// it again would drop a half-written reply or subject.
-    pub fn select_or_refresh(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        let refresh = !self.new_chat
-            && matches!(selection, Selection::Chat(_))
-            && self.selection.as_ref() == Some(&selection);
-        self.select(selection, cx);
-        if refresh {
-            cx.emit(AppEvent::Selection);
-            cx.notify();
+    /// A click on a notification or on an entry that names a conversation, with the message to show
+    /// or an empty id. A conversation that is already open comes out from under whatever covers it.
+    pub fn open_from_notification(
+        &mut self,
+        selection: Selection,
+        message_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let jump = !message_id.is_empty();
+        if jump {
+            self.pending_jump = Some((selection.conversation_id().to_owned(), message_id));
         }
+        if self.new_chat || self.selection.as_ref() != Some(&selection) {
+            self.select(selection, cx);
+            cx.emit(AppEvent::ShowConversation);
+            return;
+        }
+        // Not `select`: it would also end a join screen, which has a window of its own.
+        let left_quick_view = self.quick_view.take().is_some();
+        let left_manage_team = self.manage_team.take().is_some();
+        if left_quick_view || left_manage_team {
+            cx.emit(AppEvent::Sidebar);
+        }
+        cx.emit(AppEvent::ShowConversation);
+        if jump {
+            cx.emit(AppEvent::Jump);
+        } else if matches!(selection, Selection::Chat(_)) {
+            // Scrolls and refreshes. Opening a channel again would drop a half-written reply or
+            // subject.
+            cx.emit(AppEvent::Selection);
+        }
+        cx.notify();
     }
 
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {

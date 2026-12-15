@@ -2149,11 +2149,7 @@ impl NotificationCenter {
         drop(state);
         if let Some(selection) = selection {
             self.app.update(cx, |state, cx| {
-                if !message_id.is_empty() {
-                    state.jump_to_message(selection, message_id, cx);
-                } else {
-                    state.select_or_refresh(selection, cx);
-                }
+                state.open_from_notification(selection, message_id, cx);
             });
         }
     }

@@ -410,6 +410,8 @@ impl ConversationView {
     }
 
     pub(super) fn enter_thread_mode(&mut self, root_id: String, cx: &mut Context<Self>) {
+        // Keeps a half-written reply for the next time its editor opens.
+        self.close_reply_editor(cx);
         let Some(current) = self.current.as_mut() else {
             return;
         };
@@ -424,7 +426,6 @@ impl ConversationView {
             self.rows = Rc::new(RefCell::new(Vec::new()));
         }
         current.mode = ViewMode::Thread(root_id);
-        self.reply_root = None;
         self.note_shown_thread(cx);
     }
 

@@ -1201,6 +1201,7 @@ impl ConversationView {
             | AppEvent::CallHistory
             | AppEvent::Ring
             | AppEvent::Activity
+            | AppEvent::ShowConversation
             | AppEvent::MissedCall(_)
             | AppEvent::MeetingReminder
             | AppEvent::MeetingChime
