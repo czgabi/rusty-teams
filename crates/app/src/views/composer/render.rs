@@ -51,8 +51,10 @@ use gpui_kit::component::{
 use std::rc::Rc;
 use teams_core::{LineKind, LinkPreview, MarkKind, TableEdit};
 
-const REPLY_STRIP_HEIGHT: f32 = 52.;
-const REPLY_STRIP_GAP: f32 = 8.;
+const STRIP_HEIGHT: f32 = 52.;
+const STRIP_GAP: f32 = 8.;
+pub(super) const COMPOSER_STRIP_SLOT_TAG: &str = "composer-strip-slot";
+pub(super) const COMPOSER_STRIP_CLOSE_TAG: &str = "composer-strip-close";
 
 fn send_divider() -> Div {
     div()
@@ -180,137 +182,130 @@ impl Composer {
                 .child(tr("composer.render.plain_text")),
         )
     }
-    pub(super) fn render_edit_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let edit = self.editing.as_ref().filter(|_| !self.post_layout())?;
-        Some(
-            h_flex()
-                .w_full()
-                .h(px(52.))
-                .mb(px(8.))
-                .gap(px(12.))
-                .items_center()
-                .px(px(12.))
-                .rounded(px(10.))
-                .bg(theme::row_hover())
-                .child(match edit.scheduled {
+    /// While the strip opens or closes, its slot has only part of its height and the strip moves in from or out
+    /// behind the message box.
+    fn render_strip_slot(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let strip = self.strip();
+        let shown = strip.is_some();
+        let at_once = std::mem::take(&mut self.strip_at_once);
+        if shown && std::mem::take(&mut self.strip_over_chat) {
+            // The chat already has the room back, so a new strip opens from nothing.
+            self.strip_opening.set(false, false, cx);
+        }
+        self.strip_opening
+            .set(shown, self.strip_may_glide && !at_once, cx);
+        let moving = self.strip_opening.moving(cx);
+        if shown || !moving {
+            self.drawn_strip = strip;
+            self.strip_over_chat = false;
+        }
+        let strip = self.render_strip(self.drawn_strip.as_ref()?, shown, cx);
+        if !moving {
+            return Some(strip);
+        }
+        window.request_animation_frame();
+        let slot = div()
+            .debug_selector(|| COMPOSER_STRIP_SLOT_TAG.into())
+            .w_full()
+            .flex_none()
+            .h(px((STRIP_HEIGHT + STRIP_GAP) * self.strip_opening.share(cx)))
+            .overflow_hidden()
+            .child(strip);
+        Some(if self.strip_over_chat {
+            let slot = slot.absolute().left_0().bottom_0().bg(theme::surface());
+            div().relative().w_full().flex_none().h_0().child(slot)
+        } else {
+            slot
+        })
+    }
+    /// A strip that is not `live` is only a picture of what just closed: nothing in it can be clicked, and
+    /// without an id it is not in the accessibility tree.
+    fn render_strip(&self, strip: &Strip, live: bool, cx: &mut Context<Self>) -> Div {
+        let (symbol_icon, title, excerpt, close_id) = match strip {
+            Strip::Reply(reply) => (
+                icon(IconName::Undo2, 14., theme::accent_text()).into_any_element(),
+                tr_with(
+                    "composer.render.replying_to",
+                    &[("name", reply.author.as_str())],
+                ),
+                reply.excerpt.clone(),
+                "reply-close",
+            ),
+            Strip::Edit(edit) => (
+                match edit.scheduled {
                     Some(_) => {
                         symbol("schedule_send", 14., theme::accent_text()).into_any_element()
                     }
                     None => icon(IconName::Pencil, 14., theme::accent_text()).into_any_element(),
-                })
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::accent_text())
-                                .child(match edit.scheduled {
-                                    Some(send_at) => tr_with(
-                                        "composer.render.editing_scheduled",
-                                        &[("time", &scheduled_label(send_at, Utc::now()))],
-                                    ),
-                                    None => tr("composer.render.editing"),
-                                }),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(theme::text_muted())
-                                .child(edit.excerpt.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("edit-close")
-                        .size(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .hover(|button| button.bg(theme::row_hover()))
-                        .child(icon(IconName::Close, 14., theme::text_muted()))
-                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
-                ),
-        )
-    }
-    /// While the strip glides in, its slot grows from nothing and the strip comes up from behind the message box.
-    pub(super) fn render_reply_slot(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let strip = self.render_reply_strip(cx)?;
-        let Some(progress) = self.reply_glide.and_then(|glide| glide.progress(cx)) else {
-            return Some(strip);
+                },
+                match edit.scheduled {
+                    Some(send_at) => tr_with(
+                        "composer.render.editing_scheduled",
+                        &[("time", &scheduled_label(send_at, Utc::now()))],
+                    ),
+                    None => tr("composer.render.editing"),
+                },
+                edit.excerpt.clone(),
+                "edit-close",
+            ),
         };
-        window.request_animation_frame();
-        Some(
-            div()
-                .w_full()
-                .flex_none()
-                .h(px((REPLY_STRIP_HEIGHT + REPLY_STRIP_GAP) * progress))
-                .overflow_hidden()
-                .child(strip),
-        )
-    }
-    fn render_reply_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let reply = self.reply.as_ref()?;
-        Some(
-            h_flex()
-                .w_full()
-                .h(px(REPLY_STRIP_HEIGHT))
-                .mb(px(REPLY_STRIP_GAP))
-                .gap(px(12.))
-                .items_center()
-                .px(px(12.))
-                .rounded(px(10.))
-                .bg(theme::row_hover())
-                .child(icon(IconName::Undo2, 14., theme::accent_text()))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::accent_text())
-                                .child(tr_with(
-                                    "composer.render.replying_to",
-                                    &[("name", reply.author.as_str())],
-                                )),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(theme::text_muted())
-                                .child(reply.excerpt.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("reply-close")
-                        .size(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .hover(|button| button.bg(theme::row_hover()))
-                        .child(icon(IconName::Close, 14., theme::text_muted()))
-                        .on_click(cx.listener(|this, _, _, cx| this.set_reply(None, cx))),
-                ),
-        )
+        let close = div()
+            .size(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .child(icon(IconName::Close, 14., theme::text_muted()));
+        let close = if live {
+            let editing = matches!(strip, Strip::Edit(_));
+            close
+                .id(close_id)
+                .debug_selector(|| COMPOSER_STRIP_CLOSE_TAG.into())
+                .cursor_pointer()
+                .hover(|button| button.bg(theme::row_hover()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if editing {
+                        this.cancel_edit(window, cx);
+                    } else {
+                        this.set_reply(None, cx);
+                    }
+                }))
+                .into_any_element()
+        } else {
+            close.into_any_element()
+        };
+        h_flex()
+            .w_full()
+            .h(px(STRIP_HEIGHT))
+            .mb(px(STRIP_GAP))
+            .gap(px(12.))
+            .items_center()
+            .px(px(12.))
+            .rounded(px(10.))
+            .bg(theme::row_hover())
+            .child(symbol_icon)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::accent_text())
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme::text_muted())
+                            .child(excerpt),
+                    ),
+            )
+            .child(close)
     }
 }
 
@@ -907,8 +902,7 @@ impl Render for Composer {
                 }
             }))
             .children(notice)
-            .children(self.render_reply_slot(window, cx))
-            .children(self.render_edit_strip(cx))
+            .children(self.render_strip_slot(window, cx))
             .children(self.render_urgent_banner(cx))
             .children(self.render_audience_hint())
             .children(self.render_meeting_chip())

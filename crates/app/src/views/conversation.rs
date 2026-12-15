@@ -99,6 +99,7 @@ use crate::translation::TranslationLine;
 use crate::typing::typing_tooltip;
 use crate::video_player;
 use app_ui_kit::layout::{COMFY_RUNWAY_WIDTH, ISLAND_GAP};
+use app_ui_kit::motion::Opening;
 use detached::DetachedWindow;
 use feed::{FeedStash, subject_input};
 use mcp::ReactionProposal;
@@ -151,6 +152,9 @@ const TYPING_SIDE_INSET: f32 = 20.;
 const COMPOSER_TOP_GAP: f32 = 16.;
 const TYPING_TOP_GAP: f32 = 16.;
 const TYPING_BOTTOM_GAP: f32 = 8.;
+/// What the typing bubble needs under the last message beyond [`COMPOSER_TOP_GAP`].
+const TYPING_EXTRA_ROOM: f32 =
+    TYPING_TOP_GAP + TYPING_BUBBLE_HEIGHT + TYPING_BOTTOM_GAP - COMPOSER_TOP_GAP;
 pub const TYPING_TAG: &str = "shell/islands/main/typing";
 const TYPING_DOT_SIZE: f32 = 5.;
 const TYPING_DOT_COUNT: usize = 3;
@@ -288,6 +292,9 @@ pub struct ConversationView {
     context_serial: u64,
     timeline_bounds: TimelineBounds,
     typing_offset: Cell<f32>,
+    typing_space: Opening,
+    /// Rows in view or below it were added, removed or replaced since the last draw.
+    rows_moved: bool,
     typing_measure: Rc<TypingMeasure>,
     typing_pulse: Entity<TypingPulse>,
     header_width: Rc<Cell<f32>>,
@@ -923,6 +930,8 @@ impl ConversationView {
             context_serial: 0,
             timeline_bounds: TimelineBounds::default(),
             typing_offset: Cell::new(TYPING_BOTTOM_GAP),
+            typing_space: Opening::default(),
+            rows_moved: false,
             typing_measure,
             typing_pulse,
             header_width: Rc::default(),
@@ -1819,13 +1828,13 @@ impl Render for ConversationView {
         if newest_on_top && rows_seen != usize::MAX {
             self.feed_at_top = rows_seen == 0;
         }
-        // Once the reader scrolls away the list no longer follows its end, so the strip can open fully
-        // without moving the messages. An open message menu stays where it opened, so its message must not
+        // Room above the composer opens and closes over a few frames only for a chat resting at its end. Scrolled
+        // up, the messages stay put anyway. An open message menu stays where it opened, so its message must not
         // glide away from it.
-        if self.context_menu.is_some() || !self.scroller.read(cx).is_following_tail() {
-            self.composer
-                .update(cx, |composer, _| composer.end_reply_glide());
-        }
+        let may_glide =
+            !in_feed && self.context_menu.is_none() && self.scroller.read(cx).is_following_tail();
+        self.composer
+            .update(cx, |composer, _| composer.let_strip_glide(may_glide));
         let forward_selection = self.active_forward_selection(cx);
         let rows = self.rows.clone();
         let rows_seen = self.feed_rows_seen.clone();
@@ -1848,7 +1857,16 @@ impl Render for ConversationView {
         let timeline_top_inset = pin_banner_inset(pin_banner.is_some());
         let comfy = self.app.read(cx).account_chat_settings().message_density
             != teams_core::MessageDensity::Compact;
+        let rows_moved = std::mem::take(&mut self.rows_moved);
         let typing_line = self.render_typing_line(cx);
+        self.typing_space
+            .set(typing_line.is_some(), may_glide && !rows_moved, cx);
+        let typing_moving = self.typing_space.moving(cx);
+        if typing_moving {
+            window.request_animation_frame();
+        }
+        // The bubble shows once its room is open, so it never covers the last message.
+        let typing_line = typing_line.filter(|_| !typing_moving);
         if typing_line.is_none() {
             clear_typing_place(&self.typing_measure, &self.typing_pulse, window);
         }
@@ -1985,12 +2003,10 @@ impl Render for ConversationView {
                 view.update(cx, |this, cx| this.leave_detached(cx)).ok();
             })
         })
-        .with_list_style(StyleRefinement::default().pb(px(if typing_line.is_some() {
-            TYPING_TOP_GAP + TYPING_BUBBLE_HEIGHT + TYPING_BOTTOM_GAP
-        } else if in_feed {
+        .with_list_style(StyleRefinement::default().pb(px(if in_feed {
             0.
         } else {
-            COMPOSER_TOP_GAP
+            COMPOSER_TOP_GAP + TYPING_EXTRA_ROOM * self.typing_space.share(cx)
         })))
         .with_top_inset(timeline_top_inset);
 
@@ -2674,10 +2690,68 @@ mod tests {
             self.visual.update(|window, cx| window.render_frame(cx));
         }
 
+        fn drop_quote(&mut self) {
+            let view = self.view.clone();
+            self.visual.update(|_, cx| {
+                let composer = view.read(cx).composer.clone();
+                composer.update(cx, |composer, cx| composer.set_reply(None, cx));
+            });
+            self.visual.run_until_parked();
+            self.visual.update(|window, cx| window.render_frame(cx));
+        }
+
+        /// Frame by frame until `moving` says no; the last row's bottom edge and its distance to the composer.
+        fn watch(&mut self, mut moving: impl FnMut(&mut Self) -> bool) -> Vec<(Pixels, Pixels)> {
+            let mut seen = Vec::new();
+            loop {
+                let timeline = self
+                    .visual
+                    .debug_bounds(super::TIMELINE_TAG)
+                    .expect("timeline");
+                let row = self.last_row_bottom();
+                seen.push((row, timeline.bottom() - row));
+                assert!(seen.len() < 20, "never came to rest: {seen:?}");
+                if !moving(self) {
+                    return seen;
+                }
+                self.frames(1);
+            }
+        }
+
+        fn set_typing(&mut self, typing: bool) {
+            let (view, chat_id) = (self.view.clone(), self.chat_id.clone());
+            self.visual.update(|_, cx| {
+                let app = view.read(cx).app.clone();
+                app.update(cx, |state, cx| {
+                    if typing {
+                        state.typing.start(
+                            &chat_id,
+                            "user-older",
+                            "Older Example",
+                            std::time::Instant::now(),
+                            chrono::Utc::now() + chrono::Duration::days(1),
+                        );
+                    } else {
+                        state.typing.clear(&chat_id, "user-older");
+                    }
+                    cx.notify();
+                });
+                view.update(cx, |_, cx| cx.notify());
+            });
+            self.visual.run_until_parked();
+            self.visual.update(|window, cx| window.render_frame(cx));
+        }
+
+        fn typing_moving(&mut self) -> bool {
+            let view = self.view.clone();
+            self.visual
+                .update(|_, cx| view.read(cx).typing_space.moving(cx))
+        }
+
         fn gliding(&mut self) -> bool {
             let view = self.view.clone();
             self.visual
-                .update(|_, cx| view.read(cx).composer.read(cx).reply_glides(cx))
+                .update(|_, cx| view.read(cx).composer.read(cx).strip_glides(cx))
         }
 
         /// The top edge of the first drawn row, as (row, position).
@@ -2845,7 +2919,171 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn only_an_opening_strip_glides(cx: &mut TestAppContext) {
+    fn a_closed_reply_moves_the_chat_down_in_steps_and_then_rests(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        let resting = chat.last_row_bottom();
+        chat.reply(1);
+        chat.frames(12);
+        let open = chat.last_row_bottom();
+        chat.drop_quote();
+        assert!(chat.gliding());
+        let seen = chat.watch(ReplyChat::gliding);
+        assert_eq!(seen[0].0, open, "nothing jumps at first");
+        assert!(seen.len() > 5, "{seen:?}");
+        assert!(
+            seen.windows(2).all(|pair| pair[1].0 >= pair[0].0),
+            "{seen:?}"
+        );
+        assert_eq!(chat.last_row_bottom(), resting);
+        chat.frames(3);
+        assert_eq!(chat.last_row_bottom(), resting, "the chat rests");
+    }
+
+    #[gpui_kit::test]
+    fn an_own_message_sent_with_a_quote_moves_the_chat_once(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        let resting = chat.last_row_bottom();
+        chat.reply(1);
+        chat.frames(12);
+        let view = chat.view.clone();
+        // What a send does: the quote goes and the row comes in the same step.
+        chat.visual.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let outgoing = crate::outgoing::Outgoing {
+                    banner: None,
+                    draft: teams_core::Draft::plain("an answer"),
+                    subject: None,
+                    mentions: Vec::new(),
+                    link_preview: None,
+                    reply: None,
+                    edit: None,
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    importance: Default::default(),
+                };
+                this.composer
+                    .update(cx, |composer, cx| composer.set_reply(None, cx));
+                this.push_pending("own".into(), chrono::Utc::now(), &outgoing, None, cx);
+                this.rebuild(false, cx);
+                assert_eq!(this.rows.borrow().last().map(Row::key), Some("own"));
+                this.scroller
+                    .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+            })
+        });
+        chat.visual.run_until_parked();
+        chat.visual.update(|window, cx| window.render_frame(cx));
+        assert!(chat.gliding(), "the strip still slides away");
+        assert!((chat.last_row_bottom() - resting).abs() <= px(1.));
+        chat.frames(2);
+        // The server's copy replaces the sent row while the strip still closes.
+        chat.visual.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let mut rows = this.rows.borrow().clone();
+                let Some(Row::Message(message)) = rows.last_mut() else {
+                    panic!("the sent row is the last one");
+                };
+                message.key = "server-id".into();
+                this.apply_rows(rows, false, cx);
+            })
+        });
+        chat.frames(1);
+        assert!(chat.gliding());
+        let seen = chat.watch(ReplyChat::gliding);
+        assert!(seen.len() > 3, "{seen:?}");
+        assert!(
+            seen.iter().all(|(row, gap)| {
+                (*row - resting).abs() <= px(1.) && (*gap - seen[0].1).abs() <= px(1.)
+            }),
+            "the chat stays at its end: {seen:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn older_history_loaded_above_leaves_the_glide_alone(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.reply(1);
+        chat.frames(12);
+        let open = chat.last_row_bottom();
+        chat.drop_quote();
+        let view = chat.view.clone();
+        // Each rebuild also takes in more of the cached history, as after a saved edit or a reaction.
+        chat.visual.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let rows = this.rows.borrow().len();
+                this.rebuild(false, cx);
+                assert!(this.rows.borrow().len() > rows);
+            })
+        });
+        chat.visual.run_until_parked();
+        chat.visual.update(|window, cx| window.render_frame(cx));
+        assert!(chat.gliding());
+        assert_eq!(chat.last_row_bottom(), open, "the room is not gone at once");
+        assert!(chat.watch(ReplyChat::gliding).len() > 5);
+    }
+
+    #[gpui_kit::test]
+    fn a_reply_right_after_sending_opens_from_nothing(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        let resting = chat.last_row_bottom();
+        chat.reply(1);
+        chat.frames(12);
+        let view = chat.view.clone();
+        chat.drop_quote();
+        chat.visual.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let mut rows = this.rows.borrow().clone();
+                rows.remove(rows.len() - 2);
+                this.apply_rows(rows, false, cx);
+            })
+        });
+        chat.frames(2);
+        assert!(chat.gliding());
+        assert!((chat.last_row_bottom() - resting).abs() <= px(1.));
+        chat.reply(1);
+        assert!((chat.last_row_bottom() - resting).abs() <= px(1.));
+        chat.frames(12);
+        let moved = resting - chat.last_row_bottom();
+        assert!((moved - px(60.)).abs() <= px(1.), "{moved:?}");
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_reply_while_scrolled_up_moves_nothing(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        chat.reply(1);
+        chat.frames(12);
+        chat.scroll(MessageScroll::PageUp);
+        let before = chat.top_row();
+        chat.drop_quote();
+        assert!(!chat.gliding());
+        assert_eq!(chat.top_row(), before);
+    }
+
+    #[gpui_kit::test]
+    fn the_typing_bubble_gets_its_room_in_steps(cx: &mut TestAppContext) {
+        let mut chat = ReplyChat::open(cx);
+        let resting = chat.last_row_bottom();
+        chat.set_typing(true);
+        assert!(chat.typing_moving());
+        assert!(chat.visual.debug_bounds(super::TYPING_TAG).is_none());
+        let opening = chat.watch(ReplyChat::typing_moving);
+        assert!(opening.len() > 5, "{opening:?}");
+        assert!(
+            opening.windows(2).all(|pair| pair[1].0 <= pair[0].0),
+            "{opening:?}"
+        );
+        let moved = resting - chat.last_row_bottom();
+        assert!((moved - px(super::TYPING_EXTRA_ROOM)).abs() <= px(1.));
+        assert!(chat.visual.debug_bounds(super::TYPING_TAG).is_some());
+
+        chat.set_typing(false);
+        assert!(chat.visual.debug_bounds(super::TYPING_TAG).is_none());
+        let closing = chat.watch(ReplyChat::typing_moving);
+        assert!(closing.len() > 5, "{closing:?}");
+        assert_eq!(chat.last_row_bottom(), resting);
+    }
+
+    #[gpui_kit::test]
+    fn only_a_change_of_the_strip_glides(cx: &mut TestAppContext) {
         let mut chat = ReplyChat::open(cx);
         chat.reply(1);
         chat.frames(12);
@@ -2853,22 +3091,20 @@ mod tests {
         chat.reply(2);
         assert!(!chat.gliding(), "the strip was already open");
 
-        let view = chat.view.clone();
-        let drop_quote = |chat: &mut ReplyChat| {
-            chat.visual.update(|_, cx| {
-                let composer = view.read(cx).composer.clone();
-                composer.update(cx, |composer, cx| composer.set_reply(None, cx));
-            });
-        };
-        drop_quote(&mut chat);
-        chat.frames(1);
+        // Closed and opened again midway: it turns around where it is.
+        let open = chat.last_row_bottom();
+        chat.drop_quote();
+        chat.frames(3);
+        let midway = chat.last_row_bottom();
+        assert!(midway > open && chat.gliding());
         chat.reply(1);
-        assert!(chat.gliding());
-        drop_quote(&mut chat);
-        assert!(!chat.gliding(), "a closed strip has nothing left to open");
-        chat.frames(1);
+        assert_eq!(chat.last_row_bottom(), midway);
+        chat.frames(12);
+        assert!(!chat.gliding());
+        assert_eq!(chat.last_row_bottom(), open, "no height is left over");
 
-        chat.reply(1);
+        let view = chat.view.clone();
+        chat.drop_quote();
         assert!(chat.gliding());
         chat.visual.update(|window, cx| {
             let composer = view.read(cx).composer.clone();
@@ -2880,7 +3116,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn reduced_motion_opens_the_strip_at_once(cx: &mut TestAppContext) {
+    fn reduced_motion_opens_and_closes_the_strip_at_once(cx: &mut TestAppContext) {
         let mut chat = ReplyChat::open(cx);
         chat.visual.update(|_, cx| cx.set_reduce_motion(true));
         let resting = chat.last_row_bottom();
@@ -2888,6 +3124,9 @@ mod tests {
         assert!(!chat.gliding());
         let moved = resting - chat.last_row_bottom();
         assert!((moved - px(60.)).abs() <= px(1.), "{moved:?}");
+        chat.drop_quote();
+        assert!(!chat.gliding());
+        assert_eq!(chat.last_row_bottom(), resting);
     }
 
     #[gpui_kit::test]

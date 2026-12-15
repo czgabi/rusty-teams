@@ -704,7 +704,9 @@ mod keys {
 
     /// Draws only when something asks for it, unlike `render_frame`.
     #[gpui_kit::test]
-    fn an_opening_reply_strip_asks_for_frames_until_it_is_open(cx: &mut TestAppContext) {
+    fn a_reply_strip_asks_for_frames_only_while_it_opens_or_closes(cx: &mut TestAppContext) {
+        use super::super::render::{COMPOSER_STRIP_CLOSE_TAG, COMPOSER_STRIP_SLOT_TAG};
+
         let mut typist = typist(cx);
         let next_frame = |typist: &mut Typist| {
             typist
@@ -727,16 +729,106 @@ mod keys {
                     }),
                     cx,
                 );
-                composer.glide_reply_in(cx);
+                composer.let_strip_glide(true);
             });
         });
-        let mut frames = 0;
-        while next_frame(&mut typist) > 0 {
-            frames += 1;
-            assert!(frames < 30, "the open strip still asks for frames");
-        }
+        let frames_until_rest = |typist: &mut Typist| {
+            let mut frames = 0;
+            while next_frame(typist) > 0 {
+                frames += 1;
+                assert!(frames < 30, "the resting strip still asks for frames");
+            }
+            assert_eq!(next_frame(typist), 0);
+            frames
+        };
+        let shown = |typist: &mut Typist, tag: &'static str| {
+            gpui_kit::VisualTestContext::from_window(typist.handle, typist.cx)
+                .debug_bounds(tag)
+                .is_some()
+        };
+        let frames = frames_until_rest(&mut typist);
         assert!(frames >= 9, "the strip stopped after {frames} frames");
-        assert_eq!(next_frame(&mut typist), 0);
+        assert!(shown(&mut typist, COMPOSER_STRIP_CLOSE_TAG));
+
+        typist.type_text("answer");
+        while next_frame(&mut typist) > 0 {}
+        let composer = typist.composer.clone();
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.submit_current(window, cx);
+                assert!(composer.reply.is_none() && composer.draft.is_blank());
+            });
+        });
+        assert!(shown(&mut typist, COMPOSER_STRIP_SLOT_TAG));
+        assert!(
+            !shown(&mut typist, COMPOSER_STRIP_CLOSE_TAG),
+            "a closing strip has no button"
+        );
+        typist.type_text("next");
+        assert!(typist.outgoing().reply.is_none());
+        frames_until_rest(&mut typist);
+        assert!(!shown(&mut typist, COMPOSER_STRIP_SLOT_TAG));
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_strip_glides_and_a_restored_reply_does_not(cx: &mut TestAppContext) {
+        use super::super::{EditPreview, Outgoing, ReplyPreview};
+
+        let mut typist = typist(cx);
+        let composer = typist.composer.clone();
+        let gliding = |typist: &mut Typist| {
+            let composer = typist.composer.clone();
+            typist.cx.update(|cx| composer.read(cx).strip_glides(cx))
+        };
+        let outgoing = |reply, edit| Outgoing {
+            banner: None,
+            draft: teams_core::Draft::plain("text"),
+            subject: None,
+            mentions: Vec::new(),
+            link_preview: None,
+            reply,
+            edit,
+            images: Vec::new(),
+            files: Vec::new(),
+            importance: Default::default(),
+        };
+        let edit = EditPreview {
+            message_id: "m1".into(),
+            excerpt: "text".into(),
+            scheduled: None,
+            post: false,
+        };
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.let_strip_glide(true);
+                composer.begin_edit(outgoing(None, Some(edit)), window, cx);
+            });
+            window.render_frame(cx);
+        });
+        assert!(gliding(&mut typist));
+        typist
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        typist.act(|window, cx| window.render_frame(cx));
+        assert!(!gliding(&mut typist));
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| composer.cancel_edit(window, cx));
+            window.render_frame(cx);
+        });
+        assert!(gliding(&mut typist));
+        let reply = ReplyPreview {
+            message_id: "m1".into(),
+            author: "Bo".into(),
+            excerpt: "question".into(),
+        };
+        typist.act(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.restore(&outgoing(Some(reply), None), window, cx);
+            });
+            window.render_frame(cx);
+        });
+        assert!(!gliding(&mut typist));
     }
 
     #[gpui_kit::test]

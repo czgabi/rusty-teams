@@ -890,8 +890,9 @@ impl ConversationView {
                 .iter()
                 .position(|row| matches!(row, Row::Message(message) if message.new_marker));
             self.feed_at_top = true;
+            self.rows_moved = true;
             self.composer
-                .update(cx, |composer, _| composer.end_reply_glide());
+                .update(cx, |composer, _| composer.settle_strip());
             self.scroller.update(cx, |scroller, cx| {
                 scroller.reset(new_len, cx);
                 if newest_on_top {
@@ -918,10 +919,15 @@ impl ConversationView {
                 changed_indices(&old_rows, &new_rows),
             )
         };
-        // New rows move the chat by themselves; the rest of a reply strip's glide joins that one move.
-        if splice.is_some() {
+        // Older history loaded above the view moves nothing on screen.
+        let first_drawn = self.scroller.read(cx).top_item();
+        if splice
+            .as_ref()
+            .is_some_and(|splice| splice.range.end > first_drawn)
+        {
+            self.rows_moved = true;
             self.composer
-                .update(cx, |composer, _| composer.end_reply_glide());
+                .update(cx, |composer, _| composer.rows_changed());
         }
         let top_changed = splice
             .as_ref()
