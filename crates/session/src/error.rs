@@ -74,7 +74,7 @@ pub fn needs_sign_in(reason: &str) -> bool {
     !lacks_consent(reason) && SIGN_IN_CODES.iter().any(|code| reason.contains(code))
 }
 
-fn lacks_consent(reason: &str) -> bool {
+pub(crate) fn lacks_consent(reason: &str) -> bool {
     SCOPE_REFUSALS.iter().any(|code| reason.contains(code))
 }
 

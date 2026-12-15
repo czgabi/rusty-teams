@@ -455,6 +455,27 @@ async fn a_token_wait_stops_once_the_reloaded_page_refuses_twice() {
 }
 
 #[tokio::test]
+async fn missing_consent_neither_reloads_nor_asks_for_a_sign_in() {
+    let refused = json!({"noToken": true, "refreshError": "invalid_grant: AADSTS65001"});
+    let browser = start_browser(vec![refused; 10], TEAMS_TAB.to_vec()).await;
+    let session = Session::connect_with(&browser.endpoint, fast_config())
+        .await
+        .unwrap();
+    let error = session
+        .request(
+            Method::Get,
+            "https://graph.microsoft.com/v1.0/me",
+            &Scope::graph("User.Read"),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.refresh_refused(), "{error}");
+    assert_eq!(browser.expressions.lock().unwrap().len(), 1, "one lookup");
+    assert!(!session.needs_sign_in());
+}
+
+#[tokio::test]
 async fn a_refused_session_that_teams_renews_after_the_reload_needs_no_sign_in() {
     let refused = json!({"noToken": true, "refreshError": "invalid_grant"});
     let mut answers = vec![refused; 5];

@@ -487,12 +487,16 @@ impl Session {
         let refused_guest = self.refused_in_tenant(&search);
         // A refused home session gets one reload per refusal, for all scopes (Teams web may
         // renew it on a fresh load); after that only a sign-in helps, and reloading again would
-        // loop. Missing consent refuses one scope only and takes the ordinary path.
+        // loop. Missing consent refuses one scope only, and no reload can grant it.
         let home_refused = self.tenant.is_none()
             && search
                 .refresh_error
                 .as_deref()
                 .is_some_and(crate::error::needs_sign_in);
+        let lacks_consent = search
+            .refresh_error
+            .as_deref()
+            .is_some_and(crate::error::lacks_consent);
         let refusal_turn = home_refused.then(|| {
             let now = Instant::now();
             let wait = self.recovery_wait();
@@ -510,7 +514,7 @@ impl Session {
                 return Ok((results, Path::Page));
             }
         }
-        if !refused_guest && matches!(refusal_turn, None | Some(Turn::Reload)) {
+        if !refused_guest && !lacks_consent && matches!(refusal_turn, None | Some(Turn::Reload)) {
             // One caller per scope reloads and waits; the rest queue here, then see its result or the cooldown.
             let turn = self
                 .token_waits
