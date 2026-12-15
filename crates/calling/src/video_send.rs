@@ -555,6 +555,10 @@ impl LocalVideo {
                 SendSource::Camera => &self.camera,
                 SendSource::Screen => &self.screen,
             };
+            if source == SendSource::Screen && self.share_parameters_pending {
+                // The sender still refuses parameters, and a refused limit is not tried again.
+                continue;
+            }
             let frame = self.frame_size_of(source);
             let Some(requested) = outgoing
                 .requested
