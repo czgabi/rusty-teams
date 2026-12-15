@@ -52,15 +52,21 @@ pub struct Homes {
 
 impl Homes {
     pub fn detect() -> Homes {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut homes = Homes::host_only();
+        #[cfg(windows)]
+        if let Some((distro, home)) = wsl::default_home() {
+            homes.entries.push((Location::Wsl { distro }, home));
+        }
+        homes
+    }
+
+    /// Without WSL, whose lookup starts the default distribution.
+    pub fn host_only() -> Homes {
         let mut entries = Vec::new();
         #[cfg(windows)]
-        {
-            if let Some(profile) = std::env::var_os("USERPROFILE") {
-                entries.push((Location::Windows, PathBuf::from(profile)));
-            }
-            if let Some((distro, home)) = wsl::default_home() {
-                entries.push((Location::Wsl { distro }, home));
-            }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            entries.push((Location::Windows, PathBuf::from(profile)));
         }
         #[cfg(not(windows))]
         if let Some(home) = std::env::var_os("HOME") {

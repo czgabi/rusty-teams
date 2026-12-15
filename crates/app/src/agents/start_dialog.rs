@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use agents::{AgentAction, Environment};
+use agents::{AgentAction, AgentProfile, Environment};
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -14,9 +14,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::problem_notice::{Place, acts_without_asking, no_questions_line, problem_notice};
 use super::runs::{SessionTarget, StartOptions, StartRequest};
 use super::session_options::{
-    SessionOption, attach_inboxes, default_wsl_distro, load_sessions, merged_options, run_options,
+    SessionOption, attach_inboxes, default_wsl_distro, keep_reachable, load_sessions,
+    merged_options, run_options,
 };
 use super::start_dialog_pickers::{MenuPart, MenuRow, locked_select, picker_row, select};
 use super::{
@@ -83,6 +85,7 @@ pub struct StartDialog {
     show_prompt: bool,
     body_scroll: ScrollHandle,
     prompt_scroll: ScrollHandle,
+    profile: Option<AgentProfile>,
     environment: Environment,
     default_working_dir: String,
     working_dir: String,
@@ -123,14 +126,16 @@ impl StartDialog {
             }
         })
         .detach();
+        if let Some(runs) = runs_handle(cx) {
+            // An agent installed since the last look must not be reported as missing.
+            runs.update(cx, |runs, cx| runs.detect(cx));
+            cx.observe_in(&runs, window, |this, _, window, cx| {
+                this.follow_profile(window, cx);
+                cx.notify();
+            })
+            .detach();
+        }
         let runs = runs_handle(cx).map(|runs| runs.read(cx));
-        let profile = runs.and_then(|runs| {
-            runs.settings()
-                .agents
-                .iter()
-                .find(|profile| profile.id == action.agent_id)
-                .cloned()
-        });
         let recent_working_dirs = runs
             .map(|runs| {
                 runs.settings()
@@ -138,14 +143,6 @@ impl StartDialog {
                     .to_vec()
             })
             .unwrap_or_default();
-        let offers_sessions = profile.as_ref().is_some_and(agents::supports_resume);
-        let asks_for_directory = profile.as_ref().is_none_or(|profile| profile.is_command());
-        let run_sessions = match runs {
-            Some(runs) if offers_sessions => {
-                run_options(&runs.for_agent(&action.agent_id), app.read(cx), Utc::now())
-            }
-            _ => Vec::new(),
-        };
         let mut dialog = StartDialog {
             app,
             subtitle: agent_name.to_owned(),
@@ -157,25 +154,105 @@ impl StartDialog {
             show_prompt: false,
             body_scroll: ScrollHandle::new(),
             prompt_scroll: ScrollHandle::new(),
-            environment: profile
-                .as_ref()
-                .map(|profile| profile.environment.clone())
-                .unwrap_or_default(),
+            profile: None,
+            environment: Environment::default(),
             default_working_dir: action.working_dir.clone(),
             working_dir: action.working_dir.clone(),
             recent_working_dirs,
-            offers_sessions,
-            asks_for_directory,
-            scans_external: profile
-                .is_some_and(|profile| profile.output == agents::OutputFormat::ClaudeStreamJson)
-                && offers_sessions,
-            run_sessions,
+            offers_sessions: false,
+            asks_for_directory: true,
+            scans_external: false,
+            run_sessions: Vec::new(),
             external_sessions: Vec::new(),
             selected_session: None,
             action,
         };
-        dialog.load_external(cx);
+        dialog.follow_profile(window, cx);
         dialog
+    }
+
+    /// Takes over the agent of the action, also when it moves from WSL to Windows while the
+    /// dialog is open: its sessions are in another place then.
+    fn follow_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(runs) = runs_handle(cx) else {
+            return;
+        };
+        let runs = runs.read(cx);
+        let Some(profile) = runs
+            .settings()
+            .agents
+            .iter()
+            .find(|profile| profile.id == self.action.agent_id)
+            .filter(|profile| self.profile.as_ref() != Some(profile))
+            .cloned()
+        else {
+            return;
+        };
+        self.subtitle = profile.name.clone();
+        self.asks_for_directory = profile.is_command();
+        let offers_sessions = agents::supports_resume(&profile);
+        let same_place = self.profile.as_ref().is_some_and(|old| {
+            old.environment == profile.environment
+                && old.output == profile.output
+                && self.offers_sessions == offers_sessions
+        });
+        if same_place {
+            self.profile = Some(profile);
+            return;
+        }
+        if self.profile.is_some() {
+            let chose_folder = self.working_dir != self.default_working_dir;
+            let settings = runs.settings();
+            if let Some(action) = settings
+                .actions
+                .iter()
+                .find(|action| action.id == self.action.id)
+            {
+                self.default_working_dir = action.working_dir.clone();
+            }
+            self.recent_working_dirs = settings.recent_working_dirs_of(&profile.id).to_vec();
+            self.working_dir = Some(&self.working_dir)
+                .filter(|_| chose_folder)
+                .and_then(|folder| match profile.environment {
+                    Environment::Host => agents::windows_path(folder),
+                    Environment::Wsl { .. } => None,
+                })
+                .unwrap_or_else(|| self.default_working_dir.clone());
+        }
+        self.offers_sessions = offers_sessions;
+        self.run_sessions = if self.offers_sessions {
+            let sessions: Vec<_> = runs
+                .for_agent(&profile.id)
+                .into_iter()
+                .filter(|run| run.lives_with(&profile))
+                .collect();
+            run_options(&sessions, self.app.read(cx), Utc::now())
+        } else {
+            Vec::new()
+        };
+        self.scans_external =
+            profile.output == agents::OutputFormat::ClaudeStreamJson && self.offers_sessions;
+        self.environment = profile.environment.clone();
+        self.external_sessions.clear();
+        self.profile = Some(profile);
+        if self.selected_session.is_some() {
+            self.choose_session(None, window, cx);
+        }
+        self.load_external(cx);
+    }
+
+    /// True when the run would certainly fail, see [`problem_notice`].
+    fn cannot_run(&self, cx: &App) -> bool {
+        runs_handle(cx).is_some_and(|runs| runs.read(cx).problem(&self.action.agent_id).is_some())
+    }
+
+    fn runs_on_windows(&self) -> bool {
+        cfg!(windows)
+            && self
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.is_command())
+            && self.environment == Environment::Host
     }
 
     fn load_external(&mut self, cx: &mut Context<Self>) {
@@ -187,12 +264,17 @@ impl StartDialog {
             .map(|runs| runs.read(cx).session_ids())
             .unwrap_or_default();
         let demo = crate::agent_api::is_demo(cx);
+        let can_deliver = agents::can_deliver(&environment);
         cx.spawn(async move |this, cx| {
+            let wanted = environment.clone();
             let loaded = cx
                 .background_executor()
                 .spawn(async move { load_sessions(&environment, demo) })
                 .await;
             this.update(cx, |this, cx| {
+                if this.environment != wanted {
+                    return;
+                }
                 this.external_sessions = merged_options(
                     &loaded.desktop,
                     &loaded.running,
@@ -201,6 +283,8 @@ impl StartDialog {
                     Utc::now(),
                 );
                 attach_inboxes(&mut this.run_sessions, &loaded);
+                keep_reachable(&mut this.run_sessions, can_deliver);
+                keep_reachable(&mut this.external_sessions, can_deliver);
                 cx.notify();
             })
             .ok();
@@ -238,9 +322,12 @@ impl StartDialog {
             multiple: false,
             prompt: None,
         });
-        let environment = self.environment.clone();
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            // Read now: the agent may have moved to Windows while the folder was chosen.
+            let Ok(environment) = this.read_with(cx, |this, _| this.environment.clone()) else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {
@@ -296,7 +383,7 @@ impl StartDialog {
 
     fn start(&mut self, cx: &mut Context<Self>) {
         let extra = self.input.read(cx).value().trim().to_owned();
-        if self.selected_session.is_some() && extra.is_empty() {
+        if self.cannot_run(cx) || (self.selected_session.is_some() && extra.is_empty()) {
             return;
         }
         let options = self.start_options();
@@ -657,6 +744,16 @@ impl StartDialog {
                         .child(tr("agents.start.chat_invisible")),
                 )
             })
+            .children(problem_notice(&self.action.agent_id, Place::Dialog, cx))
+            .when(self.runs_on_windows() && !self.cannot_run(cx), |card| {
+                card.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_soft())
+                        .child(tr("agents.start.runs_on_windows")),
+                )
+                .children(acts_without_asking(&self.action.agent_id, cx).then(no_questions_line))
+            })
             .child(self.pickers(cx))
             .child(self.field(window, cx))
             .child(self.prompt_section(cx));
@@ -664,8 +761,8 @@ impl StartDialog {
     }
 
     fn buttons(&self, cx: &mut Context<Self>) -> Div {
-        let blocked =
-            self.selected_session.is_some() && self.input.read(cx).value().trim().is_empty();
+        let blocked = self.cannot_run(cx)
+            || (self.selected_session.is_some() && self.input.read(cx).value().trim().is_empty());
         let start_label = if self.selected_session.is_some() {
             tr("agents.start.send")
         } else if self.needs_allow {

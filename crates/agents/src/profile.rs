@@ -108,6 +108,10 @@ impl AgentProfile {
         self.open_session_command = replacement.to_string();
     }
 
+    pub(crate) fn is_untouched_wsl_preset(&self) -> bool {
+        *self == Self::claude_wsl() || *self == Self::copilot_wsl()
+    }
+
     pub fn claude_wsl() -> Self {
         Self {
             id: "claude".to_string(),

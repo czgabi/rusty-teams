@@ -205,7 +205,13 @@ pub struct SessionLoad {
 }
 
 pub fn load_sessions(environment: &Environment, demo: bool) -> SessionLoad {
-    let Some(sessions_dir) = registry_dir(environment, &agent_homes(demo)) else {
+    let homes = if demo || *environment != Environment::Host {
+        agent_homes(demo)
+    } else {
+        // Looking for homes in WSL would start a distribution.
+        Homes::host_only()
+    };
+    let Some(sessions_dir) = registry_dir(environment, &homes) else {
         return SessionLoad::default();
     };
     SessionLoad {
@@ -235,6 +241,14 @@ pub fn attach_inboxes(options: &mut [SessionOption], load: &SessionLoad) {
                 sessions_dir: load.sessions_dir.clone(),
             });
         }
+    }
+}
+
+/// Leaves out sessions that are open in a terminal and cannot take a message there: sending to
+/// one always fails, and resuming it would run the session twice.
+pub fn keep_reachable(options: &mut Vec<SessionOption>, can_deliver: bool) {
+    if !can_deliver {
+        options.retain(|option| option.inbox.is_none());
     }
 }
 
@@ -398,6 +412,11 @@ mod tests {
             sessions_dir: PathBuf::from("/sessions"),
         };
         attach_inboxes(&mut options, &load);
+        let mut reachable = options.clone();
+        keep_reachable(&mut reachable, true);
+        assert_eq!(reachable, options);
+        keep_reachable(&mut reachable, false);
+        assert_eq!(ids(&reachable), ["b", "c"]);
         let inboxes: Vec<bool> = options
             .iter()
             .map(|option| option.inbox.is_some())

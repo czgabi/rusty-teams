@@ -487,6 +487,7 @@ fn main() {
             if mode.capabilities().mcp_agents {
                 agent_api::init(state.read(cx).store.clone(), arguments.demo, cx);
                 agents::install(state.clone(), cx);
+                agents::watch_machine(cx);
                 agent_direct::install(state.clone(), cx);
             }
             diagnostics::milestone(format_args!("agents installed"));

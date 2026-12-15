@@ -670,6 +670,25 @@ agents:
     action_default: standaard van de actie
     from_session: uit de sessie
     other_distro: Die map staat in een andere WSL-distributie dan de agent
+    runs_on_windows: "Deze agent draait rechtstreeks in Windows, met je bestanden en je eigen instellingen van het agentprogramma."
+  problem:
+    no_linux: "%{agent} is ingesteld om in WSL te draaien, maar WSL heeft geen Linux-distributie op deze computer."
+    distro_missing: "%{agent} is ingesteld om in de WSL-distributie %{distro} te draaien, die niet op deze computer is geïnstalleerd."
+    program_missing: "%{program} is niet gevonden op deze computer."
+    prompt_needs_exe: "De npm-versie van %{program} kan het bericht in Windows niet lezen."
+    advice_windows: "%{program} is ook in Windows geïnstalleerd en kan in plaats daarvan worden gebruikt."
+    advice_install: "Installeer %{program} op deze computer en klik daarna op 'Opnieuw controleren'."
+    advice_winget: "Installeer de WinGet-versie en klik daarna op 'Opnieuw controleren'."
+    advice_settings: "Wijzig de agent in Instellingen > Agents en klik daarna op 'Opnieuw controleren'."
+    use_windows: "%{program} in Windows gebruiken"
+    install_page: "Installatiepagina openen"
+    check_again: "Opnieuw controleren"
+    open_settings: "Instellingen openen"
+    not_signed_in: "Claude Code is niet aangemeld. Open een terminal, voer claude uit, meld je aan en probeer het opnieuw."
+    folder_missing: "De map %{folder} bestaat niet"
+    session_elsewhere: "Deze sessie draaide in een ander systeem, waar de agent niet meer draait."
+    not_signed_in_wsl: "Claude Code is niet aangemeld in WSL. Open je Linux-distributie, voer claude uit, meld je aan en probeer het opnieuw."
+    no_questions: "Deze agent is ingesteld om te handelen zonder te vragen. In Windows geldt dat voor al je bestanden."
   panel:
     empty: Nog geen agent-runs. Wijs een bericht aan en klik op de robotknop.
     running: Bezig

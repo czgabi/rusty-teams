@@ -99,6 +99,11 @@ fn read_peer_token(sessions_dir: &Path, process_id: u32) -> Option<PeerToken> {
         })
 }
 
+/// False where a running session has no way to take a message: Claude Code on Windows itself.
+pub fn can_deliver(environment: &Environment) -> bool {
+    cfg!(unix) || matches!(environment, Environment::Wsl { .. })
+}
+
 pub fn deliver(
     environment: &Environment,
     sessions_dir: &Path,

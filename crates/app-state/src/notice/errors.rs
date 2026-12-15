@@ -181,6 +181,9 @@ fn with_error(key: &str, error: &dyn std::fmt::Display) -> String {
     tr_with(key, &[("error", &error.to_string())])
 }
 
+/// Claude Code answers with this when nobody is signed in, or the sign-in is no longer valid.
+pub const SIGN_IN_HINT: &str = "Please run /login";
+
 /// Text of the messages the `agents` crate builds as plain strings (run failures, delivery,
 /// the settings Test button). Unknown text is returned unchanged.
 pub fn localize_agent_message(message: &str) -> String {
@@ -246,6 +249,15 @@ pub fn localize_agent_message(message: &str) -> String {
             };
         }
     }
+    if let Some(folder) = message
+        .strip_prefix("The folder ")
+        .and_then(|rest| rest.strip_suffix(" does not exist"))
+    {
+        return tr_with("agents.problem.folder_missing", &[("folder", folder)]);
+    }
+    if message.contains(SIGN_IN_HINT) {
+        return tr("agents.problem.not_signed_in");
+    }
     if let Some(code) = message.strip_prefix("exited with code ") {
         return tr_with("errors.agent.exited_with_code", &[("code", code)]);
     }
@@ -283,8 +295,13 @@ mod tests {
             "choose a model first",
             "send failed: broken pipe",
             "something unknown",
+            "The folder C:/work does not exist",
         ] {
             assert_eq!(localize_agent_message(message), message);
         }
+        assert_eq!(
+            localize_agent_message("Not logged in · Please run /login"),
+            tr("agents.problem.not_signed_in")
+        );
     }
 }

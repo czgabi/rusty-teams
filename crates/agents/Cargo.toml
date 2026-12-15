@@ -13,5 +13,8 @@ tokio.workspace = true
 uuid.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
 [dev-dependencies]
 tempfile.workspace = true

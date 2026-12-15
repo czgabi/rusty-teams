@@ -51,9 +51,36 @@ fn expand_home(path: &str) -> String {
         _ => return path.to_string(),
     };
     match std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        Ok(home) if cfg!(windows) => format!("{home}{}", remainder.replace('/', "\\")),
         Ok(home) => format!("{home}{remainder}"),
         Err(_) => path.to_string(),
     }
+}
+
+/// True for the home folder on this computer and the folders above it.
+pub(crate) fn contains_home(folder: &str) -> bool {
+    let folder = windows_path(folder).unwrap_or_else(|| folder.to_owned());
+    let folder = plain_path(&expand_home(&folder));
+    // Git Bash and some companies set a `HOME` that is not the Windows profile.
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .any(|home| plain_path(&home).starts_with(&folder))
+}
+
+/// The parts of a path in lower case, without `.`, `..` and empty ones.
+fn plain_path(path: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part.to_lowercase()),
+        }
+    }
+    parts
 }
 
 fn mcp_config_json(endpoint: &McpEndpoint) -> String {
@@ -98,6 +125,22 @@ pub fn wsl_path(path: &str) -> String {
         ),
         _ => path.to_string(),
     }
+}
+
+/// The Windows folder behind a WSL path, or `None` when it lies inside the Linux system.
+pub fn windows_path(path: &str) -> Option<String> {
+    if !path.starts_with('/') {
+        return Some(path.to_owned());
+    }
+    let rest = path.strip_prefix("/mnt/")?;
+    let (drive, folder) = rest.split_once('/').unwrap_or((rest, ""));
+    (drive.len() == 1 && drive.starts_with(|drive: char| drive.is_ascii_alphabetic())).then(|| {
+        format!(
+            "{}:\\{}",
+            drive.to_ascii_uppercase(),
+            folder.replace('/', "\\")
+        )
+    })
 }
 
 fn write_mcp_config(
@@ -370,6 +413,61 @@ pub fn open_session_invocation(
         cwd: None,
         stdin: None,
     })
+}
+
+/// How to show an "Open session" command to the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalLaunch {
+    pub invocation: Invocation,
+    /// Windows opens a plain console window for it.
+    pub new_console: bool,
+}
+
+/// Windows Terminal may be missing (Windows 10, or removed by the company), and it searches only
+/// the `PATH` for the program to run. So that program gets its full path, and without Windows
+/// Terminal it runs in a console window of its own.
+pub fn terminal_launch(
+    invocation: Invocation,
+    resolve: impl Fn(&str) -> Option<PathBuf>,
+) -> TerminalLaunch {
+    /// Commands of wt.exe itself, which can stand where a program is expected.
+    const OWN_COMMANDS: [&str; 6] = ["new-tab", "nt", "split-pane", "sp", "focus-tab", "ft"];
+    let keep = |invocation| TerminalLaunch {
+        invocation,
+        new_console: false,
+    };
+    if !crate::settings::runs_windows_terminal(&invocation.program) {
+        return keep(invocation);
+    }
+    let (folder, start) = match invocation.args.as_slice() {
+        [flag, folder, ..] if flag == "-d" => (Some(PathBuf::from(folder)), 2),
+        _ => (None, 0),
+    };
+    let Some(program) = invocation
+        .args
+        .get(start)
+        .filter(|program| !program.starts_with('-') && !OWN_COMMANDS.contains(&program.as_str()))
+    else {
+        return keep(invocation);
+    };
+    let program = match resolve(program) {
+        Some(found) if program != WSL_PROGRAM => found.to_string_lossy().into_owned(),
+        _ => program.clone(),
+    };
+    if resolve(&invocation.program).is_some() {
+        let mut invocation = invocation;
+        invocation.args[start] = program;
+        return keep(invocation);
+    }
+    TerminalLaunch {
+        invocation: Invocation {
+            program,
+            args: invocation.args[start + 1..].to_vec(),
+            cwd: folder,
+            stdin: None,
+        },
+        new_console: true,
+    }
 }
 
 pub fn version_check_invocation(profile: &AgentProfile) -> Invocation {
@@ -652,6 +750,30 @@ mod tests {
     }
 
     #[test]
+    fn wsl_folders_on_a_drive_have_a_windows_path() {
+        assert_eq!(
+            windows_path("/mnt/c/Work/app").as_deref(),
+            Some(r"C:\Work\app")
+        );
+        assert_eq!(windows_path("/mnt/d").as_deref(), Some("D:\\"));
+        assert_eq!(windows_path("~/repo").as_deref(), Some("~/repo"));
+        assert_eq!(windows_path(r"C:\Work").as_deref(), Some(r"C:\Work"));
+        assert_eq!(windows_path("/home/me/repo"), None);
+        assert_eq!(windows_path("/mnt/wslg/x"), None);
+    }
+
+    #[test]
+    fn the_home_folder_is_found_in_every_spelling() {
+        for folder in ["~", "~/", "~/.", "~/work/..", "~/.."] {
+            assert!(contains_home(folder), "{folder}");
+        }
+        for folder in ["~/work", crate::BUILD_WORKING_DIR] {
+            assert!(!contains_home(folder), "{folder}");
+        }
+        assert_eq!(plain_path(r"C:\Users\\Me\x\.."), ["c:", "users", "me"]);
+    }
+
+    #[test]
     fn agent_placeholder_renders_profile_id() {
         let mut profile = AgentProfile::claude_host();
         profile.command = "tool --agent {agent}".to_string();
@@ -692,6 +814,63 @@ mod tests {
             ]
             .map(String::from)
         );
+    }
+
+    #[test]
+    fn a_session_opens_without_windows_terminal() {
+        let args = |values: &[&str]| -> Vec<String> {
+            values.iter().map(|value| (*value).to_owned()).collect()
+        };
+        let host = Invocation {
+            program: "wt.exe".to_owned(),
+            args: args(&["-d", "C:/work", "claude", "--resume", "sid"]),
+            cwd: None,
+            stdin: None,
+        };
+        let claude = PathBuf::from("C:/bin/claude.exe");
+        let with_terminal = terminal_launch(host.clone(), |program| match program {
+            "wt.exe" => Some(PathBuf::from("C:/apps/wt.exe")),
+            _ => Some(claude.clone()),
+        });
+        assert!(!with_terminal.new_console);
+        assert_eq!(with_terminal.invocation.program, "wt.exe");
+        assert_eq!(
+            with_terminal.invocation.args,
+            args(&["-d", "C:/work", "C:/bin/claude.exe", "--resume", "sid"])
+        );
+        let without = terminal_launch(host, |program| {
+            (program == "claude").then(|| claude.clone())
+        });
+        assert!(without.new_console);
+        assert_eq!(without.invocation.program, "C:/bin/claude.exe");
+        assert_eq!(without.invocation.args, args(&["--resume", "sid"]));
+        assert_eq!(without.invocation.cwd, Some(PathBuf::from("C:/work")));
+
+        let wsl = Invocation {
+            program: "wt.exe".to_owned(),
+            args: args(&["wsl.exe", "--cd", "~", "-e", "claude"]),
+            cwd: None,
+            stdin: None,
+        };
+        let without = terminal_launch(wsl, |_| None);
+        assert_eq!(without.invocation.program, "wsl.exe");
+        assert_eq!(
+            without.invocation.args,
+            args(&["--cd", "~", "-e", "claude"])
+        );
+
+        // Other forms of wt.exe and other terminals stay as the user wrote them.
+        for (program, first) in [("wt.exe", "new-tab"), ("wt.exe", "-w"), ("kitty", "claude")] {
+            let own = Invocation {
+                program: program.to_owned(),
+                args: args(&[first, "x"]),
+                cwd: None,
+                stdin: None,
+            };
+            let launch = terminal_launch(own.clone(), |_| None);
+            assert_eq!(launch.invocation, own);
+            assert!(!launch.new_console);
+        }
     }
 
     #[test]

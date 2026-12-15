@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use agents::{
-    AgentAction, AgentProfile, AgentSettings, McpEndpoint, RunEvent, RunOutcome, RunStatus,
-    RunUpdate, RunningSession,
+    AgentAction, AgentFix, AgentProblem, AgentProfile, AgentSettings, Environment, Machine,
+    McpEndpoint, RunEvent, RunOutcome, RunStatus, RunUpdate, RunningSession,
 };
 use app_base::ui_locale::{tr, tr_with};
 use chrono::{DateTime, Utc};
@@ -15,10 +15,10 @@ use tokio::sync::{mpsc, oneshot};
 use super::lanes::{Admit, Lanes, RestoreInfo};
 use super::{
     MCP_POLL_INTERVAL, MCP_WAIT_LIMIT, demo, kills, mcp_bridge, mcp_config_directory,
-    message_context, open_run_session, raise_notice, store as run_store,
+    message_context, open_run_session, problems, raise_notice, store as run_store,
 };
 use crate::app_state::AppState;
-use crate::notice::errors::{describe_invocation, localize_agent_message};
+use crate::notice::errors::{SIGN_IN_HINT, describe_invocation, localize_agent_message};
 use crate::notice::truncated;
 use crate::runtime;
 
@@ -97,6 +97,9 @@ pub struct AgentRun {
     pub launch_session_id: Option<String>,
     #[serde(default = "launched_by_default")]
     pub launched: bool,
+    /// Where the session lives. `None` for runs stored before this was kept.
+    #[serde(default)]
+    pub environment: Option<Environment>,
 }
 
 fn launched_by_default() -> bool {
@@ -114,6 +117,19 @@ impl AgentRun {
             tr("agent_run.queued")
         } else {
             self.current_step.clone()
+        }
+    }
+
+    /// False when the agent moved out of WSL after the run: its session stayed there.
+    pub fn lives_with(&self, agent: &AgentProfile) -> bool {
+        match (&self.environment, &agent.environment) {
+            // Without a name it is the default distribution, which may be the named one.
+            (
+                Some(Environment::Wsl { distro: Some(old) }),
+                Environment::Wsl { distro: Some(now) },
+            ) => old.eq_ignore_ascii_case(now),
+            (Some(Environment::Wsl { .. }), Environment::Wsl { .. }) | (None, _) => true,
+            (Some(old), now) => old == now,
         }
     }
 
@@ -186,7 +202,7 @@ fn can_resume(settings: &AgentSettings, run: &AgentRun) -> bool {
             .agents
             .iter()
             .find(|agent| agent.id == run.agent_id)
-            .is_some_and(agents::supports_resume)
+            .is_some_and(|agent| agents::supports_resume(agent) && run.lives_with(agent))
 }
 
 fn remove_stale_mcp_configs() {
@@ -280,6 +296,8 @@ pub struct AgentRunsHandle(pub Entity<AgentRuns>);
 
 impl Global for AgentRunsHandle {}
 
+type Detector = fn(&[AgentProfile]) -> Machine;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartRequest {
     pub action_id: String,
@@ -314,6 +332,13 @@ pub struct AgentRuns {
     progress_saved_at: Option<Instant>,
     progress_unsaved: bool,
     wakeups: Vec<PendingWakeup>,
+    detector: Option<Detector>,
+    machine: Machine,
+    detection: u64,
+    /// The newest detection whose answer was used.
+    applied_detection: u64,
+    /// Failed runs that start again once the detection is done.
+    retrying: HashSet<u64>,
 }
 
 impl EventEmitter<AgentRunsEvent> for AgentRuns {}
@@ -377,6 +402,11 @@ impl AgentRuns {
             progress_saved_at: None,
             progress_unsaved: false,
             wakeups,
+            detector: None,
+            machine: Machine::default(),
+            detection: 0,
+            applied_detection: 0,
+            retrying: HashSet::new(),
         };
         mcp_bridge::set_app_sessions(agent_runs.app_session_ids(), cx);
         agent_runs.ensure_ticking(cx);
@@ -449,6 +479,9 @@ impl AgentRuns {
             .iter()
             .find(|profile| profile.id == run.agent_id)
             .ok_or("the agent no longer exists")?;
+        if !run.lives_with(profile) {
+            return Err(tr("agents.problem.session_elsewhere"));
+        }
         let action = AgentAction {
             working_dir: run.working_dir.clone(),
             ..action
@@ -530,9 +563,138 @@ impl AgentRuns {
         change: impl FnOnce(&mut AgentSettings),
         cx: &mut Context<Self>,
     ) {
+        let before = self.settings.agents.clone();
         change(&mut self.settings);
         run_store::save_settings(&self.app.read(cx).store, &self.settings);
+        self.keep_environments(&before, cx);
         cx.notify();
+    }
+
+    pub fn set_detector(&mut self, detector: Detector, cx: &mut Context<Self>) {
+        self.detector = Some(detector);
+        self.detect(cx);
+    }
+
+    /// Looks again at what this computer has to run agents with, off the UI thread.
+    pub fn detect(&mut self, cx: &mut Context<Self>) {
+        self.detect_then(|_, _| {}, cx);
+    }
+
+    /// Like [`Self::detect`], then goes on with what depends on the answer.
+    pub fn detect_then(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(detector) = self.detector else {
+            return then(self, cx);
+        };
+        self.detection += 1;
+        let detection = self.detection;
+        let agents = self.settings.agents.clone();
+        cx.spawn(async move |this, cx| {
+            let machine = cx
+                .background_executor()
+                .spawn(async move { detector(&agents) })
+                .await;
+            this.update(cx, |runs, cx| {
+                if detection > runs.applied_detection {
+                    runs.applied_detection = detection;
+                    runs.apply_machine(machine, cx);
+                }
+                then(runs, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_machine(&mut self, machine: Machine, cx: &mut Context<Self>) {
+        let before = self.settings.agents.clone();
+        // Saved, so that a WSL distribution installed later does not take the agent back.
+        if machine.move_presets_to_windows(&mut self.settings) {
+            run_store::save_settings(&self.app.read(cx).store, &self.settings);
+            self.keep_environments(&before, cx);
+        }
+        self.machine = machine;
+        cx.notify();
+    }
+
+    /// Notes on older runs where they ran. Until now the profile of their agent said so.
+    fn keep_environments(&mut self, before: &[AgentProfile], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for old in before {
+            let moved = self
+                .settings
+                .agents
+                .iter()
+                .any(|agent| agent.id == old.id && agent.environment != old.environment);
+            for run in self.runs.iter_mut().filter(|_| moved) {
+                if run.agent_id == old.id && run.environment.is_none() {
+                    run.environment = Some(old.environment.clone());
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.persist(cx);
+        }
+    }
+
+    /// Why the agent cannot run here and what helps, or `None` when nothing is known against it.
+    pub fn problem(&self, agent_id: &str) -> Option<(AgentProblem, AgentFix)> {
+        let agent = self
+            .settings
+            .agents
+            .iter()
+            .find(|agent| agent.id == agent_id)?;
+        Some((self.machine.problem(agent)?, self.machine.fix(agent)))
+    }
+
+    /// The agents the actions use that cannot run here, each once.
+    pub fn blocked_agents(&self) -> Vec<String> {
+        let mut blocked: Vec<String> = Vec::new();
+        for action in &self.settings.actions {
+            if !blocked.contains(&action.agent_id) && self.problem(&action.agent_id).is_some() {
+                blocked.push(action.agent_id.clone());
+            }
+        }
+        blocked
+    }
+
+    /// True when "Open session" can do something for this run.
+    pub fn can_open(&self, run: &AgentRun) -> bool {
+        self.settings.can_open_session(&run.agent_id)
+            && self
+                .settings
+                .agents
+                .iter()
+                .find(|agent| agent.id == run.agent_id)
+                .is_some_and(|agent| run.lives_with(agent))
+    }
+
+    /// True when the agent is set to run in WSL and could run on Windows instead.
+    pub fn can_use_windows(&self, agent_id: &str) -> bool {
+        self.settings
+            .agents
+            .iter()
+            .find(|agent| agent.id == agent_id)
+            .is_some_and(|agent| self.machine.on_windows(agent).is_some())
+    }
+
+    /// The user chose to run this agent on Windows instead of in WSL.
+    pub fn use_windows(&mut self, agent_id: &str, cx: &mut Context<Self>) {
+        let Some(on_windows) = self
+            .settings
+            .agents
+            .iter()
+            .find(|agent| agent.id == agent_id)
+            .and_then(|agent| self.machine.on_windows(agent))
+        else {
+            return;
+        };
+        self.update_settings(|settings| settings.move_to_windows(on_windows), cx);
+        self.detect(cx);
     }
 
     pub fn get(&self, run_id: u64) -> Option<&AgentRun> {
@@ -625,6 +787,11 @@ impl AgentRuns {
             .find(|profile| profile.id == action.agent_id)
             .cloned()
             .ok_or_else(|| tr("agent_run.action_agent_gone"))?;
+        if let Some((problem, _)) = self.problem(&profile.id) {
+            // It may be fixed by now: look again, so that the next try works.
+            self.detect(cx);
+            return Err(problems::describe(&problem, &profile.name));
+        }
         let context = message_context::build(self.app.read(cx), conversation_id, message_id)
             .ok_or_else(|| tr("agent_run.message_gone"))?;
         let chosen_working_dir = options
@@ -682,6 +849,7 @@ impl AgentRuns {
             sent_to: options.session.clone(),
             launch_session_id: None,
             launched: false,
+            environment: Some(profile.environment.clone()),
         });
         if mcp_bridge::endpoint(cx).is_none()
             && let Some(run) = self.run_mut(run_id)
@@ -848,6 +1016,16 @@ impl AgentRuns {
 
     fn open_and_cancel(&mut self, run: &AgentRun, cx: &mut Context<Self>) {
         open_run_session(run, &self.settings, cx);
+        let elsewhere = self
+            .settings
+            .agents
+            .iter()
+            .any(|agent| agent.id == run.agent_id && !run.lives_with(agent));
+        if elsewhere {
+            // It said why; the waiting runs are not stopped for nothing.
+            self.release(&run.session_id, cx);
+            return;
+        }
         let waiting = self.lanes.drain_waiting(&run.session_id);
         for run_id in &waiting {
             if let Some(waiting_run) = self.run_mut(*run_id) {
@@ -929,6 +1107,9 @@ impl AgentRuns {
             .iter()
             .find(|profile| profile.id == run.agent_id)
             .ok_or("the agent no longer exists")?;
+        if !run.lives_with(profile) {
+            return Err(tr("agents.problem.session_elsewhere"));
+        }
         let action = AgentAction {
             working_dir: run.working_dir.clone(),
             ..action
@@ -1084,6 +1265,9 @@ impl AgentRuns {
         let wakeup_step = self
             .get(run_id)
             .and_then(|run| self.wakeup_step(&run.session_id));
+        let in_wsl = self
+            .get(run_id)
+            .is_some_and(|run| matches!(run.environment, Some(Environment::Wsl { .. })));
         let Some(run) = self.run_mut(run_id).filter(|run| run.is_running()) else {
             return;
         };
@@ -1109,6 +1293,8 @@ impl AgentRuns {
                         "agent_run.could_not_resume",
                         &[("reason", &localize_agent_message(&message))],
                     )
+                } else if in_wsl && message.contains(SIGN_IN_HINT) {
+                    tr("agents.problem.not_signed_in_wsl")
                 } else {
                     localize_agent_message(&message)
                 };
@@ -1274,13 +1460,58 @@ impl AgentRuns {
         self.stop(run_id, cx);
     }
 
+    /// Retries at once, or after another look at the computer when the agent could not run so far:
+    /// what was missing may be there by now. A second click meanwhile does nothing.
+    pub fn retry_when_ready(&mut self, run_id: u64, cx: &mut Context<Self>) {
+        if !self.retrying.insert(run_id) {
+            return;
+        }
+        let was_dismissed = self.get(run_id).is_some_and(|run| run.dismissed);
+        let retry = move |runs: &mut Self, cx: &mut Context<Self>| {
+            runs.retrying.remove(&run_id);
+            let dismissed = runs.get(run_id).is_some_and(|run| run.dismissed);
+            if dismissed && !was_dismissed {
+                return;
+            }
+            if let Err(error) = runs.retry(run_id, cx) {
+                raise_notice(
+                    tr_with("agent_run.could_not_start", &[("error", error.as_str())]),
+                    cx,
+                );
+            }
+        };
+        let blocked = self
+            .get(run_id)
+            .is_some_and(|run| self.problem(&run.agent_id).is_some());
+        if blocked {
+            self.detect_then(retry, cx);
+        } else {
+            retry(self, cx);
+        }
+    }
+
     pub fn retry(&mut self, run_id: u64, cx: &mut Context<Self>) -> Result<u64, String> {
         let run = self
             .get(run_id)
             .cloned()
             .ok_or_else(|| tr("agent_run.run_gone"))?;
+        let agent = self
+            .settings
+            .agents
+            .iter()
+            .find(|agent| agent.id == run.agent_id);
+        let moved = agent.is_some_and(|agent| !run.lives_with(agent));
+        let to_windows = moved && agent.is_some_and(|agent| agent.environment == Environment::Host);
+        if moved && run.sent_to.is_some() {
+            return Err(tr("agents.problem.session_elsewhere"));
+        }
+        // A folder inside Linux stays, so that the run names it instead of working elsewhere.
+        let working_dir = Some(&run.working_dir)
+            .filter(|_| to_windows)
+            .and_then(|folder| agents::windows_path(folder))
+            .unwrap_or_else(|| run.working_dir.clone());
         let options = StartOptions {
-            working_dir: run.sent_to.is_none().then(|| run.working_dir.clone()),
+            working_dir: run.sent_to.is_none().then_some(working_dir),
             remember_working_dir: false,
             session: run.sent_to.clone().map(|target| SessionTarget {
                 session_id: run.session_id.clone(),
@@ -2200,6 +2431,98 @@ pub(super) mod tests {
                 })
                 .unwrap_err();
             assert_eq!(error, "The message is no longer available");
+            assert_eq!(runs.read(cx).running_count(), 0);
+        });
+    }
+
+    fn no_linux_but_claude(_: &[AgentProfile]) -> agents::Machine {
+        agents::Machine {
+            wsl: agents::WslState::Distros(Vec::new()),
+            programs: [("claude".to_owned(), Some("claude.exe".into()))].into(),
+        }
+    }
+
+    fn nothing_installed(_: &[AgentProfile]) -> agents::Machine {
+        agents::Machine {
+            wsl: agents::WslState::Distros(Vec::new()),
+            programs: [("fake-agent".to_owned(), None)].into(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_untouched_wsl_agent_moves_to_windows_and_stays_there(cx: &mut TestAppContext) {
+        let (app, runs) = setup(cx, "true");
+        cx.update(|cx| {
+            runs.update(cx, |runs, cx| {
+                // Not from saved settings: off Windows, loading already moves the presets.
+                runs.settings.agents = vec![AgentProfile::claude_wsl()];
+                runs.settings.actions = vec![AgentAction::answer_this("claude")];
+                runs.runs.push(finished_run(1));
+                runs.set_detector(no_linux_but_claude, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let host = agents::Environment::Host;
+            let runs = runs.read(cx);
+            assert_eq!(runs.settings().agents[0].id, "claude");
+            assert_eq!(runs.settings().agents[0].environment, host);
+            assert!(runs.blocked_agents().is_empty());
+            let old = runs.get(1).unwrap();
+            assert_eq!(
+                old.environment,
+                Some(agents::Environment::Wsl { distro: None })
+            );
+            assert!(!runs.can_open(old), "its session stayed in WSL");
+            let mut named = AgentProfile::claude_wsl();
+            named.environment = agents::Environment::Wsl {
+                distro: Some("Ubuntu".to_owned()),
+            };
+            assert!(old.lives_with(&named), "the default may be Ubuntu");
+            let saved = run_store::load_settings(&app.read(cx).store);
+            assert_eq!(saved.agents[0].environment, host);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_edited_wsl_agent_waits_for_the_user(cx: &mut TestAppContext) {
+        let (_, runs) = setup(cx, "true");
+        cx.update(|cx| {
+            runs.update(cx, |runs, cx| {
+                let mut edited = AgentProfile::claude_wsl();
+                edited.command.push_str(" --model opus");
+                runs.settings.agents = vec![edited];
+                runs.settings.actions = vec![
+                    AgentAction::answer_this("claude"),
+                    AgentAction::build_this("claude"),
+                ];
+                runs.set_detector(no_linux_but_claude, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(runs.read(cx).blocked_agents(), ["claude"]);
+            runs.update(cx, |runs, cx| runs.use_windows("claude", cx));
+            let runs = runs.read(cx);
+            assert!(runs.blocked_agents().is_empty());
+            assert!(runs.settings().agents[0].command.ends_with("--model opus"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_run_that_cannot_work_does_not_start(cx: &mut TestAppContext) {
+        let (_, runs) = setup(cx, "fake-agent --go");
+        cx.update(|cx| {
+            runs.update(cx, |runs, cx| runs.set_detector(nothing_installed, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let error = runs
+                .update(cx, |runs, cx| {
+                    runs.start_with("ask", "19:chat", "m1", "", StartOptions::default(), cx)
+                })
+                .unwrap_err();
+            assert_eq!(error, "fake-agent was not found on this computer.");
             assert_eq!(runs.read(cx).running_count(), 0);
         });
     }

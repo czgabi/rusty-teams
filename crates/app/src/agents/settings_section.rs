@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::environment_label;
+use super::problem_notice::{Place, problem_notice};
 use super::runs::AgentRuns;
 use super::settings_controls::{Choice, MenuEntry, PAGE_PADDING, dropdown, section_header};
 use super::settings_forms::{link_dropdown, resume_toggle};
@@ -40,6 +41,8 @@ pub(super) enum Probe {
 
 pub(super) struct AgentForm {
     pub id: String,
+    /// The fields show a profile that runs here. It can move to Windows while they are open.
+    pub in_wsl: bool,
     pub name: Entity<InputState>,
     pub distro: Entity<InputState>,
     pub command: Entity<InputState>,
@@ -100,6 +103,7 @@ pub fn move_item<T>(items: &mut [T], index: usize, up: bool) -> bool {
 impl AgentsSettings {
     pub fn new(runs: Entity<AgentRuns>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&runs, |_, _, cx| cx.notify());
+        runs.update(cx, |runs, cx| runs.detect(cx));
         AgentsSettings {
             runs,
             page: Page::List,
@@ -123,7 +127,25 @@ impl AgentsSettings {
         self.probe = Probe::Idle;
         self.models.clear();
         self.models_request += 1;
+        // The command may have changed.
+        self.runs.update(cx, |runs, cx| runs.detect(cx));
         cx.notify();
+    }
+
+    /// Reads the fields again when the agent moved to Windows meanwhile. The old texts would put
+    /// the WSL commands back with the next edit.
+    pub(super) fn follow_moved_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.current_agent(cx) else {
+            return;
+        };
+        let in_wsl = profile.environment != Environment::Host;
+        if self
+            .agent_form
+            .as_ref()
+            .is_some_and(|form| form.in_wsl && !in_wsl)
+        {
+            self.open_agent(&profile.id, window, cx);
+        }
     }
 
     fn line_input(
@@ -174,6 +196,7 @@ impl AgentsSettings {
         };
         self.agent_form = Some(AgentForm {
             id: profile.id.clone(),
+            in_wsl: profile.environment != Environment::Host,
             name: self.line_input(&profile.name, window, cx, Self::commit_agent),
             distro: self.line_input(&distro, window, cx, Self::commit_agent),
             command: self.line_input(&profile.command, window, cx, Self::commit_agent),
@@ -401,9 +424,10 @@ impl AgentsSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = &self.agent_form else {
+        let Some(form) = &mut self.agent_form else {
             return;
         };
+        form.in_wsl = environment != Environment::Host;
         let id = form.id.clone();
         if matches!(environment, Environment::Wsl { distro: Some(_) })
             && form.distro.read(cx).value().trim().is_empty()
@@ -426,7 +450,8 @@ impl AgentsSettings {
                     }
                 },
                 cx,
-            )
+            );
+            runs.detect(cx);
         });
         self.probe = Probe::Idle;
     }
@@ -460,6 +485,7 @@ impl AgentsSettings {
     pub(super) fn rescan(&mut self, cx: &mut Context<Self>) {
         self.found = agents::scan_clis();
         self.scanned = true;
+        self.runs.update(cx, |runs, cx| runs.detect(cx));
         cx.notify();
     }
 
@@ -934,11 +960,28 @@ impl AgentsSettings {
                     }),
             )
         });
+        let notices: Vec<Div> = self
+            .runs
+            .read(cx)
+            .blocked_agents()
+            .iter()
+            .filter_map(|agent_id| problem_notice(agent_id, Place::Settings, cx))
+            .collect();
         let on_computer = tr("agents.settings.on_this_computer");
         let agents_header = tr("agents.settings.agents_header");
         let actions_header = tr("agents.settings.actions_header");
         v_flex()
             .w_full()
+            .when(!notices.is_empty(), |page| {
+                page.child(
+                    v_flex()
+                        .w_full()
+                        .px(px(PAGE_PADDING))
+                        .pt(px(12.))
+                        .gap(px(8.))
+                        .children(notices),
+                )
+            })
             .child(section_header(
                 on_computer.clone(),
                 Some(

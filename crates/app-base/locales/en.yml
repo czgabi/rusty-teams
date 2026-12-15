@@ -1252,6 +1252,25 @@ agents:
     action_default: action default
     from_session: from session
     other_distro: That folder is in a different WSL distro than the agent
+    runs_on_windows: "This agent runs directly on Windows, with your files and your own settings of the agent program."
+  problem:
+    no_linux: "%{agent} is set to run in WSL, but WSL has no Linux distribution on this computer."
+    distro_missing: "%{agent} is set to run in the WSL distribution %{distro}, which is not installed on this computer."
+    program_missing: "%{program} was not found on this computer."
+    prompt_needs_exe: "The npm version of %{program} cannot read the message on Windows."
+    advice_windows: "%{program} is also installed on Windows and can be used instead."
+    advice_install: "Install %{program} on this computer, then click Check again."
+    advice_winget: "Install the WinGet version, then click Check again."
+    advice_settings: "Change the agent in Settings > Agents, then click Check again."
+    use_windows: "Use %{program} on Windows"
+    install_page: "Open install page"
+    check_again: "Check again"
+    open_settings: "Open settings"
+    not_signed_in: "Claude Code is not signed in. Open a terminal, run claude and sign in, then try again."
+    folder_missing: "The folder %{folder} does not exist"
+    session_elsewhere: "This session ran in another system, and the agent does not run there any more."
+    not_signed_in_wsl: "Claude Code is not signed in inside WSL. Open your Linux distribution, run claude and sign in, then try again."
+    no_questions: "This agent is set to act without asking. On Windows that covers all your files."
   panel:
     empty: No agent runs yet. Hover a message and click the robot button.
     running: Running

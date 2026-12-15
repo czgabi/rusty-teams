@@ -1252,6 +1252,25 @@ agents:
     action_default: Standard der Aktion
     from_session: aus der Sitzung
     other_distro: Dieser Ordner liegt in einer anderen WSL-Distribution als der Agent
+    runs_on_windows: "Dieser Agent läuft direkt unter Windows, mit Ihren Dateien und Ihren eigenen Einstellungen des Agent-Programms."
+  problem:
+    no_linux: "%{agent} soll in WSL laufen, aber WSL hat auf diesem Computer keine Linux-Distribution."
+    distro_missing: "%{agent} soll in der WSL-Distribution %{distro} laufen, die auf diesem Computer nicht installiert ist."
+    program_missing: "%{program} wurde auf diesem Computer nicht gefunden."
+    prompt_needs_exe: "Die npm-Version von %{program} kann die Nachricht unter Windows nicht lesen."
+    advice_windows: "%{program} ist auch unter Windows installiert und kann stattdessen verwendet werden."
+    advice_install: "Installieren Sie %{program} auf diesem Computer und klicken Sie dann auf «Erneut prüfen»."
+    advice_winget: "Installieren Sie die WinGet-Version und klicken Sie dann auf «Erneut prüfen»."
+    advice_settings: "Ändern Sie den Agent unter Einstellungen > Agents und klicken Sie dann auf «Erneut prüfen»."
+    use_windows: "%{program} unter Windows verwenden"
+    install_page: "Installationsseite öffnen"
+    check_again: "Erneut prüfen"
+    open_settings: "Einstellungen öffnen"
+    not_signed_in: "Claude Code ist nicht angemeldet. Öffnen Sie ein Terminal, führen Sie claude aus, melden Sie sich an und versuchen Sie es erneut."
+    folder_missing: "Der Ordner %{folder} existiert nicht"
+    session_elsewhere: "Diese Sitzung lief in einem anderen System, in dem der Agent nicht mehr ausgeführt wird."
+    not_signed_in_wsl: "Claude Code ist in WSL nicht angemeldet. Öffnen Sie Ihre Linux-Distribution, führen Sie claude aus, melden Sie sich an und versuchen Sie es erneut."
+    no_questions: "Dieser Agent handelt, ohne nachzufragen. Unter Windows betrifft das alle Ihre Dateien."
   panel:
     empty: Noch keine Agent-Läufe. Zeigen Sie auf eine Nachricht und klicken Sie auf die Roboter-Schaltfläche.
     running: Läuft
