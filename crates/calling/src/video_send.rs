@@ -854,7 +854,20 @@ impl LocalVideo {
                 !Self::begin_share_on(share, &self.screen.track, self.effective_share_fps_limit())?;
         }
         self.lines = Some(lines);
+        if self.camera_on() {
+            self.limit_camera_again();
+        }
         Ok(())
+    }
+
+    /// `begin_sending` switched every layer on; the limits say which of them may run.
+    fn limit_camera_again(&mut self) {
+        if let Some(requested) = &mut self.camera.requested {
+            requested.applied_for = None;
+        } else if let Some(cap) = self.camera_bitrate_cap.take() {
+            let _ = self.cap_camera_bitrate(Some(cap));
+        }
+        self.record_refreshed_send_limits();
     }
 
     fn ensure_send_direction(transceiver: &RtpTransceiver) -> Result<()> {
@@ -1069,11 +1082,7 @@ impl LocalVideo {
         let lines = self.lines.as_ref().expect("checked above");
         Self::begin_sending_on(&lines.camera, &self.camera.track)?;
         self.camera_preview = false;
-        // `begin_sending` switched every layer on; the limits say which of them may run.
-        if let Some(requested) = &mut self.camera.requested {
-            requested.applied_for = None;
-        }
-        self.record_refreshed_send_limits();
+        self.limit_camera_again();
         Ok(())
     }
 
@@ -1242,6 +1251,7 @@ impl LocalVideo {
         if !preview {
             if let Some(lines) = self.lines.as_ref() {
                 Self::begin_sending_on(&lines.camera, &self.camera.track)?;
+                self.limit_camera_again();
             }
         }
         Ok(())
