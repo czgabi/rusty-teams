@@ -717,7 +717,7 @@ impl CalendarView {
                     .size_full()
                     .items_start()
                     .overflow_hidden()
-                    .rounded(px(6.))
+                    .rounded(theme::radius(6.))
                     .bg(theme::surface())
                     .child(
                         h_flex()
