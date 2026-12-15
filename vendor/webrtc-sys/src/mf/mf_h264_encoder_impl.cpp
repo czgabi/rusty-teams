@@ -820,7 +820,8 @@ int32_t MFH264EncoderImpl::Encode(
     }
   }
 
-  // Only now: an output fetched above cannot belong to this frame.
+  // Only now: an output fetched above erases every timing up to its own time,
+  // which can include this frame's after a frame rate change.
   pending_meta_[sample_time] = PendingFrameMeta{
       input_frame.rtp_timestamp(),
       input_frame.render_time_ms(),
