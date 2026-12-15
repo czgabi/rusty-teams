@@ -21,7 +21,7 @@ date: 2026-12-15
 - A drag to another day is offered for "Only this event" alone. "Every day, but on Thursday" has no meaning, and for a weekly series it would need a new pattern and first date.
 - A single event that starts to repeat gets start and end in a named zone too, checked against what Graph says the event's wall clock is in that zone.
 - Dropping saves nothing. A dialog shows both times, reads the event (and its series) from Graph, and only then offers Save, or Send update when people are invited. It names the days that were changed or deleted on their own and can return to the series (`exceptionOccurrences`, `cancelledOccurrences`), or warns in general when Graph does not list them. Changing the time of such a series is still allowed, as the user can see what it costs.
-- Right before the write the event is read once more. If time, people, title or pattern differ from what the dialog or form showed, or Graph does not say the user is the organizer, nothing is written. Replies of attendees do not count as a change, so `changeKey` is not compared. The write carries the `@odata.etag` of that last read as `If-Match`; a 412 means the event changed in between. Graph does not document this for events, so the read stays the real check.
+- Right before the write the event is read once more. If time, people, title or pattern differ from what the dialog or form showed, or Graph does not say the user is the organizer, nothing is written. For a new series time, the list of days changed on their own must still be the one that was shown. Replies of attendees do not count as a change, so `changeKey` is not compared. The write carries the `@odata.etag` of that last read as `If-Match`; a 412 means the event changed in between. Graph does not document this for events, so the read stays the real check.
 - The series form shows the time of the occurrence it was opened on, since the series' first day can lie on the other side of a daylight saving switch.
 - A write goes out once, to exactly the id that was read. A lost or 5xx answer is reported as unclear, never repeated.
 - Draggable are the user's own, timed, one-day Outlook events that no other connected calendar shows as well. An event without organizer, attendees or reply counts as the user's own until Graph says otherwise.
@@ -29,7 +29,7 @@ date: 2026-12-15
 ## Consequences
 
 - No "this and all following": Graph has no such call. It takes ending the old series and creating a new one, with a new join link and new invitations.
-- A series time change costs up to eight small reads, the opening of the dialog included.
+- A series time change costs about eight small reads, the opening of the dialog included.
 - A series already stored in UTC keeps its UTC hour. The dialog says so; only Outlook can give it another zone.
 - A single event whose time changes is still written in UTC, as in ADR 0044.
 - The grid draws a week with one UTC offset ([ADR 0023](0023-calendar-slot-selection-for-new-meetings.md)), so a drag across a daylight saving switch lands an hour off. The dialog shows the time that gets saved.
