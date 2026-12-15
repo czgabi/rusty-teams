@@ -57,8 +57,9 @@ const LIVE_CHECK_WAIT: Duration = Duration::from_secs(10);
 /// its own; a sign-in, live updates that work again or the banner's button wake it at once.
 const SIGN_IN_RECHECK: Duration = Duration::from_secs(5 * 60);
 /// A reconnect ends the token cooldowns at most this often. The Teams tab also passes through the
-/// sign-in page on a plain reload, and two scopes without a token must not reload it in turn.
-const COOLDOWNS_END_GAP: Duration = Duration::from_secs(3 * 60);
+/// sign-in page on a plain reload, and a scope that never gets a token must not reload it sooner
+/// each time.
+const COOLDOWNS_END_GAP: Duration = Duration::from_secs(10 * 60);
 /// Failed starts in a row double the wait up to this; each start looks up a token in the tab.
 const REALTIME_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 const ARRIVAL_RETRY_DELAYS: [Duration; 3] = [
@@ -856,6 +857,10 @@ async fn refresh_loop(
                 }
                 if batch.resync.is_none() {
                     continue;
+                }
+                // A refresh that came with the nudge that ended the wait shares this read.
+                while let Ok(more) = nudges.try_recv() {
+                    batch.add(more);
                 }
                 batch
             }

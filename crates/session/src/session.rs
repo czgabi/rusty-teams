@@ -36,6 +36,9 @@ pub struct SessionConfig {
     /// up early. A silent sign-in passes through that page too, e.g. WebView2 signing in with the
     /// Windows account under device-based Conditional Access.
     pub login_page_wait: Duration,
+    /// How long refusals after the one quiet reload of a refused home session do not count: Teams
+    /// web still loads then and renews the session in a hidden frame.
+    pub renewal_wait: Duration,
     pub evaluate_timeout: Duration,
     pub max_throttle_retries: usize,
     pub max_retry_wait: Duration,
@@ -57,6 +60,7 @@ impl Default for SessionConfig {
             token_cooldown: Duration::from_secs(180),
             token_poll: Duration::from_secs(3),
             login_page_wait: Duration::from_secs(15),
+            renewal_wait: Duration::from_secs(30),
             evaluate_timeout: Duration::from_secs(60),
             max_throttle_retries: 3,
             max_retry_wait: Duration::from_secs(30),
@@ -557,6 +561,11 @@ impl Session {
                 }
                 self.reload_all().await;
                 let deadline = Instant::now() + self.config.token_wait;
+                let refusals_count_from = if refusal_reload {
+                    Instant::now() + self.config.renewal_wait
+                } else {
+                    Instant::now()
+                };
                 let mut refusals = 0;
                 let mut on_login_page_since: Option<Instant> = None;
                 while Instant::now() < deadline {
@@ -587,7 +596,8 @@ impl Session {
                     let refused = round
                         .refresh_error
                         .as_deref()
-                        .is_some_and(crate::error::is_refusal);
+                        .is_some_and(crate::error::is_refusal)
+                        && Instant::now() >= refusals_count_from;
                     refusals = if refused { refusals + 1 } else { 0 };
                     let login_pending = self
                         .transport

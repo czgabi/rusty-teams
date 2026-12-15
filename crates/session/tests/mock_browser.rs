@@ -97,6 +97,7 @@ fn fast_config() -> SessionConfig {
     SessionConfig {
         token_wait: Duration::from_millis(100),
         token_poll: Duration::from_millis(20),
+        renewal_wait: Duration::ZERO,
         default_retry_wait: Duration::from_millis(10),
         unauthorized_reload_wait: Duration::from_millis(10),
         ..SessionConfig::default()
@@ -451,6 +452,32 @@ async fn a_token_wait_stops_once_the_reloaded_page_refuses_twice() {
         3,
         "one try before the reload, two refusals after it"
     );
+}
+
+#[tokio::test]
+async fn a_refused_session_that_teams_renews_after_the_reload_needs_no_sign_in() {
+    let refused = json!({"noToken": true, "refreshError": "invalid_grant"});
+    let mut answers = vec![refused; 5];
+    answers.push(json!({"results": [{"status": 200, "body": "{}", "headers": {}}]}));
+    let browser = start_browser(answers, TEAMS_TAB.to_vec()).await;
+    let config = SessionConfig {
+        token_wait: Duration::from_secs(30),
+        renewal_wait: Duration::from_secs(20),
+        ..fast_config()
+    };
+    let session = Session::connect_with(&browser.endpoint, config)
+        .await
+        .unwrap();
+    session
+        .request(
+            Method::Get,
+            "https://graph.microsoft.com/v1.0/me",
+            &Scope::graph("User.Read"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!session.needs_sign_in());
 }
 
 const TEAMS_AND_SIGN_IN_TABS: [&str; 2] = [
