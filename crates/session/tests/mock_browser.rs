@@ -335,7 +335,7 @@ async fn no_browser_is_typed() {
 
 #[tokio::test]
 async fn a_scope_whose_token_wait_timed_out_is_not_waited_for_again_until_a_token_shows_up() {
-    let missing = json!({"noToken": true, "refreshError": "invalid_grant"});
+    let missing = json!({"noToken": true, "refreshError": "timeout"});
     let found = json!({"results": [{"status": 200, "body": {"id": "u1"}}]});
     let browser = start_browser(vec![missing.clone(); 100], TEAMS_TAB.to_vec()).await;
     let session = Session::connect_with(&browser.endpoint, fast_config())

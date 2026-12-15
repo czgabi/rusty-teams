@@ -36,8 +36,8 @@ pub struct SessionConfig {
     /// up early. A silent sign-in passes through that page too, e.g. WebView2 signing in with the
     /// Windows account under device-based Conditional Access.
     pub login_page_wait: Duration,
-    /// How long refusals after the one quiet reload of a refused home session do not count: Teams
-    /// web still loads then and renews the session in a hidden frame.
+    /// How long refusals of the home session do not count after a reload: Teams web still loads
+    /// then and renews the session in a hidden frame.
     pub renewal_wait: Duration,
     pub evaluate_timeout: Duration,
     pub max_throttle_retries: usize,
@@ -561,11 +561,7 @@ impl Session {
                 }
                 self.reload_all().await;
                 let deadline = Instant::now() + self.config.token_wait;
-                let refusals_count_from = if refusal_reload {
-                    Instant::now() + self.config.renewal_wait
-                } else {
-                    Instant::now()
-                };
+                let renewed_by = Instant::now() + self.config.renewal_wait;
                 let mut refusals = 0;
                 let mut on_login_page_since: Option<Instant> = None;
                 while Instant::now() < deadline {
@@ -593,11 +589,12 @@ impl Session {
                     // stays on the sign-in page for login_page_wait. A reload can pass through
                     // the sign-in page and come back signed in by itself, so that is timed. A guest
                     // tenant's one refusal is final.
-                    let refused = round
-                        .refresh_error
-                        .as_deref()
-                        .is_some_and(crate::error::is_refusal)
-                        && Instant::now() >= refusals_count_from;
+                    let refused = round.refresh_error.as_deref().is_some_and(|reason| {
+                        // Missing consent does not heal while the page loads.
+                        crate::error::is_refusal(reason)
+                            && (!crate::error::needs_sign_in(reason)
+                                || Instant::now() >= renewed_by)
+                    });
                     refusals = if refused { refusals + 1 } else { 0 };
                     let login_pending = self
                         .transport
