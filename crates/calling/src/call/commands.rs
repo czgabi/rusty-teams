@@ -1372,7 +1372,8 @@ pub(super) async fn on_command(
                     live.audio.as_ref(),
                     s.software_audio.as_ref(),
                 );
-                pause_share_for_hold(true, &s.local_video, s.software_audio.as_ref(), control);
+                control.urgent().pause_share(true);
+                block_own_capture(s.software_audio.as_ref(), true);
                 // This call is silent now; a second one on the same microphone need not wait.
                 control.command_done();
                 if s.local_video.camera_on() {

@@ -774,7 +774,7 @@ pub fn render_focus_stage(
             tr("common.you"),
             me.map(|person| person.user_id.clone()),
             model.local_speaking,
-            model.muted,
+            model.microphone_off(),
             VideoKey::LocalCamera,
         )
     } else {

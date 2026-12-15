@@ -892,7 +892,7 @@ impl AppState {
         let can_toggle = self
             .call
             .as_ref()
-            .is_some_and(|call| call.model.can_unmute());
+            .is_some_and(|call| call.model.can_unmute() && !call.model.unmute_waits_for_resume());
         if can_toggle {
             self.send_call_command(CallCommand::Mute(MuteCommand::Toggle));
         }
@@ -935,9 +935,10 @@ impl AppState {
         let Some(call) = self.call.as_mut() else {
             return;
         };
-        let command = call
-            .push_to_talk
-            .press(call.model.muted, call.model.can_unmute());
+        let command = call.push_to_talk.press(
+            call.model.muted,
+            call.model.can_unmute() && !call.model.hold.by_user(),
+        );
         if let Some(command) = command {
             self.send_call_command(CallCommand::Mute(command));
         }

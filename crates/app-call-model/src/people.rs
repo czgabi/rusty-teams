@@ -81,7 +81,7 @@ fn own_row(model: &CallModel, role: Option<MeetingRole>) -> Option<PersonRow> {
         user_id: None,
         own: true,
         label: role.map(role_label),
-        muted: model.muted,
+        muted: model.microphone_off(),
         mic_blocked: false,
         camera_on: model.camera_on,
         camera_blocked: false,

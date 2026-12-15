@@ -38,6 +38,7 @@ struct Shared {
     expected_muted: bool,
     mutes_waiting: usize,
     camera_offs_waiting: usize,
+    holds_waiting: usize,
     camera: Option<FrameStop>,
     screen: Option<FrameStop>,
     /// Runs while microphone and computer sound are mixed for this call.
@@ -47,6 +48,8 @@ struct Shared {
 pub(crate) struct Urgent {
     updates: UnboundedSender<CallUpdate>,
     shared: Mutex<Shared>,
+    /// The other side gets no shared pictures and no computer sound while this is set.
+    share_paused: Arc<AtomicBool>,
 }
 
 /// Lives until the call loop has carried out the command it came with.
@@ -54,6 +57,7 @@ pub(crate) struct Hold {
     urgent: Arc<Urgent>,
     mute: bool,
     camera_off: bool,
+    call_hold: bool,
     silence: Option<MicrophoneSilence>,
 }
 
@@ -80,6 +84,9 @@ impl Drop for Hold {
         }
         if self.camera_off {
             shared.camera_offs_waiting -= 1;
+        }
+        if self.call_hold {
+            shared.holds_waiting -= 1;
         }
         drop(self.silence.take());
     }
@@ -111,10 +118,12 @@ impl Urgent {
                 expected_muted: false,
                 mutes_waiting: 0,
                 camera_offs_waiting: 0,
+                holds_waiting: 0,
                 camera: None,
                 screen: None,
                 sound_running: None,
             }),
+            share_paused: Arc::default(),
         })
     }
 
@@ -142,6 +151,17 @@ impl Urgent {
             _ => {}
         }
         let _ = self.updates.send(update);
+    }
+
+    pub(crate) fn share_paused(&self) -> Arc<AtomicBool> {
+        self.share_paused.clone()
+    }
+
+    /// `on_hold` is what the call loop knows. A hold it has not read yet counts too.
+    pub(crate) fn pause_share(&self, on_hold: bool) {
+        let shared = self.lock();
+        self.share_paused
+            .store(on_hold || shared.holds_waiting > 0, Ordering::SeqCst);
     }
 
     /// A capture that starts while a camera-off or a hang-up waits is stopped at once.
@@ -182,6 +202,7 @@ impl Urgent {
             urgent: self.clone(),
             mute: false,
             camera_off: false,
+            call_hold: false,
             silence: None,
         };
         match &command {
@@ -214,7 +235,12 @@ impl Urgent {
             }
             // The app hears about the hold itself from the call loop. Its silence ends once the call
             // loop has silenced the call, which then stays silent until the user resumes it.
-            CallCommand::Hold(true) => hold.silence = Some(MicrophoneSilence::start()),
+            CallCommand::Hold(true) => {
+                hold.silence = Some(MicrophoneSilence::start());
+                hold.call_hold = true;
+                shared.holds_waiting += 1;
+                self.share_paused.store(true, Ordering::SeqCst);
+            }
             CallCommand::SetCamera(false) => {
                 hold.camera_off = true;
                 shared.camera_offs_waiting += 1;
@@ -429,6 +455,21 @@ mod tests {
         assert!(silent(&urgent.take(CallCommand::Hold(true))));
         assert!(urgent.take(CallCommand::Hold(false)).hold.is_none());
         assert!(updates.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_hold_pauses_the_share_from_the_click_until_the_call_loop_knows_it_is_over() {
+        let (urgent, _updates) = urgent();
+        let paused = || urgent.share_paused().load(Ordering::SeqCst);
+        let hold = urgent.take(CallCommand::Hold(true));
+        assert!(paused());
+        urgent.pause_share(false);
+        assert!(paused(), "the call loop has not read the hold yet");
+        urgent.pause_share(true);
+        drop(hold);
+        assert!(paused());
+        urgent.pause_share(false);
+        assert!(!paused());
     }
 
     #[test]

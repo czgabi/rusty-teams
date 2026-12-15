@@ -1335,6 +1335,12 @@ impl CallModel {
         self.muted || self.hold.by_user()
     }
 
+    /// The button shows the microphone as off during a hold, so an unmute there would go unseen
+    /// and the user would be live after the resume.
+    pub fn unmute_waits_for_resume(&self) -> bool {
+        self.muted && self.hold.by_user()
+    }
+
     pub fn can_unmute(&self) -> bool {
         !self.listen_only && !self.audio_off
     }

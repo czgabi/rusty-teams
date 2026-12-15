@@ -240,9 +240,6 @@ pub struct CallControl {
     urgent: Arc<Urgent>,
     /// What the command the call loop works on right now keeps silent or stopped.
     holds: Vec<Hold>,
-    /// The user's hold pauses the shared screen and its sound. Computer sound that starts meanwhile
-    /// reads it here.
-    pub(crate) share_paused: bool,
     pub video: Arc<VideoHub>,
 }
 
@@ -285,7 +282,6 @@ pub fn call_channel() -> (CallHandle, CallControl) {
             deferred: Vec::new(),
             seen: Vec::new(),
             holds: Vec::new(),
-            share_paused: false,
             video,
         },
     )

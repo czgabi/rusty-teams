@@ -335,6 +335,7 @@ impl LocalVideo {
     }
 
     pub(crate) fn attach_urgent(&mut self, urgent: Arc<Urgent>) {
+        self.share_paused = urgent.share_paused();
         self.urgent = Some(urgent);
     }
 
@@ -1034,10 +1035,6 @@ impl LocalVideo {
         .with_standout(self.blur.clone())
         .reporting_size(self.screen.frame_size.clone())
         .paused_by(self.share_paused.clone())
-    }
-
-    pub fn pause_share(&self, paused: bool) {
-        self.share_paused.store(paused, Ordering::SeqCst);
     }
 
     /// A capture thread that was replaced meanwhile must not switch off its successor.

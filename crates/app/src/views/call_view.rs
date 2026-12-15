@@ -1451,7 +1451,7 @@ fn own_tile_body(
             image,
             &tr("common.you"),
             model.local_speaking,
-            model.muted,
+            model.microphone_off(),
             extras,
         )
         .into_any_element();
@@ -1468,7 +1468,7 @@ fn own_tile_body(
         avatar,
         &you,
         model.local_speaking,
-        model.muted,
+        model.microphone_off(),
         None,
         extras,
     )

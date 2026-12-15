@@ -187,18 +187,12 @@ pub(super) fn silence_for_hold(
     }
 }
 
-/// The other side neither sees nor hears a share while the user holds the call or tries to. The
-/// capture goes on, so the share is back at once.
-pub(super) fn pause_share_for_hold(
-    paused: bool,
-    local_video: &LocalVideo,
-    software_audio: Option<&SoftwareAudio>,
-    control: &mut CallControl,
-) {
-    control.share_paused = paused;
-    local_video.pause_share(paused);
+/// WebRTC may send its own recording through the track of our capture while another call holds the
+/// devices, and muting our capture does not reach that. The track then carries nothing at all. That
+/// also stops computer sound, which a hold pauses anyway.
+pub(super) fn block_own_capture(software_audio: Option<&SoftwareAudio>, blocked: bool) {
     if let Some(software_audio) = software_audio {
-        software_audio.pause_computer_sound(paused);
+        software_audio.track.set_enabled(!blocked);
     }
 }
 
@@ -291,6 +285,7 @@ pub(super) fn sync_software_audio(
         crate::noise_stage::apply_for_outgoing(mic_settings, true);
         return;
     };
+    let share_paused = control.urgent().share_paused();
     let started = SoftwareAudio::start(
         factory,
         options.audio,
@@ -298,10 +293,12 @@ pub(super) fn sync_software_audio(
         input,
         plan,
         muted,
+        share_paused.clone(),
         remote_audio,
     )
     .and_then(|audio| {
-        audio.pause_computer_sound(control.share_paused);
+        // `settle_microphone` switches it on again after a hold.
+        block_own_capture(Some(&audio), share_paused.load(Ordering::SeqCst));
         swap_audio_track(peer, &audio.track).map(|()| audio)
     });
     match started {

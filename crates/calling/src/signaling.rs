@@ -1442,14 +1442,21 @@ fn meeting_state_from(body: &Value) -> Option<Value> {
     (!state.is_empty()).then_some(Value::Object(state))
 }
 
-/// Teams applies the subscribe answer, then the join answer, so a key the join answer lacks
-/// keeps the subscribe answer's value.
+/// Teams applies the subscribe answer, then the join answer, so a detail or state the join
+/// answer lacks keeps the subscribe answer's value.
 fn merged_meeting_state(subscribed: Option<&Value>, joined: Option<Value>) -> Option<Value> {
     let Some(Value::Object(mut merged)) = subscribed.cloned() else {
         return joined;
     };
     if let Some(Value::Object(joined)) = joined {
-        merged.extend(joined);
+        for (key, value) in joined {
+            match (merged.get_mut(&key), value) {
+                (Some(Value::Object(kept)), Value::Object(new)) => kept.extend(new),
+                (_, value) => {
+                    merged.insert(key, value);
+                }
+            }
+        }
     }
     Some(Value::Object(merged))
 }
@@ -2111,7 +2118,13 @@ mod tests {
         );
         assert_eq!(
             joined.meeting_state,
-            Some(json!({"meetingDetails": consent, "meetingStates": states}))
+            Some(json!({
+                "meetingDetails": {
+                    "title": "Standup",
+                    "recordingConsentDetails": consent["recordingConsentDetails"],
+                },
+                "meetingStates": states,
+            }))
         );
         let change = crate::recording::RecordingStatus::default()
             .apply(joined.meeting_state.as_ref().unwrap());

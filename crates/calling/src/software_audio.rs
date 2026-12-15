@@ -130,7 +130,6 @@ pub struct SoftwareAudio {
     pub microphone_source: Option<String>,
     pub microphone_notice: Option<&'static str>,
     microphone_muted: Arc<AtomicBool>,
-    computer_paused: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     feeder: Option<std::thread::JoinHandle<()>>,
     far_end_task: Option<JoinHandle<()>>,
@@ -164,6 +163,7 @@ impl SoftwareAudioPlan {
 }
 
 impl SoftwareAudio {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         factory: &PeerConnectionFactory,
         mode: AudioMode,
@@ -171,6 +171,7 @@ impl SoftwareAudio {
         input: &DeviceChoice,
         plan: SoftwareAudioPlan,
         microphone_muted: bool,
+        computer_paused: Arc<AtomicBool>,
         remote: Option<RtcAudioTrack>,
     ) -> Result<Self> {
         let mut captures = Vec::new();
@@ -269,7 +270,6 @@ impl SoftwareAudio {
         let far_end_task = remote
             .map(|remote| tokio::spawn(feed_far_end(remote, far_end.clone(), running.clone())));
         let microphone_muted = Arc::new(AtomicBool::new(microphone_muted));
-        let computer_paused = Arc::new(AtomicBool::new(false));
         let feeder = Feeder {
             processing: plan.processing,
             ml_noise: plan.ml_noise,
@@ -278,7 +278,7 @@ impl SoftwareAudio {
             computer,
             far_end,
             microphone_muted: microphone_muted.clone(),
-            computer_paused: computer_paused.clone(),
+            computer_paused,
             running: running.clone(),
         };
         let thread = std::thread::Builder::new()
@@ -293,7 +293,6 @@ impl SoftwareAudio {
             microphone_source,
             microphone_notice,
             microphone_muted,
-            computer_paused,
             running,
             feeder: Some(thread),
             far_end_task,
@@ -308,10 +307,6 @@ impl SoftwareAudio {
 
     pub fn set_microphone_muted(&self, muted: bool) {
         self.microphone_muted.store(muted, Ordering::SeqCst);
-    }
-
-    pub fn pause_computer_sound(&self, paused: bool) {
-        self.computer_paused.store(paused, Ordering::SeqCst);
     }
 }
 
@@ -369,6 +364,7 @@ mod tests {
             &DeviceChoice::SystemDefault,
             plan,
             true,
+            Arc::default(),
             None,
         )
         .unwrap();
@@ -473,6 +469,7 @@ mod tests {
             &DeviceChoice::SystemDefault,
             plan,
             false,
+            Arc::default(),
             None,
         )
         .unwrap();

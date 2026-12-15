@@ -178,6 +178,14 @@ impl DriveState {
     }
 }
 
+/// The answer that let us in already asks for a recording consent: nothing is sent before it.
+fn consent_required_by(conversation: &Conversation) -> bool {
+    conversation
+        .meeting_state
+        .as_ref()
+        .is_some_and(|state| RecordingStatus::default().apply(state).consent_required == Some(true))
+}
+
 #[allow(clippy::too_many_arguments, unused_mut)]
 pub(super) async fn prepare(
     inner: &Inner,
@@ -595,6 +603,13 @@ pub(super) async fn prepare(
             };
             match lines {
                 Some(Ok(lines)) => match local_video.set_lines(lines) {
+                    Ok(()) if consent_required_by(&conversation) => {
+                        if matches!(video_answer, AnswerVideo::Send(_)) {
+                            local_video.stop_camera();
+                            control.send(CallUpdate::Camera(false));
+                            control.send(CallUpdate::Notice(CONSENT_FIRST_NOTICE.into()));
+                        }
+                    }
                     Ok(()) if matches!(video_answer, AnswerVideo::Send(_)) => {
                         // Acceptance can take seconds. Keep the preview choice unless
                         // another one arrived while we were answering the offer.
@@ -646,7 +661,9 @@ pub(super) async fn prepare(
     live.audio
         .as_ref()
         .expect("audio set above")
-        .set_device_tracks_enabled(initial.track_enabled && !silence_waits);
+        .set_device_tracks_enabled(
+            initial.track_enabled && !silence_waits && !consent_required_by(&conversation),
+        );
     if muted {
         control.send(CallUpdate::Muted(true));
     }
