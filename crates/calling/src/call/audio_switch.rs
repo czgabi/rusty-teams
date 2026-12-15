@@ -187,6 +187,21 @@ pub(super) fn silence_for_hold(
     }
 }
 
+/// The other side neither sees nor hears a share while the user holds the call or tries to. The
+/// capture goes on, so the share is back at once.
+pub(super) fn pause_share_for_hold(
+    paused: bool,
+    local_video: &LocalVideo,
+    software_audio: Option<&SoftwareAudio>,
+    control: &mut CallControl,
+) {
+    control.share_paused = paused;
+    local_video.pause_share(paused);
+    if let Some(software_audio) = software_audio {
+        software_audio.pause_computer_sound(paused);
+    }
+}
+
 pub(super) fn swap_audio_track(peer: &PeerConnection, track: &RtcAudioTrack) -> Result<()> {
     let sender = peer
         .senders()
@@ -285,7 +300,10 @@ pub(super) fn sync_software_audio(
         muted,
         remote_audio,
     )
-    .and_then(|audio| swap_audio_track(peer, &audio.track).map(|()| audio));
+    .and_then(|audio| {
+        audio.pause_computer_sound(control.share_paused);
+        swap_audio_track(peer, &audio.track).map(|()| audio)
+    });
     match started {
         Ok(audio) => {
             timeline.record(

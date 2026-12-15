@@ -122,6 +122,7 @@ pub struct LocalSink {
     standout: Option<StandoutOverlay>,
     frame_size: Option<Arc<AtomicU64>>,
     closed: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
 }
 
 impl LocalSink {
@@ -141,7 +142,14 @@ impl LocalSink {
             standout: None,
             frame_size: None,
             closed: Arc::default(),
+            paused: Arc::default(),
         }
+    }
+
+    /// While `paused` is set the other side gets no pictures; the own window still does.
+    pub fn paused_by(mut self, paused: Arc<AtomicBool>) -> Self {
+        self.paused = paused;
+        self
     }
 
     pub fn reporting_size(mut self, frame_size: Arc<AtomicU64>) -> Self {
@@ -177,7 +185,9 @@ impl LocalSink {
         frame.timestamp_us = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_micros() as i64);
-        self.source.capture_frame(&frame);
+        if !self.paused.load(Ordering::SeqCst) {
+            self.source.capture_frame(&frame);
+        }
         let Some((hub, key, gate)) = &mut self.self_view else {
             return;
         };
@@ -259,6 +269,7 @@ pub struct LocalVideo {
     commands: Option<UnboundedSender<CallCommand>>,
     camera_generation: Arc<AtomicU64>,
     share_generation: Arc<AtomicU64>,
+    share_paused: Arc<AtomicBool>,
     camera: Outgoing,
     screen: Outgoing,
     lines: Option<VideoLines>,
@@ -301,6 +312,7 @@ impl LocalVideo {
             commands: None,
             camera_generation: Arc::new(AtomicU64::new(0)),
             share_generation: Arc::new(AtomicU64::new(0)),
+            share_paused: Arc::default(),
             camera: Outgoing::new(factory, CAMERA_LABEL, PatternKind::Camera, false),
             screen: Outgoing::new(factory, SCREEN_LABEL, PatternKind::Screen, true),
             lines: None,
@@ -1021,6 +1033,11 @@ impl LocalVideo {
         )
         .with_standout(self.blur.clone())
         .reporting_size(self.screen.frame_size.clone())
+        .paused_by(self.share_paused.clone())
+    }
+
+    pub fn pause_share(&self, paused: bool) {
+        self.share_paused.store(paused, Ordering::SeqCst);
     }
 
     /// A capture thread that was replaced meanwhile must not switch off its successor.

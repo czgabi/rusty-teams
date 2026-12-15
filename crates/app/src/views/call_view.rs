@@ -484,7 +484,7 @@ pub fn mute_button(
     id: &'static str,
     size: f32,
 ) -> Stateful<Div> {
-    let (glyph, background, foreground) = if model.muted {
+    let (glyph, background, foreground) = if model.microphone_off() {
         (IconName::MicOff, theme::red(), theme::white())
     } else {
         (IconName::Mic, theme::surface_raised(), theme::text())
@@ -497,7 +497,7 @@ pub fn mute_button(
 }
 
 fn toolbar_mic(app: &Entity<AppState>, model: &CallModel) -> Stateful<Div> {
-    let glyph = if model.muted {
+    let glyph = if model.microphone_off() {
         IconName::MicOff
     } else {
         IconName::Mic
@@ -516,6 +516,14 @@ fn mic_action(button: Stateful<Div>, app: &Entity<AppState>, model: &CallModel) 
         } else {
             tr("calls.chrome.no_microphone")
         };
+        return button
+            .opacity(DISABLED_OPACITY)
+            .cursor_default()
+            .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx));
+    }
+    if model.hold.by_user() {
+        // A mute would not show here, and an unmute does nothing before the call is resumed.
+        let hint = tr("calls.hold.mic_off");
         return button
             .opacity(DISABLED_OPACITY)
             .cursor_default()

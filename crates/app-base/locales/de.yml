@@ -997,6 +997,8 @@ calls:
     turn_off_effects: "Effekte ausschalten"
     turn_off_incoming: "Eingehendes Video ausschalten"
   hold:
+    mic_off: "Ihr Mikrofon ist aus, bis Sie den Anruf fortsetzen"
+    share_paused: "Ihre Bildschirmfreigabe ist angehalten, bis Sie den Anruf fortsetzen."
     pending: "Anruf wird gehalten..."
     pending_detail: "%{name} kann Sie nicht mehr hören."
     failed: "Nicht gehalten, Ihr Mikrofon ist aus"

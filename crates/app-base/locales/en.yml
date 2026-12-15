@@ -997,6 +997,8 @@ calls:
     turn_off_effects: "Turn off effects"
     turn_off_incoming: "Turn off incoming video"
   hold:
+    mic_off: "Your microphone is off until you resume the call"
+    share_paused: "Your screen share is paused until you resume the call."
     pending: "Putting the call on hold..."
     pending_detail: "%{name} cannot hear you any more."
     failed: "Not on hold, your microphone is off"

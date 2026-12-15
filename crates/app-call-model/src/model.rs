@@ -1330,6 +1330,11 @@ impl CallModel {
             .then_some(self.mic_status)
     }
 
+    /// Nobody hears the user: they are muted, or they hold the call or try to.
+    pub fn microphone_off(&self) -> bool {
+        self.muted || self.hold.by_user()
+    }
+
     pub fn can_unmute(&self) -> bool {
         !self.listen_only && !self.audio_off
     }
@@ -1679,6 +1684,22 @@ mod tests {
         model.apply(CallUpdate::Muted(false));
         model.apply(CallUpdate::Microphone(MicStatus::Ready));
         assert_eq!(model.unheard(), None);
+    }
+
+    #[test]
+    fn the_microphone_shows_off_from_the_hold_click_until_the_call_is_resumed() {
+        let mut model = CallModel::incoming("Ada", "8:ada", "Ada");
+        assert!(!model.microphone_off());
+        for hold in [HoldState::Pending, HoldState::Failed, HoldState::Local] {
+            model.apply(CallUpdate::Hold(hold));
+            assert!(model.microphone_off(), "{hold:?}");
+        }
+        for hold in [HoldState::Remote, HoldState::Active] {
+            model.apply(CallUpdate::Hold(hold));
+            assert!(!model.microphone_off(), "{hold:?}");
+        }
+        model.apply(CallUpdate::Muted(true));
+        assert!(model.microphone_off());
     }
 
     #[test]

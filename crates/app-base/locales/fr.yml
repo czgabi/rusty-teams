@@ -882,6 +882,8 @@ calls:
     turn_off_effects: "Désactiver les effets"
     turn_off_incoming: "Désactiver la vidéo entrante"
   hold:
+    mic_off: "Votre micro est coupé jusqu'à ce que vous repreniez l'appel"
+    share_paused: "Votre partage d'écran est suspendu jusqu'à ce que vous repreniez l'appel."
     pending: "Mise en attente de l'appel..."
     pending_detail: "%{name} ne peut plus vous entendre."
     failed: "Pas en attente, votre micro est coupé"

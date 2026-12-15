@@ -337,6 +337,12 @@ pub(super) fn settle_microphone(
 ) {
     use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
     let silent = silence_sent_audio(s, live, control);
+    pause_share_for_hold(
+        s.on_hold(),
+        &s.local_video,
+        s.software_audio.as_ref(),
+        control,
+    );
     let own_capture = own_capture_state(s);
     if own_capture.is_some()
         && live.audio.as_ref().is_some_and(AudioSetup::uses_devices)

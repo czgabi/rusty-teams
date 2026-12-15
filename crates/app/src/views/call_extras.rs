@@ -108,6 +108,12 @@ pub fn hold_panel(app: &Entity<AppState>, model: &CallModel) -> Option<AnyElemen
             tr_with("calls.hold.remote_detail", &[("name", &model.peer_name)]),
         ),
     };
+    let share_paused = (model.hold.by_user() && model.local_share_source.is_some()).then(|| {
+        div()
+            .text_size(px(14.))
+            .text_color(theme::text_muted())
+            .child(tr("calls.hold.share_paused"))
+    });
     let resume = model.hold.by_user().then(|| {
         let app = app.clone();
         Button::new("call-resume")
@@ -144,6 +150,7 @@ pub fn hold_panel(app: &Entity<AppState>, model: &CallModel) -> Option<AnyElemen
                     .text_color(theme::text_muted())
                     .child(detail),
             )
+            .children(share_paused)
             .children(resume)
             .into_any_element(),
     )

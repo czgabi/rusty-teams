@@ -61,6 +61,7 @@ struct Feeder {
     computer: FrameSource,
     far_end: SampleQueue,
     microphone_muted: Arc<AtomicBool>,
+    computer_paused: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
 }
 
@@ -100,6 +101,8 @@ impl Feeder {
             let computer = self
                 .computer
                 .next_frame()
+                // Taken either way, so the sound from a pause does not play after it.
+                .filter(|_| !self.computer_paused.load(Ordering::SeqCst))
                 .unwrap_or_else(|| vec![0; FRAME_SAMPLES]);
             let frame = AudioFrame {
                 data: mix_frames(&microphone, &computer, muted).into(),
@@ -127,6 +130,7 @@ pub struct SoftwareAudio {
     pub microphone_source: Option<String>,
     pub microphone_notice: Option<&'static str>,
     microphone_muted: Arc<AtomicBool>,
+    computer_paused: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     feeder: Option<std::thread::JoinHandle<()>>,
     far_end_task: Option<JoinHandle<()>>,
@@ -265,6 +269,7 @@ impl SoftwareAudio {
         let far_end_task = remote
             .map(|remote| tokio::spawn(feed_far_end(remote, far_end.clone(), running.clone())));
         let microphone_muted = Arc::new(AtomicBool::new(microphone_muted));
+        let computer_paused = Arc::new(AtomicBool::new(false));
         let feeder = Feeder {
             processing: plan.processing,
             ml_noise: plan.ml_noise,
@@ -273,6 +278,7 @@ impl SoftwareAudio {
             computer,
             far_end,
             microphone_muted: microphone_muted.clone(),
+            computer_paused: computer_paused.clone(),
             running: running.clone(),
         };
         let thread = std::thread::Builder::new()
@@ -287,6 +293,7 @@ impl SoftwareAudio {
             microphone_source,
             microphone_notice,
             microphone_muted,
+            computer_paused,
             running,
             feeder: Some(thread),
             far_end_task,
@@ -301,6 +308,10 @@ impl SoftwareAudio {
 
     pub fn set_microphone_muted(&self, muted: bool) {
         self.microphone_muted.store(muted, Ordering::SeqCst);
+    }
+
+    pub fn pause_computer_sound(&self, paused: bool) {
+        self.computer_paused.store(paused, Ordering::SeqCst);
     }
 }
 
