@@ -831,6 +831,28 @@ calls:
     details: Details
     details_placeholder: Add details
     teams_link_added: Teams meeting link is added
+    scope_title: "Edit a repeating event"
+    scope_event: "Only this event"
+    scope_series: "All events in the series"
+    time_title: "Change the time?"
+    time_before: "Before"
+    time_after: "After"
+    saving: "Saving..."
+    checking: "Checking the event..."
+    update_goes_out: "Everyone invited gets an update."
+    series_days_stay: "The days of the series stay the same."
+    series_reset: "A new time can reset events that were changed or deleted on their own."
+    series_reset_days: "A new time can reset the days that were changed or deleted on their own: %{dates}"
+    series_in_utc: "This series is stored in UTC. Its time shifts by an hour when the clocks change."
+    err_series_form: "This series can only be edited in Outlook."
+    err_changed: "This event has changed since the calendar was loaded. Nothing was saved. Try again with the current version."
+    err_not_own: "Only the organizer can change this event."
+    err_time_zone: "The time zone of this event cannot be changed safely here. Nothing was saved. Change it in Outlook."
+    err_other_day: "The series repeats on fixed days. Only this event can move to another day."
+    err_clock_change: "The clocks change between these times, so only this event can move."
+    err_neighbour: "Outlook does not let an event move to the day of another event in its series, or past it. Nothing was saved."
+    err_not_saved: "Nothing was saved: %{reason}"
+    err_unclear: "It is not clear whether the change was saved. Check the event in the calendar before you change it again."
     show_as: Show as
     show_as_free: Free
     show_as_working_elsewhere: Working elsewhere
@@ -839,7 +861,10 @@ calls:
     show_as_out_of_office: Out of office
     ends_at: "Ends at %{clock}"
     ended_at: "Ended at %{clock}"
+    edit_title: Edit meeting
+    send_update: Send update
     err_read_only: "Meetings cannot be scheduled in read-only mode."
+    err_edit_read_only: "Meetings cannot be edited in read-only mode."
     err_title: "Add a title."
     err_date: "Pick a date."
     err_start: "That start time does not exist."
@@ -1103,6 +1128,7 @@ calls:
     only_while_sharing: "Only while someone shares"
 calendar:
   peek:
+    edit: Edit
     all_day: All day
     teams_meeting: Microsoft Teams meeting
     google_meet: Google Meet

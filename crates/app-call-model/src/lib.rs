@@ -8,6 +8,7 @@ pub mod caption_style;
 pub mod demo;
 pub mod demo_scene;
 pub mod end_screen;
+pub mod event_drag;
 pub mod fullscreen;
 pub mod health;
 pub mod i18n;

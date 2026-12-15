@@ -59,5 +59,7 @@ Statuses: `proposed`, `accepted`, `superseded`.
 | [0042](0042-macos-parks-the-idle-teams-tab.md) | macOS parks the idle Teams tab too |
 | [0043](0043-app-wide-settings-file.md) | App-wide UI preferences live in app-settings.json beside orgs.json |
 | [0044](0044-chat-list-line-placeholder.md) | A faint bar stands in for a chat list line that is being looked up |
+| [0046](0046-dragging-and-series-edits-ask-first.md) | Dragging an event and editing a series ask first |
+| [0047](0047-editing-a-meeting-sends-only-the-changes.md) | Editing a meeting sends only the changes |
 
-Records `0001` to `0021` are the decisions already shipped. `0024` to `0031`, `0033`, `0041`, `0043` and `0044` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).
+Records `0001` to `0021` are the decisions already shipped. `0024` to `0031`, `0033`, `0041`, `0043` and `0044` are proposed. `0027` supersedes `0006`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0046` extends `0047`. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

@@ -10,6 +10,7 @@ use calling::{
     CallUpdate, DefaultBackground, DeviceChoice, EndReason, EngineConfig, EngineEvent,
     MeetingTarget, MicSettings, call_channel,
 };
+use chatsvc::{SaveError, SeenEvent, WantedEvent};
 use session::{Session, SessionConfig, Transport};
 
 use super::schedule::{MeetingDraft, attendee_for};
@@ -283,6 +284,66 @@ impl CallLauncher {
             .event_details(event_id, ical_uid)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    pub async fn event_for_edit(
+        &self,
+        wanted: &WantedEvent,
+    ) -> Result<(SeenEvent, Option<SeenEvent>), String> {
+        let session = self
+            .ready_engine()
+            .await
+            .ok_or_else(|| not_ready())?
+            .session();
+        chatsvc::Calendar::new(&session)
+            .event_for_edit(wanted)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn save_meeting_edit(
+        &self,
+        seen: &SeenEvent,
+        reference: &SeenEvent,
+        original: MeetingDraft,
+        edited: MeetingDraft,
+    ) -> Result<(), SaveError> {
+        let original = self
+            .resolve_new_event(original)
+            .await
+            .map_err(SaveError::Refused)?;
+        let edited = self
+            .resolve_new_event(edited)
+            .await
+            .map_err(SaveError::Refused)?;
+        let session = self
+            .ready_engine()
+            .await
+            .ok_or_else(|| SaveError::Refused(not_ready()))?
+            .session();
+        chatsvc::Calendar::new(&session)
+            .save_edit(seen, reference, &original, &edited)
+            .await
+    }
+
+    /// With `series`, the change of `seen` goes to every event of that series.
+    pub async fn change_event_time(
+        &self,
+        seen: &SeenEvent,
+        series: Option<&SeenEvent>,
+        start: chrono::DateTime<chrono::Utc>,
+        end: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), SaveError> {
+        let session = self
+            .ready_engine()
+            .await
+            .ok_or_else(|| SaveError::Refused(not_ready()))?
+            .session();
+        let calendar = chatsvc::Calendar::new(&session);
+        match series {
+            Some(series) => calendar.change_series_time(seen, series, start, end).await,
+            None => calendar.change_time(seen, start, end).await,
+        }
     }
 
     pub async fn delete_calendar_event(

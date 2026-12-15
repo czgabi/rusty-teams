@@ -9,16 +9,18 @@ use crate::cards::{CardTransport, DEFAULT_MT_REGION, SessionCardTransport, space
 use crate::error::{Error, Result};
 
 mod availability;
+mod edit;
 mod merge;
 mod reminders;
 mod schedule;
 
 pub use availability::{BusyTime, PersonSchedule, parse_schedules};
+pub use edit::{EditKind, SaveError, SeenEvent, WantedEvent};
 pub use merge::{HomeCalendar, merge_calendar_events, normalize_join_url};
 pub use reminders::{Reminder, parse_reminders};
 pub use schedule::{
-    Attendee, CreatedEvent, NewEvent, Repeat, Reply, new_event_body, new_event_body_with_join,
-    parse_created_event,
+    Attendee, CreatedEvent, NewEvent, Repeat, Reply, event_update_body, new_event_body,
+    new_event_body_with_join, parse_created_event, split_event_body,
 };
 
 const QUERY_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
