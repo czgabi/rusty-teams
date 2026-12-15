@@ -571,6 +571,7 @@ async fn drive(
     let options = &resolved;
     loop {
         mic_start::settle_microphone(&mut session, options, live, control, state, timeline);
+        session.report_hold(control);
         match signaling_loop::promote_escalation(
             &mut session,
             inner,
@@ -604,7 +605,9 @@ async fn drive(
             && session.next.is_none()
             && session.glare_resend.is_none()
             && reconnect_deadline.is_some_and(|end| end > Instant::now());
-        let hold_ready = session.hold_waits && !session.renegotiates() && !restart_ready;
+        let hold_ready =
+            session.hold_queued && session.remote_set && !session.renegotiates() && !restart_ready;
+        let hold_wanted = session.hold_wanted;
         let wake = tokio::select! {
             Some(callback) = session.callbacks.recv() => DriveWake::Callback(callback),
             Some(result) = session.echo_add_rx.recv(), if echo_add_pending => DriveWake::EchoAdd(result),
@@ -618,7 +621,7 @@ async fn drive(
                 DriveWake::DeviceSettle
             }
             _ = std::future::ready(()), if restart_ready => DriveWake::RestartIce,
-            _ = std::future::ready(()), if hold_ready => DriveWake::Command(Some(CallCommand::Hold(true))),
+            _ = std::future::ready(()), if hold_ready => DriveWake::Command(Some(CallCommand::Hold(hold_wanted))),
             _ = sleep_until(reconnect_deadline.unwrap_or_else(far_future)), if reconnect_deadline.is_some() => {
                 DriveWake::Reconnect
             }

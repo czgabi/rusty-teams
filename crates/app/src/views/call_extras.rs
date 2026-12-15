@@ -95,12 +95,20 @@ pub fn hold_panel(app: &Entity<AppState>, model: &CallModel) -> Option<AnyElemen
             tr("calls.chrome.on_hold"),
             tr_with("calls.hold.local_detail", &[("name", &model.peer_name)]),
         ),
+        HoldState::Pending => (
+            tr("calls.hold.pending"),
+            tr_with("calls.hold.pending_detail", &[("name", &model.peer_name)]),
+        ),
+        HoldState::Failed => (
+            tr("calls.hold.failed"),
+            tr_with("calls.hold.failed_detail", &[("name", &model.peer_name)]),
+        ),
         HoldState::Remote => (
             tr("calls.chrome.you_on_hold"),
             tr_with("calls.hold.remote_detail", &[("name", &model.peer_name)]),
         ),
     };
-    let resume = (model.hold == HoldState::Local).then(|| {
+    let resume = model.hold.by_user().then(|| {
         let app = app.clone();
         Button::new("call-resume")
             .label(tr("common.resume"))
@@ -177,7 +185,7 @@ pub fn whiteboard_stage(app: &Entity<AppState>, model: &CallModel) -> Option<Any
 pub fn consult_banner(app: &Entity<AppState>, state: &AppState) -> Option<AnyElement> {
     let call = state.call.as_ref()?;
     let consult = call.consult.as_ref()?;
-    state.held_call.as_ref()?;
+    let held_state = state.held_call.as_ref()?.model.hold;
     let ready = consult.ready_to_transfer(&call.model);
     let first_name = consult
         .held_name
@@ -221,7 +229,12 @@ pub fn consult_banner(app: &Entity<AppState>, state: &AppState) -> Option<AnyEle
             .text_color(dark_text())
             .text_size(px(13.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(div().min_w_0().truncate().child(consult.banner_text()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(consult.banner_text(held_state)),
+            )
             .child(transfer)
             .child(resume)
             .into_any_element(),

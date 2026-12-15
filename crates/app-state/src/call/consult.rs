@@ -139,6 +139,11 @@ impl AppState {
                 return;
             }
             other => {
+                if matches!(other, CallUpdate::Hold(_)) {
+                    // The consult banner says whether the first caller is on hold.
+                    cx.emit(AppEvent::Call);
+                    cx.notify();
+                }
                 let sharer_before = held.model.screen_sharer.clone();
                 held.model.apply(other);
                 if held.model.screen_sharer != sharer_before {
@@ -310,7 +315,7 @@ mod tests {
                 assert_ne!(call.id, HELD_ID);
                 assert_eq!(call.model.peer_name, "Ana");
                 assert_eq!(
-                    call.consult.as_ref().unwrap().banner_text(),
+                    call.consult.as_ref().unwrap().banner_text(HoldState::Local),
                     "Chris is on hold"
                 );
             })

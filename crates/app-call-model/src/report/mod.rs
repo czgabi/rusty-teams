@@ -293,6 +293,8 @@ fn hold_name(state: HoldState) -> &'static str {
         HoldState::Active => "active",
         HoldState::Local => "local",
         HoldState::Remote => "remote",
+        HoldState::Pending => "pending",
+        HoldState::Failed => "failed",
     }
 }
 

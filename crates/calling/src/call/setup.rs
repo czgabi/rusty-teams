@@ -100,8 +100,12 @@ pub(super) struct DriveState {
     pub(super) room_watcher: RoomWatcher,
     pub(super) main_meeting_sent: bool,
     pub(super) local_hold: bool,
-    /// A hold asked for during another change, see `on_command`.
-    pub(super) hold_waits: bool,
+    /// What the user last asked for. It keeps the microphone off until they resume the call, also
+    /// when the hold fails.
+    pub(super) hold_wanted: bool,
+    /// `hold_wanted` came during another change and goes out after it.
+    pub(super) hold_queued: bool,
+    pub(super) shown_hold: HoldState,
     pub(super) remote_hold: bool,
     pub(super) same_peer: Option<SamePeerOffer>,
     pub(super) send_requests: RequestFilter,
@@ -128,21 +132,22 @@ impl DriveState {
         self.same_peer.is_some() || self.glare_resend.is_some() || self.next.is_some()
     }
 
-    /// A hold is on its way to the other side.
-    pub(super) fn hold_asked(&self) -> bool {
-        let is_hold = |change: &Change| matches!(change, Change::Hold { .. });
-        self.same_peer
-            .as_ref()
-            .is_some_and(|pending| is_hold(&pending.change))
-            || self
-                .glare_resend
-                .as_ref()
-                .is_some_and(|resend| is_hold(&resend.change))
+    /// From the moment the user asks for the hold until they resume the call.
+    pub(super) fn on_hold(&self) -> bool {
+        self.local_hold || self.hold_wanted
     }
 
-    /// From the moment the user asks for the hold, not only once the other side agreed.
-    pub(super) fn on_hold(&self) -> bool {
-        self.local_hold || self.hold_waits || self.hold_asked()
+    /// Tells the app when the hold changed, whichever way a change ended.
+    pub(super) fn report_hold(&mut self, control: &CallControl) {
+        let state = HoldState::of(
+            self.local_hold,
+            self.hold_wanted,
+            self.hold_queued || self.renegotiates(),
+            self.remote_hold,
+        );
+        if std::mem::replace(&mut self.shown_hold, state) != state {
+            control.send(CallUpdate::Hold(state));
+        }
     }
 
     /// Nobody may hear the microphone.
@@ -845,7 +850,9 @@ pub(super) async fn prepare(
         room_watcher,
         main_meeting_sent,
         local_hold,
-        hold_waits: false,
+        hold_wanted: false,
+        hold_queued: false,
+        shown_hold: HoldState::Active,
         remote_hold,
         same_peer,
         send_requests,

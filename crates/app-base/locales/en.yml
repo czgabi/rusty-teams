@@ -920,6 +920,8 @@ calls:
     dismiss: "Dismiss"
     test_call: "Test call"
     consult_on_hold: "%{name} is on hold"
+    consult_hold_pending: "Putting %{name} on hold..."
+    consult_hold_failed: "%{name} is not on hold, but cannot hear you"
     consult_transferring: "Transferring %{name} to %{target}..."
     someone: "Someone"
     is_sharing: "%{name} is sharing"
@@ -969,6 +971,10 @@ calls:
     turn_off_effects: "Turn off effects"
     turn_off_incoming: "Turn off incoming video"
   hold:
+    pending: "Putting the call on hold..."
+    pending_detail: "%{name} cannot hear you any more."
+    failed: "Not on hold, your microphone is off"
+    failed_detail: "The hold did not go through. You can still hear %{name}, but %{name} cannot hear you until you resume the call."
     local_detail: "%{name} cannot hear you and you cannot hear them."
     remote_detail: "%{name} put the call on hold."
   layout:

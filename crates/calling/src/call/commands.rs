@@ -1339,27 +1339,22 @@ pub(super) async fn on_command(
             }
         }
         Some(CallCommand::Hold(hold)) => {
-            let waited = std::mem::take(&mut s.hold_waits);
-            if s.is_meeting || !s.remote_set || s.local_hold == hold {
-                if hold && waited {
-                    control.send(CallUpdate::Notice(HOLD_FAILED_NOTICE.into()));
-                }
+            if s.is_meeting {
                 return Ok(DriveStep::Next);
             }
-            if s.renegotiates() {
-                // Sent when the running change is through. The microphone is silent until then.
-                s.hold_waits = hold && !s.hold_asked();
-                return Ok(DriveStep::Next);
-            }
+            s.hold_wanted = hold;
+            s.hold_queued = !s.remote_set || s.renegotiates();
             if hold {
-                // Before the request below, which can take a while. A hold that fails is undone by
-                // `settle_microphone`.
+                // Before the request below, which can take a while.
                 silence_for_hold(
                     true,
                     s.muted,
                     live.audio.as_ref(),
                     s.software_audio.as_ref(),
                 );
+            }
+            if s.hold_queued || s.local_hold == hold {
+                return Ok(DriveStep::Next);
             }
             if hold && s.local_video.camera_on() {
                 s.local_video.stop_camera();

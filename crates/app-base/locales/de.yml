@@ -920,6 +920,8 @@ calls:
     dismiss: "Schliessen"
     test_call: "Testanruf"
     consult_on_hold: "%{name} ist gehalten"
+    consult_hold_pending: "%{name} wird gehalten..."
+    consult_hold_failed: "%{name} ist nicht gehalten, hört Sie aber nicht"
     consult_transferring: "%{name} wird an %{target} weitergeleitet..."
     someone: "Jemand"
     is_sharing: "%{name} gibt den Bildschirm frei"
@@ -969,6 +971,10 @@ calls:
     turn_off_effects: "Effekte ausschalten"
     turn_off_incoming: "Eingehendes Video ausschalten"
   hold:
+    pending: "Anruf wird gehalten..."
+    pending_detail: "%{name} kann Sie nicht mehr hören."
+    failed: "Nicht gehalten, Ihr Mikrofon ist aus"
+    failed_detail: "Das Halten ist fehlgeschlagen. Sie können %{name} weiterhin hören, aber %{name} hört Sie erst wieder, wenn Sie den Anruf fortsetzen."
     local_detail: "%{name} und Sie können sich gegenseitig nicht hören."
     remote_detail: "%{name} hat den Anruf gehalten."
   layout:

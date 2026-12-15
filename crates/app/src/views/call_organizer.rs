@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use calling::{CaptionState, HoldState, MeetingRole, Modality, VideoKey};
+use calling::{CaptionState, MeetingRole, Modality, VideoKey};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -562,7 +562,7 @@ fn one_to_one_items(
     model: &CallModel,
 ) -> PopupMenu {
     let (hold_app, transfer_app) = (app.clone(), app.clone());
-    let held = model.hold == HoldState::Local;
+    let held = model.hold.by_user();
     popup = popup.item(
         PopupMenuItem::new(if held {
             tr("common.resume")

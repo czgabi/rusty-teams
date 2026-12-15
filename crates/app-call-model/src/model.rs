@@ -111,10 +111,15 @@ impl ConsultCall {
         model.is_live() && self.replacement.is_some() && self.transfer == ConsultTransfer::Idle
     }
 
-    pub fn banner_text(&self) -> String {
+    /// `held` is the state of the first call's hold.
+    pub fn banner_text(&self, held: HoldState) -> String {
         match self.transfer {
             ConsultTransfer::Idle => app_base::ui_locale::tr_with(
-                "calls.model.consult_on_hold",
+                match held {
+                    HoldState::Local | HoldState::Remote => "calls.model.consult_on_hold",
+                    HoldState::Active | HoldState::Pending => "calls.model.consult_hold_pending",
+                    HoldState::Failed => "calls.model.consult_hold_failed",
+                },
                 &[("name", self.held_name.as_str())],
             ),
             ConsultTransfer::Pending | ConsultTransfer::Done => app_base::ui_locale::tr_with(
@@ -2619,7 +2624,11 @@ mod tests {
     fn a_consultation_can_transfer_once_connected_with_a_replacement_link() {
         let mut model = CallModel::people("Ana", &[("8:orgid:ana".into(), "Ana".into())]);
         let mut consult = ConsultCall::new(("8:orgid:ana".into(), "Ana".into()), "Chris".into());
-        assert_eq!(consult.banner_text(), "Chris is on hold");
+        assert_eq!(consult.banner_text(HoldState::Local), "Chris is on hold");
+        assert_eq!(
+            consult.banner_text(HoldState::Failed),
+            "Chris is not on hold, but cannot hear you"
+        );
         consult.replacement = Some(Replacement::of_call("https://cc/replacement"));
         assert!(!consult.ready_to_transfer(&model));
         model.apply(CallUpdate::State(CallState::Connected {
@@ -2628,6 +2637,9 @@ mod tests {
         assert!(consult.ready_to_transfer(&model));
         consult.transfer = ConsultTransfer::Pending;
         assert!(!consult.ready_to_transfer(&model));
-        assert_eq!(consult.banner_text(), "Transferring Chris to Ana...");
+        assert_eq!(
+            consult.banner_text(HoldState::Local),
+            "Transferring Chris to Ana..."
+        );
     }
 }

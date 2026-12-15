@@ -288,12 +288,25 @@ impl CallControl {
         !muted
     }
 
-    /// Whether a command that still waits for the call loop silences the microphone. `muted` is
-    /// the state before those commands.
-    pub fn silence_waits(&mut self, mut muted: bool) -> bool {
+    /// Whether a hold waits for the call loop.
+    pub fn hold_waits(&mut self) -> bool {
+        self.take_waiting();
+        self.deferred
+            .iter()
+            .chain(&self.seen)
+            .any(|command| matches!(command, CallCommand::Hold(true)))
+    }
+
+    fn take_waiting(&mut self) {
         while let Ok(command) = self.commands.try_recv() {
             self.seen.push(command);
         }
+    }
+
+    /// Whether a command that still waits for the call loop silences the microphone. `muted` is
+    /// the state before those commands.
+    pub fn silence_waits(&mut self, mut muted: bool) -> bool {
+        self.take_waiting();
         for command in self.deferred.iter().chain(&self.seen) {
             match command {
                 CallCommand::Mute(mute) => muted = mute.target(muted),
@@ -382,7 +395,9 @@ mod tests {
         assert!(control.silence_waits(false));
         let _ = handle.commands.send(CallCommand::Mute(MuteCommand::Unmute));
         assert!(!control.silence_waits(false));
+        assert!(!control.hold_waits());
         let _ = handle.commands.send(CallCommand::Hold(true));
+        assert!(control.hold_waits());
         assert!(control.silence_waits(false));
         // What the call loop puts off itself still runs before the commands that were looked at.
         control.defer(CallCommand::SetCamera(true));

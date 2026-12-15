@@ -53,6 +53,8 @@ pub(super) async fn promote_escalation(
     // Whatever stopped the preview also turned the button off: drop the queued start.
     s.start_camera_pending =
         queued_camera_holds(s.start_camera_pending, s.local_video.camera_previewing());
+    // A hold that waits for the call loop comes first; on hold these commands are refused.
+    let possible = possible && !control.hold_waits();
     if camera_may_start(s.start_camera_pending, s.next.is_some(), possible) {
         s.start_camera_pending = false;
         control.defer(CallCommand::SetCamera(true));
@@ -547,16 +549,7 @@ pub(super) async fn on_callback(
                         match pending.change {
                             Change::Hold { .. } | Change::Resume => {
                                 s.local_hold = matches!(pending.change, Change::Hold { .. });
-                                silence_for_hold(
-                                    s.local_hold,
-                                    s.muted,
-                                    live.audio.as_ref(),
-                                    s.software_audio.as_ref(),
-                                );
-                                control.send(CallUpdate::Hold(HoldState::from_flags(
-                                    s.local_hold,
-                                    s.remote_hold,
-                                )));
+                                // The microphone and the app follow on the next pass.
                             }
                             Change::Camera(on) => control.send(CallUpdate::Camera(on)),
                             Change::Share(_) | Change::IceRestart => {}
@@ -958,13 +951,7 @@ pub(super) async fn on_callback(
                                 }
                             }
                             let held = is_hold(&renegotiation.sdp).unwrap_or(false);
-                            if held != s.remote_hold {
-                                s.remote_hold = held;
-                                control.send(CallUpdate::Hold(HoldState::from_flags(
-                                    s.local_hold,
-                                    s.remote_hold,
-                                )));
-                            }
+                            s.remote_hold = held;
                             sent.map(|_| ())
                         }
                         Err(error) => {

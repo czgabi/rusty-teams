@@ -805,6 +805,8 @@ calls:
     dismiss: "Fermer"
     test_call: "Appel test"
     consult_on_hold: "%{name} est en attente"
+    consult_hold_pending: "Mise en attente de %{name}..."
+    consult_hold_failed: "%{name} n'est pas en attente, mais ne vous entend pas"
     consult_transferring: "Transfert de %{name} vers %{target}…"
     someone: "Quelqu'un"
     is_sharing: "%{name} partage du contenu"
@@ -854,6 +856,10 @@ calls:
     turn_off_effects: "Désactiver les effets"
     turn_off_incoming: "Désactiver la vidéo entrante"
   hold:
+    pending: "Mise en attente de l'appel..."
+    pending_detail: "%{name} ne peut plus vous entendre."
+    failed: "Pas en attente, votre micro est coupé"
+    failed_detail: "La mise en attente n'a pas abouti. Vous entendez toujours %{name}, mais %{name} ne vous entendra pas tant que vous n'aurez pas repris l'appel."
     local_detail: "%{name} ne peut pas vous entendre et vous ne pouvez pas l'entendre."
     remote_detail: "%{name} a mis l'appel en attente."
   layout:

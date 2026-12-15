@@ -130,7 +130,7 @@ impl AppState {
             return;
         };
         let hold = match call.model.hold {
-            HoldState::Local => false,
+            hold if hold.by_user() => false,
             HoldState::Active if call.model.can_hold() => true,
             _ => return,
         };

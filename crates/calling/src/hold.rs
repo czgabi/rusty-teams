@@ -15,9 +15,30 @@ pub enum HoldState {
     Active,
     Local,
     Remote,
+    /// The user asked for the hold and the other side has not agreed yet. The microphone is off.
+    Pending,
+    /// The hold did not go through. The microphone stays off until the user resumes the call.
+    Failed,
 }
 
 impl HoldState {
+    /// `wanted` is what the user last asked for, `running` whether something can still bring it.
+    pub fn of(local: bool, wanted: bool, running: bool, remote: bool) -> HoldState {
+        match (wanted && !local, running) {
+            (true, true) => HoldState::Pending,
+            (true, false) => HoldState::Failed,
+            (false, _) => HoldState::from_flags(local, remote),
+        }
+    }
+
+    /// The user put the call on hold or tried to: nobody hears them until they resume it.
+    pub fn by_user(self) -> bool {
+        matches!(
+            self,
+            HoldState::Local | HoldState::Pending | HoldState::Failed
+        )
+    }
+
     pub fn from_flags(local: bool, remote: bool) -> HoldState {
         if local {
             HoldState::Local
@@ -313,6 +334,21 @@ mod tests {
         assert_eq!(HoldState::from_flags(false, false), HoldState::Active);
         assert_eq!(HoldState::from_flags(true, true), HoldState::Local);
         assert_eq!(HoldState::from_flags(false, true), HoldState::Remote);
+    }
+
+    #[test]
+    fn a_hold_that_fails_stays_visible_until_the_user_resumes() {
+        assert_eq!(HoldState::of(false, true, true, false), HoldState::Pending);
+        assert_eq!(HoldState::of(false, true, false, true), HoldState::Failed);
+        assert_eq!(HoldState::of(true, true, false, false), HoldState::Local);
+        assert_eq!(
+            HoldState::of(true, false, true, false),
+            HoldState::Local,
+            "a resume that is not through yet"
+        );
+        assert_eq!(HoldState::of(false, false, true, false), HoldState::Active);
+        assert!(HoldState::Failed.by_user());
+        assert!(!HoldState::Remote.by_user());
     }
 
     #[test]
