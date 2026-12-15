@@ -1,0 +1,32 @@
+---
+status: proposed
+date: 2026-12-15
+---
+
+# ADR 0046: Dragging an event and editing a series ask first
+
+## Context
+
+[ADR 0044](0044-editing-a-meeting-sends-only-the-changes.md) lets the organizer edit a meeting, but an occurrence only alone, and the hour grid cannot move or resize anything. A wrong write here reaches other people's calendars or damages a series. What Microsoft documents:
+
+- A PATCH of a series master changes every occurrence, and people get one mail for the master and one for each separately changed occurrence ([Update event](https://learn.microsoft.com/graph/api/event-update)).
+- The recurrence range's `startDate` must be the date of the event's `start` ([recurrenceRange](https://learn.microsoft.com/graph/api/resources/recurrencerange)), so moving the master's date moves the whole series.
+- New start or end times of a series delete its exceptions in Exchange ActiveSync 16 ([MS-ASCAL](https://learn.microsoft.com/openspecs/exchange_server_protocols/ms-ascal/2fa65985-90d4-4da7-9ddf-7966531927d7)). The Graph pages do not say whether the same happens there.
+- Graph answers in UTC unless `Prefer: outlook.timezone` names a zone ([Get event](https://learn.microsoft.com/graph/api/event-get)).
+
+## Decision
+
+- An event of a series asks "Only this event" (default) or "All events in the series", for Edit and for a drag.
+- A series takes the new time of day and length. Its first date and its pattern stay. Times are written in the zone the series was created in (`originalStartTimeZone`), because a UTC time would shift every occurrence by an hour after a daylight saving switch. A series in an unnamed custom zone, or whose first date does not match its pattern in that zone, is not written.
+- A drag to another day is offered for "Only this event" alone. "Every day, but on Thursday" has no meaning, and for a weekly series it would need a new pattern and first date.
+- A single event that starts to repeat gets start and end in a named zone too, checked against what Graph says the event's wall clock is in that zone.
+- Dropping saves nothing. A dialog shows both times, reads the event (and its series) from Graph, and only then offers Save, or Send update when people are invited. It warns that a new series time can reset occurrences changed on their own.
+- Right before the write the event is read once more. If time, people, title or pattern differ from what the dialog or form showed, or Graph does not say the user is the organizer, nothing is written. Replies of attendees do not count as a change, so `changeKey` is not used.
+- A write goes out once, to exactly the id that was read. A lost or 5xx answer is reported as unclear, never repeated.
+- Draggable are the user's own, timed, one-day Outlook events that no other connected calendar shows as well. An event without organizer, attendees or reply counts as the user's own until Graph says otherwise.
+
+## Consequences
+
+- No "this and all following": Graph has no such call. It takes ending the old series and creating a new one, with a new join link and new invitations.
+- A save costs two to five small reads.
+- The month view, all-day, multi-day, Google, CalDAV and ICS events cannot be dragged.
