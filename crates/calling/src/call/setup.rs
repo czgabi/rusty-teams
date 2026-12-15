@@ -110,6 +110,9 @@ pub(super) struct DriveState {
     pub(super) share_pending: Option<ShareSource>,
     pub(super) portal_pending: Option<ShareKind>,
     pub(super) glare_resend: Option<GlareResend>,
+    /// The camera went off while another change waited for its answer; the far side still has
+    /// to be told.
+    pub(super) camera_off_waits: bool,
     pub(super) deferred_changes: Vec<Change>,
     pub(super) remote_direct_share: Option<String>,
     pub(super) sent_replacement: Option<Replacement>,
@@ -265,6 +268,7 @@ pub(super) async fn prepare(
     );
     local_video.attach_timeline(timeline.clone());
     local_video.attach_commands(control.command_sender());
+    local_video.attach_urgent(control.urgent());
     let mut camera_choice = options.camera.clone();
     if options.start_camera {
         match local_video.preview_camera(&camera_choice) {
@@ -821,6 +825,7 @@ pub(super) async fn prepare(
         share_pending,
         portal_pending,
         glare_resend,
+        camera_off_waits: false,
         deferred_changes,
         remote_direct_share,
         sent_replacement,

@@ -48,6 +48,18 @@ pub(super) async fn offer_share_stop(s: &mut DriveState, timeline: &Timeline) {
     }
 }
 
+/// Tells the far side about a camera that went off while another change was running.
+pub(super) fn offer_waiting_camera_off(s: &mut DriveState, control: &mut CallControl) {
+    let changing = s.same_peer.is_some() || s.glare_resend.is_some() || s.next.is_some();
+    if !s.camera_off_waits || changing {
+        return;
+    }
+    s.camera_off_waits = false;
+    if !s.local_video.camera_on() && !s.local_video.camera_previewing() {
+        control.defer(CallCommand::SetCamera(false));
+    }
+}
+
 #[allow(unused_variables, unreachable_code, clippy::too_many_arguments)]
 pub(super) async fn on_command(
     s: &mut DriveState,
@@ -373,7 +385,10 @@ pub(super) async fn on_command(
                     }
                 }
             } else if direct && (s.same_peer.is_some() || s.glare_resend.is_some()) {
-                control.send(CallUpdate::Notice(CHANGE_RUNNING_NOTICE.into()));
+                // Off is off at once; the offer that says so waits for the running change.
+                s.camera_off_waits |= s.local_video.camera_on();
+                s.local_video.stop_camera();
+                control.send(CallUpdate::Camera(false));
             } else if direct {
                 s.local_video.stop_camera();
                 match offer_same_peer(
@@ -1470,6 +1485,8 @@ pub(super) async fn on_command(
             }
         }
         Some(CallCommand::EndMeeting) => {
+            silence_for_hold(true, true, live.audio.as_ref(), s.software_audio.as_ref());
+            control.command_done();
             stop_local_publish(
                 &mut s.local_video,
                 &s.remote,
@@ -1497,6 +1514,8 @@ pub(super) async fn on_command(
             return Ok(DriveStep::Stop);
         }
         Some(CallCommand::Hangup) | None => {
+            silence_for_hold(true, true, live.audio.as_ref(), s.software_audio.as_ref());
+            control.command_done();
             // Stop publishing before leave so remotes do not keep a frozen camera tile.
             let control = &*control;
             leave_then(

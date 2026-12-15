@@ -556,7 +556,10 @@ pub(super) async fn on_callback(
                                     s.remote_hold,
                                 )));
                             }
-                            Change::Camera(on) => control.send(CallUpdate::Camera(on)),
+                            // The camera may have gone off while the offer waited.
+                            Change::Camera(on) => {
+                                control.send(CallUpdate::Camera(on && s.local_video.camera_on()))
+                            }
                             Change::Share(_) | Change::IceRestart => {}
                         }
                         if share_stopped && !answer.from_mixer && s.local_video.share_sending() {

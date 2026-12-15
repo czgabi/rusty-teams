@@ -24,6 +24,7 @@ use crate::screen::{ShareKind, SharePicker, ShareSource};
 use crate::signaling::{Callee, MeetingTarget};
 use crate::state::CallState;
 use crate::transfer::Replacement;
+use crate::urgent::{Hold, Queued, Urgent};
 use crate::video_frame::{VideoHub, VideoKey, VideoPicture};
 use crate::video_layout::VideoWant;
 use crate::whiteboard::ContentShare;
@@ -227,11 +228,28 @@ pub struct CallHandle {
 }
 
 pub struct CallControl {
-    commands: UnboundedReceiver<CallCommand>,
+    commands: Commands,
     command_sender: UnboundedSender<CallCommand>,
     updates: UnboundedSender<CallUpdate>,
-    deferred: Vec<CallCommand>,
+    deferred: Vec<Queued>,
+    urgent: Arc<Urgent>,
+    /// What the command the call loop works on right now keeps silent or stopped.
+    holds: Vec<Hold>,
     pub video: Arc<VideoHub>,
+}
+
+enum Commands {
+    Direct(UnboundedReceiver<CallCommand>),
+    Watched(UnboundedReceiver<Queued>),
+}
+
+impl Commands {
+    async fn recv(&mut self) -> Option<Queued> {
+        match self {
+            Commands::Direct(commands) => commands.recv().await.map(Queued::from),
+            Commands::Watched(commands) => commands.recv().await,
+        }
+    }
 }
 
 pub fn call_channel() -> (CallHandle, CallControl) {
@@ -245,10 +263,12 @@ pub fn call_channel() -> (CallHandle, CallControl) {
             video: video.clone(),
         },
         CallControl {
-            commands: command_receiver,
+            commands: Commands::Direct(command_receiver),
             command_sender,
+            urgent: Urgent::new(update_sender.clone()),
             updates: update_sender,
             deferred: Vec::new(),
+            holds: Vec::new(),
             video,
         },
     )
@@ -256,7 +276,37 @@ pub fn call_channel() -> (CallHandle, CallControl) {
 
 impl CallControl {
     pub fn send(&self, update: CallUpdate) {
-        let _ = self.updates.send(update);
+        self.urgent.report(update);
+    }
+
+    /// From here on mute, camera off and hanging up act before the call loop reads them.
+    /// `muted` is how the call starts.
+    pub(crate) fn watch_urgent(&mut self, muted: bool) {
+        let Commands::Direct(commands) = &mut self.commands else {
+            return;
+        };
+        let commands = std::mem::replace(commands, unbounded_channel().1);
+        match self.urgent.watch(commands, muted) {
+            Ok(queued) => self.commands = Commands::Watched(queued),
+            Err(error) => eprintln!("calls: no command thread, the call ends: {error}"),
+        }
+    }
+
+    pub(crate) fn urgent(&self) -> Arc<Urgent> {
+        self.urgent.clone()
+    }
+
+    /// The command the call loop read last is carried out.
+    pub(crate) fn command_done(&mut self) {
+        self.holds.clear();
+    }
+
+    /// The call loop has ended: nothing still waiting may keep the microphone of another call
+    /// silent.
+    pub(crate) fn finish(&mut self) {
+        self.holds.clear();
+        self.deferred.clear();
+        self.commands = Commands::Direct(unbounded_channel().1);
     }
 
     pub fn updates(&self) -> UnboundedSender<CallUpdate> {
@@ -268,14 +318,14 @@ impl CallControl {
     }
 
     pub fn defer(&mut self, command: CallCommand) {
-        self.deferred.push(command);
+        self.deferred.push(command.into());
     }
 
     /// Whether the commands that wait for the call loop unmute a call that starts muted.
     pub fn unmute_waits(&self) -> bool {
         let mut muted = true;
-        for command in &self.deferred {
-            match command {
+        for queued in &self.deferred {
+            match &queued.command {
                 CallCommand::Mute(mute) => muted = mute.target(muted),
                 CallCommand::DisableAudio => return false,
                 _ => {}
@@ -285,28 +335,48 @@ impl CallControl {
     }
 
     pub fn try_recv_command(&mut self) -> Option<CallCommand> {
-        if !self.deferred.is_empty() {
-            return Some(self.deferred.remove(0));
-        }
-        self.commands.try_recv().ok()
+        let queued = if self.deferred.is_empty() {
+            match &mut self.commands {
+                Commands::Direct(commands) => commands.try_recv().ok().map(Queued::from),
+                Commands::Watched(commands) => commands.try_recv().ok(),
+            }
+        } else {
+            Some(self.deferred.remove(0))
+        };
+        self.begin(queued)
     }
 
     pub async fn recv(&mut self) -> Option<CallCommand> {
-        if !self.deferred.is_empty() {
-            return Some(self.deferred.remove(0));
-        }
-        self.commands.recv().await
+        let queued = if self.deferred.is_empty() {
+            self.commands.recv().await
+        } else {
+            Some(self.deferred.remove(0))
+        };
+        self.begin(queued)
+    }
+
+    fn begin(&mut self, queued: Option<Queued>) -> Option<CallCommand> {
+        let queued = queued?;
+        self.holds.extend(queued.hold);
+        Some(queued.command)
     }
 
     /// Runs a setup step; a hangup while it is pending cancels it, other commands wait for the call loop.
     pub async fn until_hangup<T>(&mut self, step: impl Future<Output = T>) -> Result<T> {
         let CallControl {
-            commands, deferred, ..
+            commands,
+            deferred,
+            holds,
+            ..
         } = self;
         let hangup = async {
             loop {
                 match commands.recv().await {
-                    Some(CallCommand::Hangup) | None => return,
+                    None => return,
+                    Some(queued) if queued.command == CallCommand::Hangup => {
+                        holds.extend(queued.hold);
+                        return;
+                    }
                     Some(other) => deferred.push(other),
                 }
             }
