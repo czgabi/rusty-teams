@@ -429,6 +429,9 @@ impl AppShell {
                 window,
                 |this, _, event: &AgentRunsEvent, window, cx| match event {
                     AgentRunsEvent::StartRequested(request) => {
+                        // A retry can come from a notification card, with the settings open.
+                        this.settings_dialog = None;
+                        window.activate_window();
                         this.open_agent_dialog(request.clone(), window, cx)
                     }
                     AgentRunsEvent::OpenSettings => {

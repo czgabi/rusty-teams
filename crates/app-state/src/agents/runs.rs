@@ -298,13 +298,16 @@ impl Global for AgentRunsHandle {}
 
 type Detector = fn(&[AgentProfile]) -> Machine;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartRequest {
     pub action_id: String,
     pub conversation_id: String,
     pub message_id: String,
-    /// Instructions the dialog starts with.
+    /// Instructions and folder the dialog starts with.
     pub extra: String,
+    pub working_dir: Option<String>,
+    /// The failed run that the new one replaces.
+    pub retry_of: Option<u64>,
 }
 
 pub fn needs_dialog(action: &AgentAction, chat_allowed: bool) -> bool {
@@ -1515,26 +1518,27 @@ impl AgentRuns {
     /// goes through the dialog.
     fn retry_to_confirm(&self, run_id: u64) -> Option<StartRequest> {
         let run = self.get(run_id).filter(|run| run.sent_to.is_none())?;
+        // The action may have another agent by now.
+        let action = self
+            .settings
+            .actions
+            .iter()
+            .find(|action| action.id == run.action_id)?;
         let agent = self
             .settings
             .agents
             .iter()
-            .find(|agent| agent.id == run.agent_id)?;
+            .find(|agent| agent.id == action.agent_id)?;
         let other_folder = agent.environment == Environment::Host
             && !run.lives_with(agent)
             && agents::depends_on_home(&run.working_dir);
-        let known = self
-            .settings
-            .actions
-            .iter()
-            .any(|action| action.id == run.action_id);
-        (known && (other_folder || self.first_run_on_windows(&run.agent_id))).then(|| {
-            StartRequest {
-                action_id: run.action_id.clone(),
-                conversation_id: run.conversation_id.clone(),
-                message_id: run.message_id.clone(),
-                extra: run.extra.clone(),
-            }
+        (other_folder || self.first_run_on_windows(&agent.id)).then(|| StartRequest {
+            action_id: run.action_id.clone(),
+            conversation_id: run.conversation_id.clone(),
+            message_id: run.message_id.clone(),
+            extra: run.extra.clone(),
+            working_dir: agents::windows_path(&run.working_dir).filter(|_| !other_folder),
+            retry_of: Some(run_id),
         })
     }
 

@@ -148,6 +148,10 @@ impl StartDialog {
                     .to_vec()
             })
             .unwrap_or_default();
+        let working_dir = request
+            .working_dir
+            .clone()
+            .unwrap_or_else(|| action.working_dir.clone());
         let mut dialog = StartDialog {
             app,
             subtitle: agent_name.to_owned(),
@@ -162,7 +166,7 @@ impl StartDialog {
             profile: None,
             environment: Environment::default(),
             default_working_dir: action.working_dir.clone(),
-            working_dir: action.working_dir.clone(),
+            working_dir,
             recent_working_dirs,
             offers_sessions: false,
             asks_for_directory: true,
@@ -418,6 +422,9 @@ impl StartDialog {
                 options,
                 cx,
             );
+        }
+        if let (Some(run_id), Some(runs)) = (self.request.retry_of, runs_handle(cx)) {
+            runs.update(cx, |runs, cx| runs.dismiss(run_id, cx));
         }
         cx.emit(StartDialogEvent::Close);
     }
@@ -929,7 +936,7 @@ mod tests {
             action_id: action.id.clone(),
             conversation_id,
             message_id,
-            extra: String::new(),
+            ..Default::default()
         };
         let mut opened = None;
         // Tab moves the focus only inside the window root.

@@ -272,7 +272,9 @@ impl AgentProfile {
     /// The user chose where the agent runs. Out of WSL it must not take over a looser mode from
     /// the user's Windows settings, as with [`Machine::on_windows`].
     pub fn set_environment(&mut self, environment: Environment) {
-        let leaves_wsl = self.environment != Environment::Host && environment == Environment::Host;
+        let leaves_wsl = cfg!(windows)
+            && self.environment != Environment::Host
+            && environment == Environment::Host;
         self.environment = environment;
         if leaves_wsl {
             *self = pinned(self.clone());
@@ -523,6 +525,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn an_agent_switched_to_windows_in_the_settings_asks_before_tools() {
         let mut agent = AgentProfile::claude_wsl();
