@@ -13,7 +13,7 @@ use gpui_kit::*;
 use store::Sidebar;
 
 use super::avatar::person_avatar;
-use super::scroll_edge::{scroll_offset, with_top_edge};
+use super::scroll_edge::{scroll_offset, scroll_to_top, with_top_edge};
 use super::sidebar::SIDEBAR_SCROLL_DIVIDER;
 use super::widgets::{Corner, corner_badge, dot, icon, symbol};
 use crate::activity::{ActivityCenter, Entry, Filter, Kind};
@@ -119,6 +119,12 @@ impl ActivityPanel {
             resolved_names: HashMap::new(),
             looked_up: HashSet::new(),
             _observations: observations,
+        }
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        if scroll_to_top(&self.scroll) {
+            cx.notify();
         }
     }
 

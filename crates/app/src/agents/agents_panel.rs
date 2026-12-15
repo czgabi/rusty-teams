@@ -8,7 +8,7 @@ use super::runs::{AgentRun, AgentRuns, RunState};
 use super::spinner::spinner;
 use crate::i18n::tr;
 use crate::theme;
-use crate::views::scroll_edge::with_top_edge;
+use crate::views::scroll_edge::{scroll_to_top, with_top_edge};
 use crate::views::widgets::icon;
 
 const AGENTS_SCROLL_DIVIDER: &str = "shell/islands/sidebar/agents/divider-scroll";
@@ -40,6 +40,12 @@ impl AgentsPanel {
             runs,
             scroll: ScrollHandle::new(),
             _subscription: subscription,
+        }
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        if scroll_to_top(&self.scroll) {
+            cx.notify();
         }
     }
 

@@ -456,6 +456,9 @@ impl AppShell {
                     }
                     cx.notify();
                 }
+                SidebarEvent::CallsToTop => this
+                    .calls_page
+                    .update(cx, |page, cx| page.scroll_to_top(cx)),
                 SidebarEvent::NewChannelPost => this.conversation.update(cx, |conversation, cx| {
                     conversation.start_channel_post(window, cx)
                 }),
@@ -1237,6 +1240,33 @@ impl AppShell {
         }
     }
 
+    fn open_dialogs(&self, cx: &App) -> usize {
+        [
+            self.state.read(cx).task_dialog.is_some(),
+            self.forward_dialog.is_some(),
+            self.status_dialog.is_some(),
+            self.shortcuts_dialog.is_some(),
+            self.agent_dialog.is_some(),
+            self.settings_dialog.is_some(),
+        ]
+        .into_iter()
+        .filter(|open| *open)
+        .count()
+    }
+
+    fn press_tab_key(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
+        // Behind the image viewer or a dialog the list must not move unseen.
+        let list_covered = self.lightbox.is_some() || self.open_dialogs(cx) > 0;
+        self.close_lightbox(window, cx);
+        self.sidebar.update(cx, |sidebar, cx| {
+            if list_covered {
+                sidebar.open_tab(tab, cx);
+            } else {
+                sidebar.press_tab(tab, cx);
+            }
+        });
+    }
+
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.lightbox {
             Some(lightbox) => {
@@ -1424,17 +1454,7 @@ impl AppShell {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let open_dialogs = [
-            self.state.read(cx).task_dialog.is_some(),
-            self.forward_dialog.is_some(),
-            self.status_dialog.is_some(),
-            self.shortcuts_dialog.is_some(),
-            self.agent_dialog.is_some(),
-            self.settings_dialog.is_some(),
-        ]
-        .into_iter()
-        .filter(|open| *open)
-        .count();
+        let open_dialogs = self.open_dialogs(cx);
         elevation::set_app_modal_layers(window, open_dialogs, cx);
         if open_dialogs > 0 {
             crate::inline_video::stop(cx);
@@ -1584,9 +1604,7 @@ impl Render for AppShell {
                 this.toggle_shortcuts_dialog(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenActivity, window, cx| {
-                this.close_lightbox(window, cx);
-                this.sidebar
-                    .update(cx, |sidebar, cx| sidebar.show_activity(cx));
+                this.press_tab_key(SidebarTab::Activity, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSaved, window, cx| {
                 this.close_lightbox(window, cx);
@@ -1595,19 +1613,13 @@ impl Render for AppShell {
                 });
             }))
             .on_action(cx.listener(|this, _: &OpenCalendar, window, cx| {
-                this.close_lightbox(window, cx);
-                this.sidebar
-                    .update(cx, |sidebar, cx| sidebar.show_calendar(cx));
+                this.press_tab_key(SidebarTab::Calendar, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenAgents, window, cx| {
-                this.close_lightbox(window, cx);
-                this.sidebar
-                    .update(cx, |sidebar, cx| sidebar.show_agents(cx));
+                this.press_tab_key(SidebarTab::Agents, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenChatsTab, window, cx| {
-                this.close_lightbox(window, cx);
-                this.sidebar
-                    .update(cx, |sidebar, cx| sidebar.show_chats(cx));
+                this.press_tab_key(SidebarTab::Chats, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
                 this.close_lightbox(window, cx);
@@ -1652,14 +1664,10 @@ impl Render for AppShell {
                     .update(cx, |sidebar, cx| sidebar.clear_filters(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenChannelsTab, window, cx| {
-                this.close_lightbox(window, cx);
-                this.sidebar
-                    .update(cx, |sidebar, cx| sidebar.show_channels(cx));
+                this.press_tab_key(SidebarTab::Channels, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenCallsTab, window, cx| {
-                this.close_lightbox(window, cx);
-                this.sidebar
-                    .update(cx, |sidebar, cx| sidebar.show_calls(cx));
+                this.press_tab_key(SidebarTab::Calls, window, cx);
             }))
             .on_action(cx.listener(|this, _: &PreviousConversation, window, cx| {
                 this.close_lightbox(window, cx);

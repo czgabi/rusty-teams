@@ -128,7 +128,12 @@ pub struct RailView {
     _observations: Vec<Subscription>,
 }
 
+pub fn rail_item_selector(tab: SidebarTab) -> String {
+    format!("shell/islands/rail/{}", tab.key())
+}
+
 fn item_element(item: &RailItem, active: bool) -> Stateful<Div> {
+    let tab = item.tab;
     let tooltip = tooltip_text(item);
     let color = if active {
         theme::accent_text()
@@ -137,6 +142,7 @@ fn item_element(item: &RailItem, active: bool) -> Stateful<Div> {
     };
     div()
         .id(SharedString::from(format!("rail-{}", item.label)))
+        .debug_selector(move || rail_item_selector(tab))
         .relative()
         .w(px(RAIL_ITEM_WIDTH))
         .h(px(ITEM_HEIGHT))
@@ -206,8 +212,12 @@ impl RailView {
         let tab = item.tab;
         let sidebar = self.sidebar.clone();
         item_element(item, active)
+            // Pressing the icon of the open tab leaves no view, so the composer keeps focus.
+            .when(active, |button| {
+                button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            })
             .on_click(move |_, _, cx| {
-                sidebar.update(cx, |sidebar, cx| sidebar.open_tab(tab, cx));
+                sidebar.update(cx, |sidebar, cx| sidebar.press_tab(tab, cx));
             })
             .into_any_element()
     }
