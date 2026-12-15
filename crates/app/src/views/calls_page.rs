@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use super::avatar::person_avatar;
 use super::new_chat::{INPUT_MIN_WIDTH, NarrowField, NewChatDraft};
-use super::scroll_edge::{scroll_offset, with_top_edge};
+use super::scroll_edge::{scroll_offset, scroll_to_top, with_top_edge};
 use super::widgets::{icon, menu_icon, symbol};
 use crate::app_state::{AppEvent, AppState};
 use crate::call::{
@@ -26,7 +26,7 @@ pub const CALLS_SPEED_DIAL_TAG: &str = "shell/islands/main/calls-speed-dial";
 pub const CALLS_DIAL_TO_TAG: &str = "shell/islands/main/calls-dial/to";
 pub const CALLS_HISTORY_TITLE_TAG: &str = "shell/islands/main/calls-history/title";
 pub const CALLS_HISTORY_FILTERS_TAG: &str = "shell/islands/main/calls-history/filters";
-const CALLS_SCROLL_DIVIDER: &str = "shell/islands/main/calls-history/divider-scroll";
+pub const CALLS_SCROLL_DIVIDER: &str = "shell/islands/main/calls-history/divider-scroll";
 const SPEED_DIAL_WIDTH: f32 = 340.;
 const SPEED_DIAL_MIN_WINDOW_WIDTH: f32 = 1100.;
 const HEADER_HEIGHT: f32 = 60.;
@@ -407,6 +407,12 @@ impl CallsPage {
         }
         self.shown = shown;
         if shown {
+            cx.notify();
+        }
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        if scroll_to_top(&self.scroll) {
             cx.notify();
         }
     }

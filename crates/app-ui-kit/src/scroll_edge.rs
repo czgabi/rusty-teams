@@ -44,6 +44,15 @@ pub fn scroll_offset(handle: &ScrollHandle) -> Point<Pixels> {
     settled_offset(handle.offset(), handle.max_offset())
 }
 
+/// Puts a list back at its top. Returns false, and changes nothing, when it is already there.
+pub fn scroll_to_top(handle: &ScrollHandle) -> bool {
+    if !content_hidden_above(scroll_offset(handle).y) {
+        return false;
+    }
+    handle.set_offset(point(handle.offset().x, px(0.)));
+    true
+}
+
 pub fn pushes_past_edge(offset_y: Pixels, max_offset_y: Pixels, delta: Point<Pixels>) -> bool {
     let vertical = if delta.y.is_zero() { delta.x } else { delta.y };
     if vertical > px(0.) {
@@ -113,7 +122,7 @@ mod tests {
 
     use super::{
         EdgeRule, content_hidden_above, edge_visible, pushes_past_edge, scroll_offset,
-        settled_offset, with_top_edge,
+        scroll_to_top, settled_offset, with_top_edge,
     };
 
     const EDGE_TAG: &str = "test-edge-line";
@@ -267,6 +276,18 @@ mod tests {
         harness.touchpad_swipe(30., 4);
         assert_eq!(harness.offset_y(), 0.);
         assert!(!harness.shows_line());
+    }
+
+    #[gpui_kit::test]
+    fn scroll_to_top_moves_a_scrolled_list_only(cx: &mut TestAppContext) {
+        let mut harness = open(cx);
+        assert!(!scroll_to_top(&harness.handle));
+        harness.touchpad_swipe(-30., 4);
+        assert_eq!(harness.offset_y(), -150.);
+        assert!(scroll_to_top(&harness.handle));
+        harness.draw();
+        assert_eq!(harness.offset_y(), 0.);
+        assert!(!scroll_to_top(&harness.handle));
     }
 
     #[test]

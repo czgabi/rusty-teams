@@ -25,7 +25,7 @@ use super::avatar::{spec_avatar, team_avatar, with_presence};
 use super::channel_admin_dialogs::{confirm_delete_channel, open_edit_channel_dialog};
 use super::chat_menu::{ChatMenuTarget, MenuContext, chat_menu};
 use super::create_channel_dialog::open_create_channel_dialog;
-use super::scroll_edge::{scroll_offset, with_top_edge};
+use super::scroll_edge::{scroll_offset, scroll_to_top, with_top_edge};
 use super::section_dialog::{SectionNameTarget, open_section_name_dialog};
 use super::widgets::{count_badge, icon, menu_icon, page_header, symbol, unread_marker};
 use crate::agents::AgentsPanel;
@@ -345,6 +345,8 @@ fn confirm_delete_section(
 pub enum SidebarEvent {
     RestoreFocus,
     TabChanged,
+    /// The shell owns the calls page, so it scrolls the call history.
+    CallsToTop,
     NewChannelPost,
 }
 
@@ -563,10 +565,6 @@ impl SidebarView {
         self.tab
     }
 
-    pub fn show_activity(&mut self, cx: &mut Context<Self>) {
-        self.open_tab(SidebarTab::Activity, cx);
-    }
-
     pub fn show_chats(&mut self, cx: &mut Context<Self>) {
         self.open_tab(SidebarTab::Chats, cx);
     }
@@ -575,22 +573,43 @@ impl SidebarView {
         self.open_tab(SidebarTab::Channels, cx);
     }
 
-    pub fn show_calls(&mut self, cx: &mut Context<Self>) {
-        self.open_tab(SidebarTab::Calls, cx);
-    }
-
-    pub fn show_calendar(&mut self, cx: &mut Context<Self>) {
-        self.open_tab(SidebarTab::Calendar, cx);
-    }
-
     pub fn open_quick_view(&mut self, view: QuickView, cx: &mut Context<Self>) {
         self.open_tab(SidebarTab::Chats, cx);
         self.state
             .update(cx, |state, cx| state.open_quick_view(view, cx));
     }
 
-    pub fn show_agents(&mut self, cx: &mut Context<Self>) {
-        self.open_tab(SidebarTab::Agents, cx);
+    /// The user pressed a rail icon or its shortcut. Pressed for the tab that already shows, its
+    /// list goes back to the top; the calendar goes to the current time instead. Code that only
+    /// needs the tab open calls [`Self::open_tab`].
+    pub fn press_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            self.scroll_list_to_top(cx);
+        }
+        self.open_tab(tab, cx);
+    }
+
+    /// [`Self::open_tab`] redraws the sidebar afterwards.
+    fn scroll_list_to_top(&mut self, cx: &mut Context<Self>) {
+        match self.tab {
+            SidebarTab::Chats => {
+                scroll_to_top(&self.chats_scroll);
+            }
+            SidebarTab::Channels => {
+                scroll_to_top(&self.channels_scroll);
+            }
+            SidebarTab::Activity => self
+                .activity_panel
+                .update(cx, |panel, cx| panel.scroll_to_top(cx)),
+            SidebarTab::Agents => {
+                if let Some(panel) = &self.agents_panel {
+                    panel.update(cx, |panel, cx| panel.scroll_to_top(cx));
+                }
+            }
+            SidebarTab::Calls => cx.emit(SidebarEvent::CallsToTop),
+            // Opening the calendar again already goes to the current time and keeps the week.
+            SidebarTab::Calendar => {}
+        }
     }
 
     pub fn open_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {

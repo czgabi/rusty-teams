@@ -190,7 +190,7 @@ mod frames {
     use crate::views::call_window::CALL_WINDOW_TAG;
     use crate::views::calls_page::{
         CALLS_DIAL_TAG, CALLS_DIAL_TO_TAG, CALLS_HISTORY_FILTERS_TAG, CALLS_HISTORY_TAG,
-        CALLS_HISTORY_TITLE_TAG, PAGE_PADDING, history_filter_selector,
+        CALLS_HISTORY_TITLE_TAG, CALLS_SCROLL_DIVIDER, PAGE_PADDING, history_filter_selector,
     };
     use crate::views::composer::delivery::{
         COMPOSER_IMPORTANCE_LABEL_TAG, COMPOSER_URGENT_BANNER_TAG, DELIVERY_MENU_TAG,
@@ -228,19 +228,20 @@ mod frames {
         POST_AVATAR_TAG, POST_BODY_TAG, POST_CARD_TAG, POST_FOOTER_AVATAR_TAG,
     };
     use crate::views::proposal_card::{PROPOSAL_BUTTONS, PROPOSAL_CARD, PROPOSAL_THUMBNAILS};
+    use crate::views::rail::rail_item_selector;
     use crate::views::reaction_proposal_pill::REACTION_PILL;
     use crate::views::recap_tab::RECAP_REGION;
     use crate::views::shell::chat_list_resize::CHAT_LIST_HANDLE_TAG;
     use crate::views::shell::{AppShell, Startup, bind_keys, install_globals};
     use crate::views::shortcuts::{
         ClearChatFilters, FilterMutedChats, FindInChat, OpenActivity, OpenAgents, OpenCalendar,
-        OpenCallsTab, OpenChannelsTab, OpenChatFilter, OpenChatsTab, OpenSaved,
+        OpenCallsTab, OpenChannelsTab, OpenChatFilter, OpenChatsTab, OpenSaved, ShowShortcuts,
     };
-    use crate::views::sidebar::SIDEBAR_SCROLL_DIVIDER;
     use crate::views::sidebar::chat_filter_bar::{
         FILTER_EMPTY_TAG, FILTER_INPUT_TAG, FILTER_PILLS_TAG, FILTER_TAG,
     };
     use crate::views::sidebar::chat_row_selector;
+    use crate::views::sidebar::{SIDEBAR_SCROLL_DIVIDER, SidebarTab};
     use crate::views::status_menu::{OWN_AVATAR_DISC, TITLE_AVATAR_SIZE};
     use crate::views::text_viewer::{
         TEXT_VIEWER_BODY_TAG, TEXT_VIEWER_CLOSE_TAG, TEXT_VIEWER_DOWNLOAD_TAG,
@@ -3110,6 +3111,149 @@ mod frames {
                 "the line goes away once the chat list is back at its top"
             );
         }
+    }
+
+    /// Low enough that the demo chats, channels, activity and calls are longer than their views.
+    const LOW_WINDOW: (f32, f32) = (1280., 320.);
+
+    fn click_rail(visual: &mut VisualTestContext, tab: SidebarTab) {
+        let selector: &'static str = Box::leak(rail_item_selector(tab).into_boxed_str());
+        let item = visual.debug_bounds(selector).expect("rail item");
+        visual.simulate_click(item.center(), Default::default());
+    }
+
+    fn open_low_window(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppState>) {
+        let (handle, state) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(LOW_WINDOW.0), px(LOW_WINDOW.1)));
+        collect(&mut visual, None);
+        (visual, state)
+    }
+
+    #[gpui_kit::test]
+    fn the_rail_icon_of_the_open_tab_scrolls_its_list_to_the_top(cx: &mut TestAppContext) {
+        let (mut visual, _) = open_low_window(cx);
+        for tab in [
+            SidebarTab::Activity,
+            SidebarTab::Channels,
+            SidebarTab::Chats,
+        ] {
+            click_rail(&mut visual, tab);
+            collect(&mut visual, None);
+            scroll_sidebar(&mut visual, -80.);
+            collect(&mut visual, Some(SIDEBAR_SCROLL_DIVIDER));
+            click_rail(&mut visual, tab);
+            collect(&mut visual, None);
+            assert!(
+                visual.debug_bounds(SIDEBAR_SCROLL_DIVIDER).is_none(),
+                "{tab:?} is back at its top"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_calls_icon_scrolls_the_call_history_to_the_top(cx: &mut TestAppContext) {
+        let (mut visual, _) = open_low_window(cx);
+        click_rail(&mut visual, SidebarTab::Calls);
+        collect(&mut visual, Some(CALLS_HISTORY_TAG));
+        let history = visual.debug_bounds(CALLS_HISTORY_TAG).expect("history");
+        visual.simulate_event(ScrollWheelEvent {
+            position: point(history.center().x, history.bottom() - px(20.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            ..Default::default()
+        });
+        collect(&mut visual, Some(CALLS_SCROLL_DIVIDER));
+        click_rail(&mut visual, SidebarTab::Calls);
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(CALLS_SCROLL_DIVIDER).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn switching_tabs_keeps_the_scroll_and_a_second_click_resets_it(cx: &mut TestAppContext) {
+        let (mut visual, _) = open_low_window(cx);
+        scroll_sidebar(&mut visual, -80.);
+        collect(&mut visual, Some(SIDEBAR_SCROLL_DIVIDER));
+        click_rail(&mut visual, SidebarTab::Calls);
+        collect(&mut visual, Some(CALLS_HISTORY_TAG));
+        click_rail(&mut visual, SidebarTab::Chats);
+        // Fails when the first click already scrolled the list.
+        collect(&mut visual, Some(SIDEBAR_SCROLL_DIVIDER));
+        click_rail(&mut visual, SidebarTab::Chats);
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(SIDEBAR_SCROLL_DIVIDER).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn the_chats_shortcut_scrolls_like_its_icon(cx: &mut TestAppContext) {
+        let (mut visual, _) = open_low_window(cx);
+        scroll_sidebar(&mut visual, -80.);
+        collect(&mut visual, Some(SIDEBAR_SCROLL_DIVIDER));
+        visual.dispatch_action(OpenChatsTab);
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(SIDEBAR_SCROLL_DIVIDER).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_shortcut_behind_a_dialog_leaves_the_list_alone(cx: &mut TestAppContext) {
+        let (mut visual, _) = open_low_window(cx);
+        scroll_sidebar(&mut visual, -80.);
+        collect(&mut visual, Some(SIDEBAR_SCROLL_DIVIDER));
+        visual.dispatch_action(ShowShortcuts);
+        collect(&mut visual, None);
+        visual.dispatch_action(OpenChatsTab);
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(SIDEBAR_SCROLL_DIVIDER).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn opening_saved_messages_leaves_the_chat_list_alone(cx: &mut TestAppContext) {
+        let (mut visual, _) = open_low_window(cx);
+        scroll_sidebar(&mut visual, -80.);
+        collect(&mut visual, Some(SIDEBAR_SCROLL_DIVIDER));
+        visual.dispatch_action(OpenSaved);
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(SIDEBAR_SCROLL_DIVIDER).is_some());
+    }
+
+    #[gpui_kit::test]
+    fn the_calendar_icon_keeps_the_week_the_user_went_to(cx: &mut TestAppContext) {
+        let (mut visual, state) = open_low_window(cx);
+        click_rail(&mut visual, SidebarTab::Calendar);
+        collect(&mut visual, Some(CALENDAR));
+        let week =
+            |visual: &mut VisualTestContext| visual.update(|_, cx| state.read(cx).calendar_start());
+        let this_week = week(&mut visual);
+        visual.update(|_, cx| state.update(cx, |state, cx| state.shift_calendar_week(2, cx)));
+        let later_week = week(&mut visual);
+        assert_ne!(later_week, this_week);
+        click_rail(&mut visual, SidebarTab::Calendar);
+        collect(&mut visual, None);
+        assert_eq!(week(&mut visual), later_week);
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_the_chat_list_by_its_icon_keeps_the_chat_and_the_focus(cx: &mut TestAppContext) {
+        let (mut visual, state) = open_low_window(cx);
+        collect(&mut visual, Some(COMPOSER_INPUT_TAG));
+        let input = visual.debug_bounds(COMPOSER_INPUT_TAG).expect("input");
+        let shell_focus = focused(&mut visual);
+        visual.simulate_click(input.center(), Default::default());
+        assert!(
+            focused(&mut visual) != shell_focus,
+            "the click focused the composer"
+        );
+        scroll_sidebar(&mut visual, -80.);
+        collect(&mut visual, Some(SIDEBAR_SCROLL_DIVIDER));
+        let selected = |visual: &mut VisualTestContext| {
+            visual.update(|_, cx| state.read(cx).selection.clone())
+        };
+        let (chat, focus) = (selected(&mut visual), focused(&mut visual));
+        assert!(chat.is_some() && focus.is_some());
+        click_rail(&mut visual, SidebarTab::Chats);
+        collect(&mut visual, None);
+        assert!(visual.debug_bounds(SIDEBAR_SCROLL_DIVIDER).is_none());
+        assert_eq!(selected(&mut visual), chat);
+        assert!(focused(&mut visual) == focus, "the composer lost focus");
     }
 
     #[gpui_kit::test]
