@@ -105,6 +105,8 @@ pub(super) struct DriveState {
     pub(super) hold_wanted: bool,
     /// `hold_wanted` came during another change and goes out after it.
     pub(super) hold_queued: bool,
+    /// A hold got no clear answer: the other side may be on hold although `local_hold` is not set.
+    pub(super) hold_unsure: bool,
     pub(super) shown_hold: HoldState,
     pub(super) remote_hold: bool,
     pub(super) same_peer: Option<SamePeerOffer>,
@@ -132,6 +134,18 @@ impl DriveState {
         self.same_peer.is_some() || self.glare_resend.is_some() || self.next.is_some()
     }
 
+    /// A hold is on its way to the other side.
+    fn hold_asked(&self) -> bool {
+        let is_hold = |change: &Change| matches!(change, Change::Hold { .. });
+        self.same_peer
+            .as_ref()
+            .is_some_and(|pending| is_hold(&pending.change))
+            || self
+                .glare_resend
+                .as_ref()
+                .is_some_and(|resend| is_hold(&resend.change))
+    }
+
     /// From the moment the user asks for the hold until they resume the call.
     pub(super) fn on_hold(&self) -> bool {
         self.local_hold || self.hold_wanted
@@ -142,9 +156,13 @@ impl DriveState {
         let state = HoldState::of(
             self.local_hold,
             self.hold_wanted,
-            self.hold_queued || self.renegotiates(),
+            self.hold_queued || self.hold_asked(),
             self.remote_hold,
         );
+        self.show_hold(state, control);
+    }
+
+    pub(super) fn show_hold(&mut self, state: HoldState, control: &CallControl) {
         if std::mem::replace(&mut self.shown_hold, state) != state {
             control.send(CallUpdate::Hold(state));
         }
@@ -852,6 +870,7 @@ pub(super) async fn prepare(
         local_hold,
         hold_wanted: false,
         hold_queued: false,
+        hold_unsure: false,
         shown_hold: HoldState::Active,
         remote_hold,
         same_peer,

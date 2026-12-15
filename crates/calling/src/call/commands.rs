@@ -611,7 +611,8 @@ pub(super) async fn on_command(
                             &s.factory,
                             options,
                             &s.input,
-                            s.silent(),
+                            // A mute or hold that still waits counts too.
+                            s.silent() || control.silence_waits(s.muted),
                             s.remote_audio.clone(),
                             &s.current.peer,
                             &s.track,
@@ -1352,13 +1353,16 @@ pub(super) async fn on_command(
                     live.audio.as_ref(),
                     s.software_audio.as_ref(),
                 );
+                if s.local_video.camera_on() {
+                    s.local_video.stop_camera();
+                    control.send(CallUpdate::Camera(false));
+                }
             }
-            if s.hold_queued || s.local_hold == hold {
+            if s.hold_queued || (s.local_hold == hold && (hold || !s.hold_unsure)) {
                 return Ok(DriveStep::Next);
             }
-            if hold && s.local_video.camera_on() {
-                s.local_video.stop_camera();
-                control.send(CallUpdate::Camera(false));
+            if hold {
+                s.show_hold(HoldState::Pending, control);
             }
             let camera = !hold && s.local_video.camera_on();
             match offer_same_peer(
@@ -1391,6 +1395,7 @@ pub(super) async fn on_command(
                 }
                 Err(error) => {
                     timeline.record("hold failed", error.to_string());
+                    s.hold_unsure |= hold;
                     control.send(CallUpdate::Notice(if hold {
                         HOLD_FAILED_NOTICE.into()
                     } else {

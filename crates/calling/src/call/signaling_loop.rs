@@ -549,9 +549,13 @@ pub(super) async fn on_callback(
                         match pending.change {
                             Change::Hold { .. } | Change::Resume => {
                                 s.local_hold = matches!(pending.change, Change::Hold { .. });
+                                s.hold_unsure = false;
                                 // The microphone and the app follow on the next pass.
                             }
-                            Change::Camera(on) => control.send(CallUpdate::Camera(on)),
+                            // A hold meanwhile stopped the camera.
+                            Change::Camera(on) => {
+                                control.send(CallUpdate::Camera(on && s.local_video.camera_on()))
+                            }
                             Change::Share(_) | Change::IceRestart => {}
                         }
                         if share_stopped && !answer.from_mixer && s.local_video.share_sending() {

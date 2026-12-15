@@ -650,6 +650,7 @@ pub(super) async fn on_same_peer_grace(
     s.same_peer_grace_until = None;
     if let Some(pending) = s.same_peer.take() {
         timeline.record("same-peer offer", "no answer in time");
+        s.hold_unsure |= matches!(pending.change, Change::Hold { .. });
         s.negotiator.same_peer_offer_failed();
         rollback_offer(&s.current.peer).await;
         undo_change(pending.change, &mut s.local_video, control);

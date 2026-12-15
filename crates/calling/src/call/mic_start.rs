@@ -40,7 +40,7 @@ const RETRIES: u8 = 5;
 
 /// A headset that comes and goes starts a new round of retries each time, and opening a Bluetooth
 /// microphone can itself make it do so. After this many opens nobody asked for the user has to
-/// unmute again or pick a device, or the device has to stay quiet for a while.
+/// unmute again or pick a device. A device change after a quiet while opens it as well.
 const OPENS_BY_ITSELF: u8 = 10;
 const QUIET_AFTER: Duration = Duration::from_secs(60);
 
@@ -118,7 +118,12 @@ impl MicStart {
     /// then because the other call can switch it off at any time.
     fn recheck(&mut self, silent: bool, own_capture: Option<bool>) -> bool {
         let seen = Some((silent, own_capture));
-        let changed = std::mem::replace(&mut self.seen, seen) != seen;
+        let before = std::mem::replace(&mut self.seen, seen);
+        let changed = before != seen;
+        if !silent && before.is_some_and(|(was_silent, _)| was_silent) {
+            // The user unmuted or resumed the call: that always tries again.
+            self.opens_by_itself = 0;
+        }
         let due = !silent && (changed || self.checked.elapsed() >= RECHECK_EVERY);
         if due {
             self.checked = Instant::now();
@@ -624,6 +629,10 @@ mod tests {
         mic.last_by_itself -= QUIET_AFTER;
         mic.reopen_changed(&DeviceChoice::SystemDefault);
         assert!(matches!(mic.phase, Phase::Opening(_)), "quiet for a while");
+        mic.opens_by_itself = OPENS_BY_ITSELF;
+        mic.recheck(true, None);
+        mic.recheck(false, None);
+        assert!(mic.may_open_by_itself(), "the user unmuted");
         mic.opens_by_itself = OPENS_BY_ITSELF;
         mic.reopen(&DeviceChoice::SystemDefault);
         assert!(matches!(mic.phase, Phase::Opening(_)), "the user picked it");
