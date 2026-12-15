@@ -1,4 +1,5 @@
 mod agents_panel;
+mod problem_notice;
 mod run_chip;
 mod settings_forms;
 mod settings_section;

@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::action::AgentAction;
+use crate::invocation::windows_path;
 use crate::profile::{AgentBackend, AgentProfile};
-use crate::template::{is_known_placeholder, placeholders_in};
+use crate::template::{is_known_placeholder, placeholders_in, split_command};
 
 pub const SETTINGS_KEY: &str = "agents.settings";
 pub const RECENT_WORKING_DIR_LIMIT: usize = 5;
@@ -59,7 +60,7 @@ impl Default for AgentSettings {
 
 /// WSL exists only on Windows: elsewhere the same agent runs on this computer. It keeps its id,
 /// so actions, stored runs and agent labels still find it.
-fn host_preset_of(wsl: AgentProfile) -> AgentProfile {
+pub(crate) fn host_preset_of(wsl: AgentProfile) -> AgentProfile {
     let host = if wsl.id == AgentProfile::copilot_wsl().id {
         AgentProfile::copilot_host()
     } else {
@@ -69,8 +70,8 @@ fn host_preset_of(wsl: AgentProfile) -> AgentProfile {
 }
 
 /// True when the command starts Windows Terminal, by any path or case.
-fn runs_windows_terminal(command: &str) -> bool {
-    let program = crate::template::split_command(command)
+pub(crate) fn runs_windows_terminal(command: &str) -> bool {
+    let program = split_command(command)
         .into_iter()
         .next()
         .unwrap_or_default()
@@ -111,6 +112,74 @@ impl AgentSettings {
             .is_some_and(|agent| !agent.open_session_command.trim().is_empty())
     }
 
+    /// True when the agent is told, in its command or by one of its actions, to act without asking.
+    pub fn acts_without_asking(&self, agent_id: &str) -> bool {
+        const FLAGS: [&str; 6] = [
+            "--dangerously-skip-permissions",
+            "bypassPermissions",
+            "--permission-mode=auto",
+            "--allow-all-tools",
+            "--allow-all",
+            "--yolo",
+        ];
+        let skips = |text: &str| {
+            let tokens = split_command(text);
+            tokens.iter().any(|token| {
+                let value = token.rsplit('=').next().unwrap_or(token);
+                FLAGS.contains(&token.as_str()) || FLAGS.contains(&value)
+            }) || tokens
+                .windows(2)
+                .any(|pair| pair[0] == "--permission-mode" && pair[1] == "auto")
+        };
+        let Some(agent) = self.agents.iter().find(|agent| agent.id == agent_id) else {
+            return false;
+        };
+        skips(&agent.command)
+            || self
+                .actions
+                .iter()
+                .filter(|action| action.agent_id == agent_id)
+                .any(|action| skips(&action.extra_args) || action.edits_in_home(&agent.command))
+    }
+
+    /// True when every action of the agent can run on Windows just as the app set it up.
+    pub(crate) fn actions_fit_windows(&self, agent_id: &str) -> bool {
+        self.actions
+            .iter()
+            .filter(|action| action.agent_id == agent_id)
+            .all(|action| {
+                action.has_default_rights()
+                    && !action.edits_in_home("")
+                    && windows_path(&action.working_dir).is_some()
+            })
+    }
+
+    /// Puts the Windows version of an agent in its place. Folders on a Windows drive get their
+    /// Windows path. Folders inside Linux leave the recent ones; an action keeps them, so that the
+    /// run names the missing folder instead of working somewhere else.
+    pub fn move_to_windows(&mut self, on_windows: AgentProfile) {
+        for action in &mut self.actions {
+            if action.agent_id == on_windows.id
+                && let Some(folder) = windows_path(&action.working_dir)
+            {
+                action.working_dir = folder;
+            }
+        }
+        if let Some(recent) = self.recent_working_dirs.get_mut(&on_windows.id) {
+            *recent = recent
+                .iter()
+                .filter_map(|folder| windows_path(folder))
+                .collect();
+        }
+        if let Some(agent) = self
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == on_windows.id)
+        {
+            *agent = on_windows;
+        }
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
     }
@@ -120,9 +189,8 @@ impl AgentSettings {
         for agent in &mut settings.agents {
             agent.migrate_open_session_command();
             // Installs off Windows saved the WSL presets before they were OS-aware; unedited ones move.
-            if !cfg!(windows)
-                && (*agent == AgentProfile::claude_wsl() || *agent == AgentProfile::copilot_wsl())
-            {
+            // On Windows `Machine::move_presets_to_windows` decides, once it knows what WSL has.
+            if !cfg!(windows) && agent.is_untouched_wsl_preset() {
                 *agent = host_preset_of(agent.clone());
             }
             // Windows Terminal never starts off Windows; an empty command hides "Open session".

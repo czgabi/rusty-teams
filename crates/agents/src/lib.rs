@@ -5,6 +5,7 @@ mod context;
 mod desktop_sessions;
 mod inbox;
 mod invocation;
+mod machine;
 mod parse;
 mod profile;
 mod runner;
@@ -17,12 +18,14 @@ pub use catalog::{CliHit, already_installed, resolve_program, scan_clis};
 pub use chat::{ChatMessage, ChatReply, ToolCall, ToolSpec, complete_text, list_models, next_turn};
 pub use context::{MessageContext, ThreadMessage, build_prompt, build_session_prompt};
 pub use desktop_sessions::{DesktopSession, desktop_sessions};
-pub use inbox::{DeliveryError, deliver, inbox_frame};
+pub use inbox::{DeliveryError, can_deliver, deliver, inbox_frame};
 pub use invocation::{
-    Invocation, InvocationError, McpEndpoint, RunPlan, build_invocation, kill_process_invocation,
-    linux_path, open_session_invocation, resume_invocation, supports_resume,
-    version_check_invocation, wsl_path, wsl_stop_invocation, wsl_unc_distro,
+    Invocation, InvocationError, McpEndpoint, RunPlan, TerminalLaunch, build_invocation,
+    kill_process_invocation, linux_path, open_session_invocation, resume_invocation,
+    supports_resume, terminal_launch, version_check_invocation, windows_path, wsl_path,
+    wsl_stop_invocation, wsl_unc_distro,
 };
+pub use machine::{AgentFix, AgentProblem, Machine, WslState, product_name};
 pub use parse::{OutputParser, RunEvent, parse_line};
 pub use profile::{AgentBackend, AgentProfile, Environment, OutputFormat};
 pub use runner::{

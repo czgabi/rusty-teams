@@ -56,6 +56,7 @@ fn run_for(
         launched: true,
         sent_to: None,
         launch_session_id: None,
+        environment: None,
     }
 }
 

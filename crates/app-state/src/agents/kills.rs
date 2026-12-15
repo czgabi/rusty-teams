@@ -15,11 +15,15 @@ pub fn pid_kill(run: &AgentRun) -> Option<Invocation> {
 
 pub fn startup_kill(settings: &AgentSettings, run: &AgentRun) -> Option<Invocation> {
     let launched_as = run.launch_session_id.as_ref().unwrap_or(&run.session_id);
-    settings
+    let agent = settings
         .agents
         .iter()
-        .find(|agent| agent.id == run.agent_id)
-        .and_then(|agent| agents::wsl_stop_invocation(&agent.environment, launched_as))
+        .find(|agent| agent.id == run.agent_id);
+    // The agent may have moved out of WSL since the run started.
+    run.environment
+        .as_ref()
+        .or(agent.map(|agent| &agent.environment))
+        .and_then(|environment| agents::wsl_stop_invocation(environment, launched_as))
         .or_else(|| pid_kill(run))
 }
 

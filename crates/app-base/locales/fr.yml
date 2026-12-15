@@ -1107,6 +1107,25 @@ agents:
     action_default: "valeur par défaut de l'action"
     from_session: de la session
     other_distro: "Ce dossier se trouve dans une autre distribution WSL que l'agent"
+    runs_on_windows: "Cet agent s'exécute directement sous Windows, avec vos fichiers et vos propres paramètres du programme de l'agent."
+  problem:
+    no_linux: "%{agent} doit s'exécuter dans WSL, mais WSL n'a aucune distribution Linux sur cet ordinateur."
+    distro_missing: "%{agent} doit s'exécuter dans la distribution WSL %{distro}, qui n'est pas installée sur cet ordinateur."
+    program_missing: "%{program} est introuvable sur cet ordinateur."
+    prompt_needs_exe: "La version npm de %{program} ne peut pas lire le message sous Windows."
+    advice_windows: "%{program} est aussi installé sous Windows et peut être utilisé à la place."
+    advice_install: "Installez %{program} sur cet ordinateur, puis cliquez sur « Vérifier à nouveau »."
+    advice_winget: "Installez la version WinGet, puis cliquez sur « Vérifier à nouveau »."
+    advice_settings: "Modifiez l'agent dans Paramètres > Agents, puis cliquez sur « Vérifier à nouveau »."
+    use_windows: "Utiliser %{program} sous Windows"
+    install_page: "Ouvrir la page d'installation"
+    check_again: "Vérifier à nouveau"
+    open_settings: "Ouvrir les paramètres"
+    not_signed_in: "Claude Code n'est pas connecté. Ouvrez un terminal, lancez claude, connectez-vous, puis réessayez."
+    folder_missing: "Le dossier %{folder} n'existe pas"
+    session_elsewhere: "Cette session s'exécutait dans un autre système, où l'agent ne s'exécute plus."
+    not_signed_in_wsl: "Claude Code n'est pas connecté dans WSL. Ouvrez votre distribution Linux, lancez claude, connectez-vous, puis réessayez."
+    no_questions: "Cet agent est configuré pour agir sans demander. Sous Windows, cela concerne tous vos fichiers."
   panel:
     empty: "Aucune exécution d'agent pour l'instant. Survolez un message et cliquez sur le bouton robot."
     running: En cours

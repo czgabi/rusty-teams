@@ -106,6 +106,19 @@ impl AgentAction {
         }
     }
 
+    /// The Build rights change files without asking. In the home folder that covers dotfiles, and
+    /// the prompt contains text from other people.
+    pub(crate) fn edits_in_home(&self, command: &str) -> bool {
+        let edits = |text: &str| text.contains("acceptEdits");
+        (edits(&self.extra_args) || edits(command))
+            && crate::invocation::contains_home(&self.working_dir)
+    }
+
+    /// True while the user has not changed what the agent may do without asking.
+    pub(crate) fn has_default_rights(&self) -> bool {
+        matches!(self.extra_args.trim(), ANSWER_ARGS | BUILD_ARGS | "")
+    }
+
     /// Default actions saved before 0.6.2 had web tools, the home folder and auto permissions; untouched ones get the safer defaults.
     pub(crate) fn migrate_defaults(&mut self) {
         let replace = |field: &mut String, legacy: &str, current: &str| {

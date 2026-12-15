@@ -40,9 +40,19 @@ pub struct RunOutcome {
     pub exit_code: Option<i32>,
 }
 
-fn command_for(invocation: &Invocation) -> Command {
-    let program = crate::catalog::resolve_program(&invocation.program)
-        .unwrap_or_else(|| PathBuf::from(&invocation.program));
+fn command_for(invocation: &Invocation) -> Result<Command, String> {
+    let program = match crate::catalog::resolve_program(&invocation.program) {
+        Some(program) => program,
+        // Windows would search again by its own rules and could start a program that the lookup
+        // left out on purpose.
+        None if cfg!(windows) && !invocation.program.contains(['/', '\\']) => {
+            return Err(format!(
+                "cannot start {}: program not found",
+                invocation.program
+            ));
+        }
+        None => PathBuf::from(&invocation.program),
+    };
     let mut command = Command::new(program);
     command.args(&invocation.args);
     if let Some(cwd) = &invocation.cwd {
@@ -58,7 +68,7 @@ fn command_for(invocation: &Invocation) -> Command {
     command.kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
-    command
+    Ok(command)
 }
 
 fn prepend_user_bin(command: &mut Command) {
@@ -105,7 +115,9 @@ pub async fn run_stop_invocation(invocation: &Invocation) {
 }
 
 pub async fn run_stop_invocation_within(invocation: &Invocation, limit: std::time::Duration) {
-    let mut command = command_for(invocation);
+    let Ok(mut command) = command_for(invocation) else {
+        return;
+    };
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -143,7 +155,18 @@ async fn run_plan(
     events: mpsc::UnboundedSender<RunUpdate>,
     mut stop: oneshot::Receiver<()>,
 ) -> RunOutcome {
-    let mut command = command_for(&plan.run);
+    let mut command = match command_for(&plan.run) {
+        Ok(command) => command,
+        Err(message) => return failed(message, Vec::new(), None),
+    };
+    // Windows reports a missing folder as if the program were at fault.
+    if let Some(cwd) = plan.run.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
+        return failed(
+            format!("The folder {} does not exist", cwd.display()),
+            Vec::new(),
+            None,
+        );
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -273,7 +296,7 @@ fn first_line(bytes: &[u8]) -> Option<String> {
 }
 
 pub async fn probe(invocation: &Invocation) -> Result<String, String> {
-    let mut command = command_for(invocation);
+    let mut command = command_for(invocation)?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

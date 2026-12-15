@@ -5,6 +5,7 @@ pub mod fixtures;
 pub mod kills;
 pub mod mcp_bridge;
 pub mod message_context;
+pub mod problems;
 pub mod runs;
 pub mod session_options;
 pub mod store;
@@ -28,6 +29,16 @@ use crate::app_state::{AppHandle, AppState};
 pub fn install(app: Entity<AppState>, cx: &mut App) {
     let runs = cx.new(|cx| AgentRuns::new(app, cx));
     cx.set_global(AgentRunsHandle(runs));
+}
+
+/// Looks at this computer for WSL and the agent programs, now and whenever the agents UI opens.
+/// Separate from [`install`], so that tests do not depend on the computer they run on.
+pub fn watch_machine(cx: &mut App) {
+    if let Some(runs) = runs_handle(cx) {
+        runs.update(cx, |runs, cx| {
+            runs.set_detector(agents::Machine::detect, cx)
+        });
+    }
 }
 
 const MCP_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -128,13 +139,7 @@ pub fn retry_run(run_id: u64, cx: &mut App) {
     let Some(runs) = runs_handle(cx) else {
         return;
     };
-    let retried = runs.update(cx, |runs, cx| runs.retry(run_id, cx));
-    if let Err(error) = retried {
-        raise_notice(
-            tr_with("agent_run.could_not_start", &[("error", error.as_str())]),
-            cx,
-        );
-    }
+    runs.update(cx, |runs, cx| runs.retry_when_ready(run_id, cx));
 }
 
 pub fn delegate(request: StartRequest, cx: &mut App) {
@@ -152,7 +157,9 @@ pub fn delegate(request: StartRequest, cx: &mut App) {
         return;
     };
     let allowed = mcp_bridge::chat_allowed(&request.conversation_id, cx);
-    if needs_dialog(&action, allowed) {
+    // The dialog says why the agent cannot run and how to fix it.
+    let cannot_run = runs.read(cx).problem(&action.agent_id).is_some();
+    if cannot_run || needs_dialog(&action, allowed) {
         runs.update(cx, |_, cx| cx.emit(AgentRunsEvent::StartRequested(request)));
     } else {
         start_run(
@@ -179,7 +186,7 @@ pub fn can_open_session(session_id: &str, cx: &App) -> bool {
         && runs_handle(cx).is_some_and(|runs| {
             let runs = runs.read(cx);
             runs.by_session(session_id)
-                .is_some_and(|run| runs.settings().can_open_session(&run.agent_id))
+                .is_some_and(|run| runs.can_open(run))
         })
 }
 
@@ -206,25 +213,46 @@ fn open_run_session(run: &AgentRun, settings: &AgentSettings, cx: &mut App) {
         raise_notice(tr("agent_run.agent_gone"), cx);
         return;
     };
+    if !run.lives_with(profile) {
+        raise_notice(tr("agents.problem.session_elsewhere"), cx);
+        return;
+    }
     let action = AgentAction {
         working_dir: run.working_dir.clone(),
         ..AgentAction::default()
     };
-    let spawned = agents::open_session_invocation(profile, &action, &run.session_id)
-        .map_err(|error| crate::notice::errors::describe_invocation(&error))
-        .and_then(|invocation| {
-            std::process::Command::new(&invocation.program)
-                .args(&invocation.args)
-                .spawn()
-                .map(drop)
-                .map_err(|error| error.to_string())
-        });
-    if let Err(error) = spawned {
-        raise_notice(
-            tr_with("agent_run.could_not_open", &[("error", error.as_str())]),
-            cx,
-        );
-    }
+    let invocation = match agents::open_session_invocation(profile, &action, &run.session_id) {
+        Ok(invocation) => invocation,
+        Err(error) => {
+            raise_open_error(&crate::notice::errors::describe_invocation(&error), cx);
+            return;
+        }
+    };
+    // Finding the programs reads the `PATH`, which can be slow.
+    let spawned = cx.background_executor().spawn(async move {
+        let launch = agents::terminal_launch(invocation, agents::resolve_program);
+        let mut command = std::process::Command::new(&launch.invocation.program);
+        command.args(&launch.invocation.args);
+        if let Some(folder) = &launch.invocation.cwd {
+            command.current_dir(folder);
+        }
+        #[cfg(windows)]
+        if launch.new_console {
+            const CREATE_NEW_CONSOLE: u32 = 0x10;
+            std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NEW_CONSOLE);
+        }
+        command.spawn().map(drop).map_err(|error| error.to_string())
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = spawned.await {
+            cx.update(|cx| raise_open_error(&error, cx));
+        }
+    })
+    .detach();
+}
+
+fn raise_open_error(error: &str, cx: &mut App) {
+    raise_notice(tr_with("agent_run.could_not_open", &[("error", error)]), cx);
 }
 
 /// The two actions every new install starts with are stored under their English labels; while the

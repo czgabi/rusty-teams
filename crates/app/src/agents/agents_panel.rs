@@ -4,6 +4,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::problem_notice::{Place, problem_notice};
 use super::runs::{AgentRun, AgentRuns, RunState};
 use super::spinner::spinner;
 use crate::i18n::tr;
@@ -145,6 +146,11 @@ impl Render for AgentsPanel {
             finished.into_iter().cloned().collect(),
         );
         let empty = running.is_empty() && finished.is_empty();
+        let notices: Vec<Div> = runs
+            .blocked_agents()
+            .iter()
+            .filter_map(|agent_id| problem_notice(agent_id, Place::Panel, cx))
+            .collect();
         let list = v_flex()
             .id("agents-list")
             .debug_selector(|| "shell/islands/sidebar/agents".into())
@@ -153,6 +159,16 @@ impl Render for AgentsPanel {
             .pb(px(12.))
             .overflow_y_scrollbar()
             .track_scroll(&self.scroll)
+            .when(!notices.is_empty(), |list| {
+                list.child(
+                    v_flex()
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .gap(px(8.))
+                        .children(notices),
+                )
+            })
             .when(!running.is_empty(), |list| {
                 list.child(section_header(tr("agents.panel.running")))
                     .children(running.iter().map(|run| self.row(run, cx)))

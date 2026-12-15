@@ -675,6 +675,25 @@ agents:
     start: Avvia
     message_placeholder: Digita il messaggio da inviare
     chat_invisible: "Gli agenti non possono ancora vedere questa chat."
+    runs_on_windows: "Questo agente viene eseguito direttamente in Windows, con i tuoi file e le tue impostazioni del programma dell'agente."
+  problem:
+    no_linux: "%{agent} è impostato per l'esecuzione in WSL, ma WSL non ha alcuna distribuzione Linux su questo computer."
+    distro_missing: "%{agent} è impostato per l'esecuzione nella distribuzione WSL %{distro}, che non è installata su questo computer."
+    program_missing: "%{program} non è stato trovato su questo computer."
+    prompt_needs_exe: "La versione npm di %{program} non può leggere il messaggio in Windows."
+    advice_windows: "%{program} è installato anche in Windows e può essere usato al suo posto."
+    advice_install: "Installa %{program} su questo computer, poi fai clic su «Verifica di nuovo»."
+    advice_winget: "Installa la versione WinGet, poi fai clic su «Verifica di nuovo»."
+    advice_settings: "Modifica l'agente in Impostazioni > Agenti, poi fai clic su «Verifica di nuovo»."
+    use_windows: "Usa %{program} in Windows"
+    install_page: "Apri pagina di installazione"
+    check_again: "Verifica di nuovo"
+    open_settings: "Apri impostazioni"
+    not_signed_in: "Claude Code non ha effettuato l'accesso. Apri un terminale, esegui claude, accedi e riprova."
+    folder_missing: "La cartella %{folder} non esiste"
+    session_elsewhere: "Questa sessione era in un altro sistema, dove l'agente non viene più eseguito."
+    not_signed_in_wsl: "Claude Code non ha effettuato l'accesso in WSL. Apri la tua distribuzione Linux, esegui claude, accedi e riprova."
+    no_questions: "Questo agente è impostato per agire senza chiedere. In Windows ciò riguarda tutti i tuoi file."
   settings:
     note: "Gli agenti ricevono il messaggio, il mittente e fino a 20 messaggi precedenti. Nulla viene inviato a Teams senza di te."
     on_this_computer: SU QUESTO COMPUTER

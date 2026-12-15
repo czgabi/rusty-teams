@@ -13,6 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::problem_notice::{Place, problem_notice, windows_offer};
 use super::settings_controls::{Choice, MenuEntry, PAGE_PADDING, boxed, dropdown, text_field};
 use super::settings_problems::{agent_problem, command_problem, placeholder_problem};
 use super::settings_section::{AgentsSettings, Probe};
@@ -177,7 +178,8 @@ fn form(children: impl IntoIterator<Item = AnyElement>) -> Div {
 }
 
 impl AgentsSettings {
-    pub(super) fn agent_page(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn agent_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.follow_moved_agent(window, cx);
         let (Some(form_state), Some(profile)) = (&self.agent_form, self.current_agent(cx)) else {
             return div();
         };
@@ -286,11 +288,23 @@ impl AgentsSettings {
         } else {
             current_model
         };
+        let notice = problem_notice(&profile.id, Place::Settings, cx).or_else(|| {
+            matches!(self.probe, Probe::Missing(_))
+                .then(|| windows_offer(&profile.id, cx))
+                .flatten()
+        });
         let test_this = this.clone();
         let delete_this = this.clone();
         v_flex()
             .w_full()
             .child(back_row(profile.name.clone(), cx))
+            .children(notice.map(|notice| {
+                div()
+                    .w_full()
+                    .px(px(PAGE_PADDING))
+                    .pb(px(12.))
+                    .child(notice)
+            }))
             .child(form([
                 field(
                     tr("agents.settings.name"),
