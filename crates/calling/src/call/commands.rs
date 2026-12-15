@@ -83,7 +83,6 @@ pub(super) async fn on_command(
                     &s.remote,
                     control,
                 );
-                s.sent_silent = None;
             }
         }
         Some(CallCommand::DisableAudio) => {
@@ -296,7 +295,7 @@ pub(super) async fn on_command(
             } else if on && s.consent_pending {
                 drop_camera_preview(&mut s.local_video, control);
                 control.send(CallUpdate::Notice(CONSENT_FIRST_NOTICE.into()));
-            } else if s.local_hold {
+            } else if s.on_hold() {
                 drop_camera_preview(&mut s.local_video, control);
                 control.send(CallUpdate::Notice(ON_HOLD_NOTICE.into()));
             } else if on && direct && (s.same_peer.is_some() || s.glare_resend.is_some()) {
@@ -443,7 +442,7 @@ pub(super) async fn on_command(
             let direct = s.layout == Layout::OneToOne && s.negotiator.path() == MediaPath::Direct;
             if !s.remote_set {
                 control.send(CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into()));
-            } else if s.local_hold {
+            } else if s.on_hold() {
                 control.send(CallUpdate::Notice(ON_HOLD_NOTICE.into()));
             } else if portal_share_busy(
                 s.share_pending.is_some(),
@@ -543,7 +542,7 @@ pub(super) async fn on_command(
             let direct = s.layout == Layout::OneToOne && s.negotiator.path() == MediaPath::Direct;
             if !s.remote_set {
                 control.send(CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into()));
-            } else if s.local_hold {
+            } else if s.on_hold() {
                 // A pick that never reached the line must not keep
                 // capturing through the hold.
                 if s.local_video.drop_unstarted_portal() {
@@ -1348,10 +1347,19 @@ pub(super) async fn on_command(
                 return Ok(DriveStep::Next);
             }
             if s.renegotiates() {
-                // The app already shows the hold. It is sent when the running change is through,
-                // and the microphone is silent until then.
+                // Sent when the running change is through. The microphone is silent until then.
                 s.hold_waits = hold && !s.hold_asked();
                 return Ok(DriveStep::Next);
+            }
+            if hold {
+                // Before the request below, which can take a while. A hold that fails is undone by
+                // `settle_microphone`.
+                silence_for_hold(
+                    true,
+                    s.muted,
+                    live.audio.as_ref(),
+                    s.software_audio.as_ref(),
+                );
             }
             if hold && s.local_video.camera_on() {
                 s.local_video.stop_camera();

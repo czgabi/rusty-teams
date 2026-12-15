@@ -604,7 +604,7 @@ async fn drive(
             && session.next.is_none()
             && session.glare_resend.is_none()
             && reconnect_deadline.is_some_and(|end| end > Instant::now());
-        let hold_ready = session.hold_waits && !session.renegotiates();
+        let hold_ready = session.hold_waits && !session.renegotiates() && !restart_ready;
         let wake = tokio::select! {
             Some(callback) = session.callbacks.recv() => DriveWake::Callback(callback),
             Some(result) = session.echo_add_rx.recv(), if echo_add_pending => DriveWake::EchoAdd(result),
@@ -764,7 +764,7 @@ async fn drive(
                 .await?
             }
             DriveWake::RestartIce => {
-                media_ticks::restart_ice(&mut session, state, control, timeline).await
+                media_ticks::restart_ice(&mut session, live, state, control, timeline).await
             }
             DriveWake::Reconnect => {
                 media_ticks::on_reconnect_timeout(

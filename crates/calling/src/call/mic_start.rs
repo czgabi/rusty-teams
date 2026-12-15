@@ -346,7 +346,6 @@ pub(super) fn settle_microphone(
                 s.software_audio.as_ref(),
             );
             let records = go_live(s, options, live, control, timeline);
-            s.sent_silent = None;
             silence_sent_audio(s, live, control);
             let took = started.elapsed().as_millis();
             let opener = match (music, s.software_audio.is_some()) {
@@ -388,15 +387,12 @@ pub(super) fn settle_microphone(
 /// whether it is silent.
 fn silence_sent_audio(s: &mut DriveState, live: &Live, control: &mut CallControl) -> bool {
     let silent = s.silent() || control.silence_waits(s.muted);
-    if s.sent_silent != Some(silent) {
-        s.sent_silent = Some(silent);
-        silence_for_hold(
-            silent,
-            s.muted,
-            live.audio.as_ref(),
-            s.software_audio.as_ref(),
-        );
-    }
+    silence_for_hold(
+        silent,
+        s.muted,
+        live.audio.as_ref(),
+        s.software_audio.as_ref(),
+    );
     silent
 }
 

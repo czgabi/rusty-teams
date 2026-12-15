@@ -102,8 +102,6 @@ pub(super) struct DriveState {
     pub(super) local_hold: bool,
     /// A hold asked for during another change, see `on_command`.
     pub(super) hold_waits: bool,
-    /// What `settle_microphone` last told the sent audio. `None` after anybody else changed it.
-    pub(super) sent_silent: Option<bool>,
     pub(super) remote_hold: bool,
     pub(super) same_peer: Option<SamePeerOffer>,
     pub(super) send_requests: RequestFilter,
@@ -848,7 +846,6 @@ pub(super) async fn prepare(
         main_meeting_sent,
         local_hold,
         hold_waits: false,
-        sent_silent: None,
         remote_hold,
         same_peer,
         send_requests,

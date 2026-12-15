@@ -230,7 +230,10 @@ pub struct CallControl {
     commands: UnboundedReceiver<CallCommand>,
     command_sender: UnboundedSender<CallCommand>,
     updates: UnboundedSender<CallUpdate>,
+    /// Commands the call loop put off itself. They run first.
     deferred: Vec<CallCommand>,
+    /// Commands already taken out of the channel, in the order they came.
+    seen: Vec<CallCommand>,
     pub video: Arc<VideoHub>,
 }
 
@@ -249,6 +252,7 @@ pub fn call_channel() -> (CallHandle, CallControl) {
             command_sender,
             updates: update_sender,
             deferred: Vec::new(),
+            seen: Vec::new(),
             video,
         },
     )
@@ -274,7 +278,7 @@ impl CallControl {
     /// Whether the commands that wait for the call loop unmute a call that starts muted.
     pub fn unmute_waits(&self) -> bool {
         let mut muted = true;
-        for command in &self.deferred {
+        for command in self.deferred.iter().chain(&self.seen) {
             match command {
                 CallCommand::Mute(mute) => muted = mute.target(muted),
                 CallCommand::DisableAudio => return false,
@@ -288,9 +292,9 @@ impl CallControl {
     /// the state before those commands.
     pub fn silence_waits(&mut self, mut muted: bool) -> bool {
         while let Ok(command) = self.commands.try_recv() {
-            self.deferred.push(command);
+            self.seen.push(command);
         }
-        for command in &self.deferred {
+        for command in self.deferred.iter().chain(&self.seen) {
             match command {
                 CallCommand::Mute(mute) => muted = mute.target(muted),
                 CallCommand::DisableAudio
@@ -307,6 +311,9 @@ impl CallControl {
         if !self.deferred.is_empty() {
             return Some(self.deferred.remove(0));
         }
+        if !self.seen.is_empty() {
+            return Some(self.seen.remove(0));
+        }
         self.commands.try_recv().ok()
     }
 
@@ -314,17 +321,24 @@ impl CallControl {
         if !self.deferred.is_empty() {
             return Some(self.deferred.remove(0));
         }
+        if !self.seen.is_empty() {
+            return Some(self.seen.remove(0));
+        }
         self.commands.recv().await
     }
 
     /// Runs a setup step; a hangup while it is pending cancels it, other commands wait for the call loop.
     pub async fn until_hangup<T>(&mut self, step: impl Future<Output = T>) -> Result<T> {
         let CallControl {
-            commands, deferred, ..
+            commands,
+            deferred,
+            seen,
+            ..
         } = self;
         // `silence_waits` may already have taken it out of the channel.
         if deferred
             .iter()
+            .chain(seen.iter())
             .any(|command| matches!(command, CallCommand::Hangup))
         {
             return Err(Error::Cancelled);
@@ -333,7 +347,7 @@ impl CallControl {
             loop {
                 match commands.recv().await {
                     Some(CallCommand::Hangup) | None => return,
-                    Some(other) => deferred.push(other),
+                    Some(other) => seen.push(other),
                 }
             }
         };
@@ -370,6 +384,16 @@ mod tests {
         assert!(!control.silence_waits(false));
         let _ = handle.commands.send(CallCommand::Hold(true));
         assert!(control.silence_waits(false));
+        // What the call loop puts off itself still runs before the commands that were looked at.
+        control.defer(CallCommand::SetCamera(true));
+        assert!(matches!(
+            control.try_recv_command(),
+            Some(CallCommand::SetCamera(true))
+        ));
+        assert!(matches!(
+            control.try_recv_command(),
+            Some(CallCommand::Mute(MuteCommand::Mute))
+        ));
         let (handle, mut control) = call_channel();
         let _ = handle.commands.send(CallCommand::Hangup);
         assert!(control.silence_waits(false));
