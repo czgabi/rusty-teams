@@ -31,8 +31,8 @@ const WAKE_RETRY_AFTER: Duration = Duration::from_secs(30);
 /// A refresh that hangs (a token wait, a stalled request) ends as failed after this, so it does
 /// not block the next one.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
-/// A user's refresh this soon after the last one ended is ignored, so a held F5 does not chain
-/// refreshes.
+/// A user's refresh this soon after the last one ended, or after a press ignored for that, is
+/// ignored: a held F5 repeats the press and must not chain refreshes.
 const USER_REFRESH_GAP: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -40,7 +40,7 @@ pub struct RefreshState {
     running: bool,
     /// The user asked while this refresh runs: its end shows the result.
     user_waiting: bool,
-    /// When the last refresh ended, the demo's included.
+    /// When the last refresh ended (the demo's included) or the user's last press was ignored.
     ended: Option<Instant>,
     /// Live updates worked once in this run: a later return to live follows a gap.
     had_live: bool,
@@ -200,6 +200,7 @@ impl AppState {
             return;
         }
         if user && too_soon(self.refresh.ended, Instant::now()) {
+            self.refresh.ended = Some(Instant::now());
             return;
         }
         let session_needs_sign_in = self
