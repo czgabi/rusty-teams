@@ -1517,6 +1517,7 @@ pub(super) async fn on_command(
         }
         Some(CallCommand::EndMeeting) => {
             silence_for_hold(true, true, live.audio.as_ref(), s.software_audio.as_ref());
+            block_own_capture(s.software_audio.as_ref(), true);
             control.command_done();
             stop_local_publish(
                 &mut s.local_video,
@@ -1547,6 +1548,7 @@ pub(super) async fn on_command(
         Some(CallCommand::Hangup) | None => {
             // The window closes now, so nobody may hear the user during the steps below.
             silence_for_hold(true, true, live.audio.as_ref(), s.software_audio.as_ref());
+            block_own_capture(s.software_audio.as_ref(), true);
             control.command_done();
             // Stop publishing before leave so remotes do not keep a frozen camera tile.
             let control = &*control;

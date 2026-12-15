@@ -771,6 +771,7 @@ pub(super) async fn restart_ice(
                 live.audio.as_ref(),
                 s.software_audio.as_ref(),
             );
+            block_own_capture(s.software_audio.as_ref(), true);
             // Nothing is sent any more; a second call need not stay silent for the rest.
             control.finish();
             let control = &*control;

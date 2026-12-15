@@ -1451,7 +1451,9 @@ fn merged_meeting_state(subscribed: Option<&Value>, joined: Option<Value>) -> Op
     if let Some(Value::Object(joined)) = joined {
         for (key, value) in joined {
             match (merged.get_mut(&key), value) {
-                (Some(Value::Object(kept)), Value::Object(new)) => kept.extend(new),
+                (Some(Value::Object(kept)), Value::Object(new)) => {
+                    kept.extend(new.into_iter().filter(|(_, value)| !value.is_null()));
+                }
                 (_, value) => {
                     merged.insert(key, value);
                 }

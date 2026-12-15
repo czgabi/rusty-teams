@@ -508,8 +508,15 @@ pub(super) async fn prepare(
                 Layout::Conference
             };
             let camera_track = local_video.camera_track();
+            let consent_first = consent_required_by(&conversation);
+            if consent_first && matches!(accept_mode, AcceptMode::Video) {
+                control.send(CallUpdate::Camera(false));
+                control.send(CallUpdate::Notice(CONSENT_FIRST_NOTICE.into()));
+            }
             let video_answer = match accept_mode {
-                AcceptMode::Video if local_video.is_available() => AnswerVideo::Send(&camera_track),
+                AcceptMode::Video if local_video.is_available() && !consent_first => {
+                    AnswerVideo::Send(&camera_track)
+                }
                 _ => AnswerVideo::Receive,
             };
             dump_sdp(options, "3-teams-offer.sdp", &teams_offer);
@@ -603,13 +610,6 @@ pub(super) async fn prepare(
             };
             match lines {
                 Some(Ok(lines)) => match local_video.set_lines(lines) {
-                    Ok(()) if consent_required_by(&conversation) => {
-                        if matches!(video_answer, AnswerVideo::Send(_)) {
-                            local_video.stop_camera();
-                            control.send(CallUpdate::Camera(false));
-                            control.send(CallUpdate::Notice(CONSENT_FIRST_NOTICE.into()));
-                        }
-                    }
                     Ok(()) if matches!(video_answer, AnswerVideo::Send(_)) => {
                         // Acceptance can take seconds. Keep the preview choice unless
                         // another one arrived while we were answering the offer.
@@ -753,7 +753,7 @@ pub(super) async fn prepare(
             &factory,
             options,
             &input,
-            muted,
+            muted || consent_required_by(&conversation),
             None,
             &current.peer,
             &track,
