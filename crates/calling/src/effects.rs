@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 
 use libwebrtc::video_frame::{I420Buffer, VideoBuffer as _};
 
-use crate::blur::{BlurSettings, BlurStage, MaskSource};
+use crate::blur::{BackgroundMode, BlurSettings, BlurStage, MaskSource};
 use crate::framing::{CropPlanner, Subject, crop_and_scale, find_subject, is_full_frame};
 use crate::latest::Latest;
 use crate::luma_effects::{
     apply_table, gamma_table, mean_luma, smooth_gamma, soften_luma, target_gamma,
 };
 use crate::mask::Mask;
-use crate::matte::{Planes, refine};
+use crate::matte::{Planes, refine, tighten_edges};
 use crate::motion::{LumaGrid, propagate_for_display};
 use crate::standout::Cutout;
 
@@ -19,6 +19,8 @@ pub const SOFT_FOCUS_DEFAULT: u8 = 50;
 const AVERAGE_WEIGHT: f64 = 0.1;
 const FIRST_FRAME_GAP: Duration = Duration::from_millis(33);
 const MAX_THREADS: usize = 4;
+/// Loading the models can take seconds; a camera covered for longer than this needs an explanation.
+const COVER_UNEXPLAINED: Duration = Duration::from_secs(10);
 const GAMMA_NEUTRAL: f32 = 1.;
 const GAMMA_VISIBLE: f32 = 0.01;
 
@@ -85,11 +87,14 @@ impl CameraEffects {
 
 /// Runs on the effects thread: brightness, soft focus, background and auto framing share one mask per frame.
 pub struct EffectsStage {
+    camera: u64,
     settings: Arc<BlurSettings>,
     blur: BlurStage,
     masks: Option<MaskSource>,
     shown: Mask,
     unavailable: bool,
+    /// Since when a chosen background has had no mask to show the person with.
+    covered_since: Option<Instant>,
     subject: Option<Subject>,
     planner: CropPlanner,
     gamma: f32,
@@ -118,12 +123,15 @@ enum GpuState {
 
 impl EffectsStage {
     pub fn new(settings: Arc<BlurSettings>) -> Self {
+        settings.set_failing(false);
         EffectsStage {
+            camera: settings.camera(),
             blur: BlurStage::new(settings.clone()),
             settings,
             masks: None,
             shown: Mask::default(),
             unavailable: false,
+            covered_since: None,
             subject: None,
             planner: CropPlanner::default(),
             gamma: GAMMA_NEUTRAL,
@@ -135,12 +143,40 @@ impl EffectsStage {
         }
     }
 
+    /// A background chosen while the frame was in work covers that frame too.
+    fn process(&mut self, buffer: I420Buffer) -> I420Buffer {
+        let uncovered = !self.settings.enabled();
+        let mut buffer = self.apply_i420(buffer);
+        if uncovered && self.settings.enabled() {
+            self.blur.background_only(&mut buffer);
+        }
+        buffer
+    }
+
     pub fn apply_i420(&mut self, mut buffer: I420Buffer) -> I420Buffer {
         let effects = self.settings.effects();
-        let blur = self.settings.enabled();
+        let background = self.settings.background();
+        let blur = background != BackgroundMode::Off;
         let standout = self.settings.standout();
-        if !blur {
+        let pending = background == BackgroundMode::Pending;
+        // Only the screen-share cutout can use camera pixels under the cover.
+        let needs_mask = standout || (!pending && (blur || effects.needs_mask()));
+        if !needs_mask && let Some(masks) = &mut self.masks {
+            masks.pause();
+            self.shown = Mask::default();
+            self.subject = None;
+        }
+        if background != BackgroundMode::Enabled {
             self.settings.set_composed_on_gpu(false);
+            self.covered_since = None;
+        }
+        if !blur {
+            self.settings.set_failing(false);
+        }
+        if pending && !standout {
+            self.previous_frame = None;
+            self.blur.background_only(&mut buffer);
+            return buffer;
         }
         if !blur && !standout && !effects.alters_frame() {
             self.previous_frame = None;
@@ -155,19 +191,31 @@ impl EffectsStage {
         if effects.adjust_brightness {
             self.adjust_brightness(&mut buffer, width, height, elapsed);
         }
-        if (blur || standout || effects.needs_mask()) && self.load_masks() {
+        let mut mask_time = Duration::ZERO;
+        if needs_mask && self.load_masks() {
             let mask_started = Instant::now();
-            let fresh = self.refresh_mask(&buffer, effects.auto_framing);
-            let mask_time = mask_started.elapsed();
+            let fresh = self.refresh_mask(&buffer, effects.auto_framing && !pending);
+            mask_time = mask_started.elapsed();
             if effects.soft_focus {
                 self.soften(&mut buffer, width, height, effects.soft_focus_strength);
             }
             if standout && fresh {
                 self.publish_cutout(&mut buffer);
             }
-            if blur {
-                buffer = self.compose_background(buffer, mask_time);
+        }
+        if blur {
+            if pending || self.unavailable || self.shown.is_empty() {
+                // Segment the original frame above, but never deliver it while unprotected.
+                self.settings.set_composed_on_gpu(false);
+                self.blur.background_only(&mut buffer);
+                if !pending {
+                    self.explain_cover();
+                }
+                return buffer;
             }
+            self.covered_since = None;
+            self.settings.set_failing(false);
+            buffer = self.compose_background(buffer, mask_time);
         }
         buffer = self.frame(buffer, effects.auto_framing, elapsed);
         self.record(started);
@@ -190,17 +238,39 @@ impl EffectsStage {
         }
     }
 
+    /// Inference that keeps failing hides the camera as surely as a model that did not load.
+    fn explain_cover(&mut self) {
+        let since = *self.covered_since.get_or_insert_with(Instant::now);
+        if !self.unavailable && since.elapsed() < COVER_UNEXPLAINED {
+            return;
+        }
+        if !self.settings.set_failing(true) {
+            self.settings.mark_unavailable();
+        }
+    }
+
+    fn report_failure(&self) {
+        self.settings.set_failing(true);
+        self.settings.mark_unavailable();
+    }
+
     fn load_masks(&mut self) -> bool {
         if self.masks.is_none() && !self.unavailable {
             match MaskSource::new() {
                 Ok(masks) => self.masks = Some(masks),
-                Err(_) => self.unavailable = true,
+                Err(_) => {
+                    self.unavailable = true;
+                    self.report_failure();
+                }
             }
         }
         if !self.unavailable && self.masks.as_ref().is_some_and(MaskSource::failed) {
             self.unavailable = true;
             self.masks = None;
-            self.settings.mark_unavailable();
+            self.shown = Mask::default();
+            self.subject = None;
+            self.settings.publish_cutout(self.camera, None);
+            self.report_failure();
         }
         !self.unavailable
     }
@@ -210,6 +280,11 @@ impl EffectsStage {
             return false;
         };
         let fresh = masks.refresh(|| copy_frame(buffer));
+        if masks.mask().is_empty() {
+            self.shown = Mask::default();
+            self.subject = None;
+            return fresh;
+        }
         let (shown, moved) =
             propagate_for_display(masks.mask(), masks.reference(), &LumaGrid::of(buffer));
         self.shown = Mask {
@@ -223,8 +298,10 @@ impl EffectsStage {
     }
 
     fn publish_cutout(&self, buffer: &mut I420Buffer) {
-        self.settings
-            .set_cutout(Cutout::from_camera(buffer, &self.shown).map(Arc::new));
+        self.settings.publish_cutout(
+            self.camera,
+            Cutout::from_camera(buffer, &self.shown).map(Arc::new),
+        );
     }
 
     fn soften(&self, buffer: &mut I420Buffer, width: usize, height: usize, strength: u8) {
@@ -243,10 +320,9 @@ impl EffectsStage {
     }
 
     fn compose_background(&mut self, mut buffer: I420Buffer, mask_time: Duration) -> I420Buffer {
-        if self.shown.is_empty() {
-            self.settings.set_composed_on_gpu(false);
-            return buffer;
-        }
+        // Only shrink this frame's display copy, never the mask used for motion
+        // tracking or smoothing across frames.
+        tighten_edges(&mut self.shown);
         #[cfg(target_os = "linux")]
         if self.compose_on_gpu(&mut buffer) {
             return buffer;
@@ -373,13 +449,16 @@ impl EffectsThread {
     ) -> std::io::Result<Self> {
         let frames = Arc::new(Latest::default());
         let worker_frames = frames.clone();
+        // Read before the thread starts, which can be after this camera stopped.
+        let camera = settings.camera();
         let worker = std::thread::Builder::new()
             .name("camera effects".to_owned())
             .spawn(move || {
                 let run = move || {
                     let mut stage = EffectsStage::new(settings);
+                    stage.camera = camera;
                     while let Some(frame) = worker_frames.take() {
-                        deliver(stage.apply_i420(frame));
+                        deliver(stage.process(frame));
                     }
                 };
                 match effects_pool() {
@@ -430,6 +509,231 @@ fn copy_frame(buffer: &I420Buffer) -> I420Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn camera_frame() -> I420Buffer {
+        let mut frame = I420Buffer::new(64, 36);
+        let (y, u, v) = frame.data_mut();
+        y.fill(77);
+        u.fill(88);
+        v.fill(99);
+        frame
+    }
+
+    fn assert_black(frame: I420Buffer) {
+        assert_eq!((frame.width(), frame.height()), (64, 36));
+        let (y, u, v) = frame.data();
+        assert!(y.iter().all(|&value| value == 16));
+        assert!(u.iter().chain(v).all(|&value| value == 128));
+    }
+
+    #[derive(Clone, Default)]
+    struct TestSegmenter(Arc<std::sync::Mutex<Option<Mask>>>);
+
+    impl crate::blur::MaskInference for TestSegmenter {
+        fn infer(&mut self, _: I420Buffer) -> crate::error::Result<Mask> {
+            self.0
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| crate::error::Error::Webrtc("inference failed".into()))
+        }
+    }
+
+    fn frame_until(stage: &mut EffectsStage, ready: impl Fn(&EffectsStage) -> bool) -> I420Buffer {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let frame = stage.apply_i420(camera_frame());
+            if ready(stage) {
+                return frame;
+            }
+            assert!(Instant::now() < deadline, "segmenter did not respond");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn inference_errors_hide_the_camera_and_discard_old_edges_until_recovery() {
+        let settings = Arc::new(BlurSettings::default());
+        let picture = crate::background::BackgroundPicture::from_rgb(vec![255; 12], 2, 2).unwrap();
+        settings.set_background(true, Some(Arc::new(picture)));
+        settings.set_standout(true);
+        let model = TestSegmenter::default();
+        *model.0.lock().unwrap() = Some(Mask::filled(16, 9, 1.).into_matte());
+        let mut stage = EffectsStage::new(settings.clone());
+        #[cfg(target_os = "linux")]
+        {
+            stage.gpu = GpuState::Off;
+        }
+        stage.masks = Some(MaskSource::with_inference(model.clone()));
+        let visible = frame_until(&mut stage, |stage| !stage.shown.is_empty());
+        assert_eq!(visible.data().0[0], 77);
+        assert!(settings.cutout().is_some());
+
+        *model.0.lock().unwrap() = None;
+        let hidden = frame_until(&mut stage, |stage| stage.shown.is_empty());
+        assert!(hidden.data().0.iter().all(|&y| y > 220));
+        assert!(settings.cutout().is_none());
+        assert_eq!(stage.apply_i420(camera_frame()).data(), hidden.data());
+
+        *model.0.lock().unwrap() =
+            Some(Mask::from_fn(16, 9, |x, _| if x < 0.5 { 1. } else { 0. }).into_matte());
+        let recovered = frame_until(&mut stage, |stage| !stage.shown.is_empty());
+        assert_eq!(recovered.data().0[0], 77);
+        assert!(
+            recovered.data().0[63] > 220,
+            "old mask leaked into recovery"
+        );
+    }
+
+    #[test]
+    fn a_crashed_segmenter_hides_the_camera_and_says_so() {
+        struct Crashing(u32);
+        impl crate::blur::MaskInference for Crashing {
+            fn infer(&mut self, _: I420Buffer) -> crate::error::Result<Mask> {
+                self.0 += 1;
+                assert!(self.0 < 3, "the model crashed");
+                Ok(Mask::filled(16, 9, 1.).into_matte())
+            }
+        }
+        let settings = Arc::new(BlurSettings::default());
+        settings.set_enabled(true);
+        settings.set_standout(true);
+        let mut stage = EffectsStage::new(settings.clone());
+        stage.masks = Some(MaskSource::with_inference(Crashing(0)));
+        frame_until(&mut stage, |stage| !stage.shown.is_empty());
+        assert!(!settings.covered_by_failure());
+        assert_black(frame_until(&mut stage, |stage| stage.unavailable));
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(settings.cutout().is_none());
+        assert!(settings.covered_by_failure());
+        assert!(settings.take_unavailable());
+    }
+
+    #[test]
+    fn a_chosen_background_covers_the_camera_before_its_command_arrives() {
+        let chosen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let settings = Arc::new(BlurSettings::waiting_for(chosen.clone()));
+        let mut stage = EffectsStage::new(settings.clone());
+        assert_eq!(stage.process(camera_frame()).data(), camera_frame().data());
+        chosen.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_black(stage.process(camera_frame()));
+        // An older "no background" that arrives late does not uncover the camera.
+        settings.set_background(false, None);
+        assert_black(stage.process(camera_frame()));
+        chosen.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(stage.process(camera_frame()).data(), camera_frame().data());
+    }
+
+    #[test]
+    fn inference_that_keeps_failing_is_reported_once_until_it_recovers() {
+        let settings = Arc::new(BlurSettings::default());
+        settings.set_enabled(true);
+        let model = TestSegmenter::default();
+        let mut stage = EffectsStage::new(settings.clone());
+        stage.masks = Some(MaskSource::with_inference(model.clone()));
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(!settings.covered_by_failure(), "still starting");
+        stage.covered_since = Instant::now().checked_sub(COVER_UNEXPLAINED);
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(settings.covered_by_failure());
+        assert!(settings.take_unavailable());
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(!settings.take_unavailable(), "one notice is enough");
+
+        *model.0.lock().unwrap() = Some(Mask::filled(16, 9, 1.).into_matte());
+        frame_until(&mut stage, |stage| !stage.shown.is_empty());
+        assert!(!settings.covered_by_failure());
+    }
+
+    #[test]
+    fn a_pending_background_only_processes_frames_for_a_shared_cutout() {
+        let settings = Arc::new(BlurSettings::default());
+        settings.wait_for_background();
+        settings.set_effects(CameraEffects {
+            adjust_brightness: true,
+            auto_framing: true,
+            soft_focus: true,
+            ..CameraEffects::default()
+        });
+        let mut stage = EffectsStage::new(settings.clone());
+        assert_black(stage.apply_i420(camera_frame()));
+        assert!(stage.masks.is_none());
+        assert_eq!(stage.gamma, GAMMA_NEUTRAL);
+
+        let model = TestSegmenter::default();
+        *model.0.lock().unwrap() = Some(Mask::filled(16, 9, 1.));
+        stage.masks = Some(MaskSource::with_inference(model.clone()));
+        settings.set_standout(true);
+        assert_black(frame_until(&mut stage, |_| settings.cutout().is_some()));
+        settings.set_standout(false);
+        assert_black(stage.apply_i420(camera_frame()));
+        // The old cutout can't uncover the room while the first post-pause
+        // result is still in flight.
+        let _block_inference = model.0.lock().unwrap();
+        settings.set_enabled(true);
+        assert_black(stage.apply_i420(camera_frame()));
+    }
+
+    #[test]
+    fn only_the_background_is_visible_until_the_first_mask() {
+        struct Segmenter(Option<std::sync::mpsc::Receiver<()>>);
+        impl crate::blur::MaskInference for Segmenter {
+            fn infer(&mut self, frame: I420Buffer) -> crate::error::Result<Mask> {
+                assert_eq!(
+                    frame.data().0[0],
+                    77,
+                    "segment the camera, not the blackout"
+                );
+                if let Some(gate) = self.0.take() {
+                    gate.recv().unwrap();
+                }
+                Ok(Mask::from_fn(16, 9, |x, _| if x < 0.5 { 1. } else { 0. }).into_matte())
+            }
+        }
+
+        let settings = Arc::new(BlurSettings::default());
+        settings.set_enabled(true);
+        let mut stage = EffectsStage::new(settings.clone());
+        let (release, gate) = std::sync::mpsc::channel();
+        stage.masks = Some(MaskSource::with_inference(Segmenter(Some(gate))));
+        assert_black(stage.apply_i420(camera_frame()));
+        let picture = crate::background::BackgroundPicture::from_rgb(vec![255; 12], 2, 2).unwrap();
+        settings.set_picture(Some(Arc::new(picture)));
+        let covered = stage.apply_i420(camera_frame());
+        let (y, u, v) = covered.data();
+        assert!(y.iter().all(|&value| value > 220));
+        assert!(u.iter().chain(v).all(|&value| value == 128));
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "mask never arrived");
+            let frame = stage.apply_i420(camera_frame());
+            let y = frame.data().0;
+            assert!(y[63] > 220, "the room must stay covered");
+            if y[0] == 77 {
+                break;
+            }
+            assert!(y[0] > 220);
+            std::thread::yield_now();
+        }
+        settings.wait_for_background();
+        assert_black(stage.apply_i420(camera_frame()));
+    }
+
+    #[test]
+    fn a_failed_segmenter_does_not_expose_the_camera_unless_the_user_turns_effects_off() {
+        let settings = Arc::new(BlurSettings::default());
+        settings.set_enabled(true);
+        let mut stage = EffectsStage::new(settings.clone());
+        stage.unavailable = true;
+        stage.shown = Mask::filled(16, 9, 1.);
+        assert_black(stage.apply_i420(camera_frame()));
+        settings.set_enabled(false);
+        assert_eq!(
+            stage.apply_i420(camera_frame()).data(),
+            camera_frame().data()
+        );
+    }
 
     #[test]
     fn the_defaults_mirror_the_self_view_and_leave_the_stream_untouched() {

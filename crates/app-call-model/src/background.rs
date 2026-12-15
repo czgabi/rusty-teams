@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use calling::{BackgroundCache, BackgroundChoice, DefaultBackground};
@@ -94,6 +95,9 @@ pub struct BackgroundLibrary {
     pub images: Vec<DefaultBackground>,
     pub customs: Vec<PathBuf>,
     pub refreshing: bool,
+    pub selection_revision: u64,
+    downloading: HashSet<String>,
+    failed: HashSet<String>,
 }
 
 impl BackgroundLibrary {
@@ -105,6 +109,9 @@ impl BackgroundLibrary {
             images,
             customs: Vec::new(),
             refreshing: false,
+            selection_revision: 0,
+            downloading: HashSet::new(),
+            failed: HashSet::new(),
         }
     }
 
@@ -123,6 +130,35 @@ impl BackgroundLibrary {
 
     pub fn find(&self, id: &str) -> Option<&DefaultBackground> {
         self.images.iter().find(|image| image.id == id)
+    }
+
+    /// Both previews and a call joining mid-download share the same cache file.
+    pub fn begin_download(&mut self, pick: &BackgroundPick) -> Option<DefaultBackground> {
+        let BackgroundPick::Default(id) = pick else {
+            return None;
+        };
+        let image = self.find(id)?.clone();
+        if self.cache.image_path(&image).exists() || !self.downloading.insert(id.clone()) {
+            return None;
+        }
+        self.failed.remove(id);
+        Some(image)
+    }
+
+    pub fn finish_download(&mut self, id: &str) {
+        self.downloading.remove(id);
+        if self.cached_image(id).is_none() {
+            self.note_unavailable(id);
+        }
+    }
+
+    /// The picture will not arrive unless another download starts.
+    pub fn note_unavailable(&mut self, id: &str) {
+        self.failed.insert(id.to_owned());
+    }
+
+    pub fn is_unavailable(&self, pick: &BackgroundPick) -> bool {
+        matches!(pick, BackgroundPick::Default(id) if self.failed.contains(id))
     }
 
     pub fn add_custom(&mut self, path: PathBuf) {

@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,10 @@ const FLIP: f32 = 0.25;
 const MOTION_GAIN: f32 = 2.;
 const SLOW_INFERENCE: Duration = Duration::from_millis(22);
 const VERY_SLOW_INFERENCE: Duration = Duration::from_millis(45);
+/// A mask that got no successor for this long, or was made from an older frame than
+/// `MASK_MAX_AGE`, no longer says where the person is; the camera is covered until the next one.
+const MASK_LIFETIME: Duration = Duration::from_secs(1);
+const MASK_MAX_AGE: Duration = Duration::from_secs(2);
 
 pub fn compose_i420(buffer: &mut I420Buffer, mask: &Mask) {
     let matte = refine(mask, Planes::of(buffer));
@@ -96,23 +100,91 @@ impl EffectSteps {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum BackgroundMode {
+    #[default]
+    Off,
+    Pending,
+    Enabled,
+}
+
+#[derive(Default)]
+struct Background {
+    mode: BackgroundMode,
+    picture: Option<Arc<BackgroundPicture>>,
+    request: u64,
+}
+
+impl Background {
+    fn set_enabled(&mut self, enabled: bool) {
+        self.mode = if enabled {
+            BackgroundMode::Enabled
+        } else {
+            BackgroundMode::Off
+        };
+    }
+
+    fn wait(&mut self) {
+        self.request += 1;
+        self.mode = BackgroundMode::Pending;
+        self.picture = None;
+    }
+}
+
+pub(crate) struct PictureLoad {
+    settings: Weak<BlurSettings>,
+    request: u64,
+}
+
+impl PictureLoad {
+    /// Ignore obsolete failures as well as pictures. Check and install under
+    /// one lock so a newer choice can't slip between the two.
+    pub(crate) fn finish(self, picture: Result<BackgroundPicture>) -> Result<()> {
+        let Some(settings) = self.settings.upgrade() else {
+            return Ok(());
+        };
+        let mut background = settings.background.lock().expect("background lock");
+        if background.mode == BackgroundMode::Pending && background.request == self.request {
+            background.picture = Some(Arc::new(picture?));
+            background.mode = BackgroundMode::Enabled;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct CutoutSlot {
+    /// Counts camera starts and stops, so a camera that stopped cannot put its cutout back.
+    camera: u64,
+    cutout: Option<Arc<Cutout>>,
+}
+
 /// Shared between the UI command and the camera thread.
 #[derive(Default)]
 pub struct BlurSettings {
-    enabled: AtomicBool,
+    background: Mutex<Background>,
+    /// The user chose a background, though its command may not have arrived yet.
+    chosen: Arc<AtomicBool>,
     standout: AtomicBool,
     average_micros: AtomicU32,
     steps: Mutex<EffectSteps>,
     inference_micros: AtomicU64,
-    picture: Mutex<Option<Arc<BackgroundPicture>>>,
     effects: Mutex<CameraEffects>,
-    cutout: Mutex<Option<Arc<Cutout>>>,
+    cutout: Mutex<CutoutSlot>,
     model: Mutex<&'static str>,
     unavailable: AtomicBool,
+    failing: AtomicBool,
     composed_on_gpu: AtomicBool,
 }
 
 impl BlurSettings {
+    pub(crate) fn waiting_for(chosen: Arc<AtomicBool>) -> Self {
+        BlurSettings {
+            chosen,
+            ..BlurSettings::default()
+        }
+    }
+
     pub fn mark_unavailable(&self) {
         self.unavailable.store(true, Ordering::Relaxed);
     }
@@ -121,12 +193,53 @@ impl BlurSettings {
         self.unavailable.swap(false, Ordering::Relaxed)
     }
 
+    /// Answers whether the effects were already failing.
+    pub(crate) fn set_failing(&self, failing: bool) -> bool {
+        self.failing.swap(failing, Ordering::Relaxed)
+    }
+
+    /// The camera stays covered because the effects do not work, not because they still start.
+    pub fn covered_by_failure(&self) -> bool {
+        self.enabled() && self.failing.load(Ordering::Relaxed)
+    }
+
     pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Relaxed);
+        self.background
+            .lock()
+            .expect("background lock")
+            .set_enabled(enabled);
+    }
+
+    pub(crate) fn set_background(&self, enabled: bool, picture: Option<Arc<BackgroundPicture>>) {
+        let mut background = self.background.lock().expect("background lock");
+        background.picture = picture;
+        background.set_enabled(enabled);
+    }
+
+    pub fn wait_for_background(&self) {
+        self.background.lock().expect("background lock").wait();
+    }
+
+    pub(crate) fn begin_picture_load(self: &Arc<Self>) -> PictureLoad {
+        let mut background = self.background.lock().expect("background lock");
+        background.wait();
+        PictureLoad {
+            settings: Arc::downgrade(self),
+            request: background.request,
+        }
+    }
+
+    pub(crate) fn background(&self) -> BackgroundMode {
+        let mode = self.background.lock().expect("background lock").mode;
+        if mode == BackgroundMode::Off && self.chosen.load(Ordering::SeqCst) {
+            BackgroundMode::Pending
+        } else {
+            mode
+        }
     }
 
     pub fn enabled(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
+        self.background() != BackgroundMode::Off
     }
 
     pub fn set_standout(&self, standout: bool) {
@@ -141,19 +254,41 @@ impl BlurSettings {
     }
 
     pub fn set_cutout(&self, cutout: Option<Arc<Cutout>>) {
-        *self.cutout.lock().expect("cutout lock") = cutout;
+        self.cutout.lock().expect("cutout lock").cutout = cutout;
+    }
+
+    pub(crate) fn camera(&self) -> u64 {
+        self.cutout.lock().expect("cutout lock").camera
+    }
+
+    /// Drops the cutout, and everything the cameras so far still publish.
+    pub(crate) fn end_camera(&self) {
+        let mut slot = self.cutout.lock().expect("cutout lock");
+        slot.camera += 1;
+        slot.cutout = None;
+    }
+
+    pub(crate) fn publish_cutout(&self, camera: u64, cutout: Option<Arc<Cutout>>) {
+        let mut slot = self.cutout.lock().expect("cutout lock");
+        if slot.camera == camera {
+            slot.cutout = cutout;
+        }
     }
 
     pub fn cutout(&self) -> Option<Arc<Cutout>> {
-        self.cutout.lock().expect("cutout lock").clone()
+        self.cutout.lock().expect("cutout lock").cutout.clone()
     }
 
     pub fn set_picture(&self, picture: Option<Arc<BackgroundPicture>>) {
-        *self.picture.lock().expect("picture lock") = picture;
+        self.background.lock().expect("background lock").picture = picture;
     }
 
     fn picture(&self) -> Option<Arc<BackgroundPicture>> {
-        self.picture.lock().expect("picture lock").clone()
+        self.background
+            .lock()
+            .expect("background lock")
+            .picture
+            .clone()
     }
 
     pub fn set_effects(&self, effects: CameraEffects) {
@@ -254,6 +389,22 @@ impl BlurStage {
         self.covered.as_ref().map(|covered| &covered.planes)
     }
 
+    /// Use the same crop as the compositor, without sampling any camera pixels.
+    pub(crate) fn background_only(&mut self, buffer: &mut I420Buffer) {
+        let (width, height) = (buffer.width() as usize, buffer.height() as usize);
+        let (y, u, v) = buffer.data_mut();
+        if let Some(picture) = self.picture_planes(width, height) {
+            y.copy_from_slice(&picture.planes[0]);
+            u.copy_from_slice(&picture.planes[1]);
+            v.copy_from_slice(&picture.planes[2]);
+        } else {
+            // Limited-range I420 black.
+            y.fill(16);
+            u.fill(128);
+            v.fill(128);
+        }
+    }
+
     pub fn compose(&mut self, buffer: &mut I420Buffer, matte: &Matte) {
         let backdrop = self
             .picture_planes(buffer.width() as usize, buffer.height() as usize)
@@ -282,16 +433,28 @@ struct Outbox {
     mask: Mask,
     reference: LumaGrid,
     source_frame: u64,
+    taken_at: Option<Instant>,
     version: u64,
 }
 
 struct WorkerShared {
-    inbox: Latest<(u64, Frame)>,
+    inbox: Latest<(u64, u64, Instant, Frame)>,
     outbox: Mutex<Outbox>,
     stride: AtomicU64,
     inference_micros: AtomicU64,
     model: Mutex<&'static str>,
     failed: AtomicBool,
+}
+
+/// A worker that panicked makes no more masks, so its last one must not stay in use.
+struct FailOnPanic(Arc<WorkerShared>);
+
+impl Drop for FailOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.failed.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn stride_for(inference: Duration) -> u64 {
@@ -361,10 +524,31 @@ fn run_worker(shared: &WorkerShared, inference: &mut dyn MaskInference) {
     let mut smoothed = Mask::default();
     let mut smoothed_reference = LumaGrid::default();
     let mut previous_fresh = Mask::default();
-    while let Some((source_frame, frame)) = shared.inbox.take() {
+    let mut history_start = 0;
+    let mut last_taken: Option<Instant> = None;
+    while let Some((source_frame, resume_at, taken_at, frame)) = shared.inbox.take() {
         let reference = LumaGrid::of(&frame);
         let started = Instant::now();
-        let Ok(fresh) = inference.infer(frame) else {
+        let result = inference.infer(frame);
+        // After a hang the person may be anywhere; the old outline must not blend in.
+        let gap = last_taken
+            .replace(taken_at)
+            .is_some_and(|last| taken_at.saturating_duration_since(last) > MASK_MAX_AGE);
+        if result.is_err() || history_start != resume_at || gap {
+            history_start = resume_at;
+            smoothed = Mask::default();
+            smoothed_reference = LumaGrid::default();
+            previous_fresh = Mask::default();
+        }
+        let Ok(fresh) = result else {
+            // Publish the loss of the mask just like a new result. Keep trying,
+            // but never propagate or smooth in a person from before the error.
+            let mut outbox = shared.outbox.lock().expect("outbox lock");
+            *outbox = Outbox {
+                source_frame,
+                version: outbox.version + 1,
+                ..Outbox::default()
+            };
             continue;
         };
         let inferred = started.elapsed();
@@ -387,6 +571,7 @@ fn run_worker(shared: &WorkerShared, inference: &mut dyn MaskInference) {
         outbox.mask.clone_from(&smoothed);
         outbox.reference = reference;
         outbox.source_frame = source_frame;
+        outbox.taken_at = Some(taken_at);
         outbox.version += 1;
     }
 }
@@ -398,12 +583,15 @@ pub struct MaskSource {
     mask: Mask,
     reference: LumaGrid,
     source_frame: u64,
+    taken_at: Option<Instant>,
+    arrived_at: Option<Instant>,
     seen_version: u64,
     frames: u64,
+    resume_at: u64,
 }
 
 impl MaskSource {
-    /// The models load on the worker, so the first frames pass unchanged instead of the camera thread waiting on them.
+    /// The models load on the worker; the mask stays empty until the first result.
     pub fn new() -> Result<Self> {
         Ok(Self::spawn(|| LadderSegmenter::new().ok()))
     }
@@ -426,9 +614,12 @@ impl MaskSource {
         let worker_shared = shared.clone();
         let worker = std::thread::Builder::new()
             .name("segmentation".to_owned())
-            .spawn(move || match create() {
-                Some(mut inference) => run_worker(&worker_shared, &mut inference),
-                None => worker_shared.failed.store(true, Ordering::Relaxed),
+            .spawn(move || {
+                let _fail = FailOnPanic(worker_shared.clone());
+                match create() {
+                    Some(mut inference) => run_worker(&worker_shared, &mut inference),
+                    None => worker_shared.failed.store(true, Ordering::Relaxed),
+                }
             })
             .expect("segmentation thread");
         MaskSource {
@@ -437,8 +628,11 @@ impl MaskSource {
             mask: Mask::default(),
             reference: LumaGrid::default(),
             source_frame: 0,
+            taken_at: None,
+            arrived_at: None,
             seen_version: 0,
             frames: 0,
+            resume_at: 0,
         }
     }
 
@@ -476,21 +670,51 @@ impl MaskSource {
         self.frames.saturating_sub(self.source_frame + 1)
     }
 
-    /// Call once per frame; `frame` is only read when `due`. Answers whether a newer mask arrived.
+    /// Keep the model warm but discard the mask and any in-flight result
+    /// from before the pause. The person may have moved in the meantime.
+    pub(crate) fn pause(&mut self) {
+        self.resume_at = self.frames;
+        self.drop_mask();
+    }
+
+    fn drop_mask(&mut self) {
+        self.mask = Mask::default();
+        self.reference = LumaGrid::default();
+        self.taken_at = None;
+        self.arrived_at = None;
+    }
+
+    fn expired(&self) -> bool {
+        let older = |since: Option<Instant>, limit| since.is_some_and(|at| at.elapsed() > limit);
+        older(self.arrived_at, MASK_LIFETIME) || older(self.taken_at, MASK_MAX_AGE)
+    }
+
+    /// Call once per frame; `frame` is only read when `due`. A newer result
+    /// can also be an empty mask if inference failed, and a mask that got too old is dropped.
     pub fn refresh(&mut self, frame: impl FnOnce() -> Frame) -> bool {
         if self.due() {
-            self.shared.inbox.put((self.frames, frame()));
+            self.shared
+                .inbox
+                .put((self.frames, self.resume_at, Instant::now(), frame()));
         }
         self.frames += 1;
         let outbox = self.shared.outbox.lock().expect("outbox lock");
-        if outbox.version == self.seen_version {
-            return false;
+        let fresh = outbox.version != self.seen_version && outbox.source_frame >= self.resume_at;
+        if fresh {
+            self.seen_version = outbox.version;
+            self.mask.clone_from(&outbox.mask);
+            self.reference.clone_from(&outbox.reference);
+            self.source_frame = outbox.source_frame;
+            self.taken_at = outbox.taken_at;
+            self.arrived_at = outbox.taken_at.map(|_| Instant::now());
         }
-        self.seen_version = outbox.version;
-        self.mask.clone_from(&outbox.mask);
-        self.reference.clone_from(&outbox.reference);
-        self.source_frame = outbox.source_frame;
-        true
+        drop(outbox);
+        if self.expired() {
+            // A result still in work is newer than this mask and stays welcome.
+            self.drop_mask();
+            return true;
+        }
+        fresh
     }
 }
 
@@ -512,6 +736,33 @@ mod tests {
     const MASK_HEIGHT: usize = 144;
     const WIDTH: usize = 160;
     const HEIGHT: usize = 90;
+
+    #[test]
+    fn only_the_current_picture_load_can_uncover_the_camera_or_report_an_error() {
+        let settings = Arc::new(BlurSettings::default());
+        let picture = || BackgroundPicture::from_rgb(vec![255; 12], 2, 2).unwrap();
+        let failure = || crate::error::Error::Webrtc("unreadable image".into());
+        let first = settings.begin_picture_load();
+        let second = settings.begin_picture_load();
+        let current = settings.begin_picture_load();
+        first.finish(Ok(picture())).unwrap();
+        second.finish(Err(failure())).unwrap();
+        assert!(settings.background() == BackgroundMode::Pending);
+        assert!(settings.picture().is_none());
+        current.finish(Ok(picture())).unwrap();
+        assert!(settings.background() == BackgroundMode::Enabled);
+        assert!(settings.picture().is_some());
+
+        let failed = settings.begin_picture_load();
+        assert!(failed.finish(Err(failure())).is_err());
+        assert!(settings.background() == BackgroundMode::Pending);
+        assert!(settings.picture().is_none());
+        let cancelled = settings.begin_picture_load();
+        settings.set_background(false, None);
+        cancelled.finish(Ok(picture())).unwrap();
+        assert!(!settings.enabled());
+        assert!(settings.picture().is_none());
+    }
 
     fn checkerboard() -> Vec<u8> {
         let mut rgba = vec![255u8; WIDTH * HEIGHT * CHANNELS];
@@ -881,6 +1132,86 @@ mod tests {
         source.frames = 1;
         assert!(!source.due());
         assert!(!source.refresh(|| unreachable!("a skipped frame is not read")));
+    }
+
+    #[test]
+    fn a_mask_is_dropped_when_the_segmenter_hangs() {
+        struct Hanging(std::sync::mpsc::Receiver<()>);
+        impl MaskInference for Hanging {
+            fn infer(&mut self, _: I420Buffer) -> Result<Mask> {
+                let _ = self.0.recv();
+                Ok(Mask::filled(MASK_WIDTH, MASK_HEIGHT, 1.))
+            }
+        }
+        // Dropped after `answer`, also on a panic: it waits for its worker, which waits for an answer.
+        let mut source;
+        let (answer, answers) = std::sync::mpsc::channel();
+        source = MaskSource::with_inference(Hanging(answers));
+        answer.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while source.mask().is_empty() {
+            assert!(Instant::now() < deadline, "mask never arrived");
+            source.refresh(|| marked_frame(1));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        source.arrived_at = Instant::now().checked_sub(MASK_LIFETIME + Duration::from_secs(1));
+        assert!(source.refresh(|| marked_frame(1)));
+        assert!(source.mask().is_empty());
+        assert!(!source.refresh(|| marked_frame(1)));
+        assert!(source.mask().is_empty());
+        // The result that was in work when the mask expired still counts.
+        answer.send(()).unwrap();
+        while source.mask().is_empty() {
+            assert!(Instant::now() < deadline, "late mask never arrived");
+            source.refresh(|| marked_frame(1));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_first_mask_after_a_hang_does_not_blend_with_the_old_one() {
+        struct Scripted(std::vec::IntoIter<f32>);
+        impl MaskInference for Scripted {
+            fn infer(&mut self, _: I420Buffer) -> Result<Mask> {
+                Ok(Mask::filled(16, 9, self.0.next().unwrap()))
+            }
+        }
+        let second_mask = |gap: Duration| {
+            let source = MaskSource::with_inference(Scripted(vec![0.5, 0.6].into_iter()));
+            let first = Instant::now();
+            let deadline = first + Duration::from_secs(5);
+            for (number, taken_at) in [(1, first), (2, first + gap)] {
+                source
+                    .shared
+                    .inbox
+                    .put((number, 0, taken_at, I420Buffer::new(64, 36)));
+                while source.shared.outbox.lock().unwrap().version < number {
+                    assert!(Instant::now() < deadline, "mask never arrived");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            let outbox = source.shared.outbox.lock().unwrap();
+            outbox.mask.values[0]
+        };
+        assert!(second_mask(Duration::from_millis(33)) < 0.59, "smoothed");
+        assert_eq!(second_mask(MASK_MAX_AGE + Duration::from_secs(1)), 0.6);
+    }
+
+    #[test]
+    fn a_stopped_camera_cannot_put_its_cutout_back() {
+        let mut frame = I420Buffer::new(64, 36);
+        let cutout = Cutout::from_camera(&mut frame, &Mask::filled(16, 9, 1.)).map(Arc::new);
+        assert!(cutout.is_some());
+        let settings = BlurSettings::default();
+        let camera = settings.camera();
+        settings.publish_cutout(camera, cutout.clone());
+        assert!(settings.cutout().is_some());
+        settings.end_camera();
+        assert!(settings.cutout().is_none());
+        settings.publish_cutout(camera, cutout.clone());
+        assert!(settings.cutout().is_none());
+        settings.publish_cutout(settings.camera(), cutout);
+        assert!(settings.cutout().is_some());
     }
 
     struct SlowSegmenter {

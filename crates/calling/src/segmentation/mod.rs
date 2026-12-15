@@ -189,11 +189,15 @@ impl LadderSegmenter {
         let behind =
             self.timings.len() == TIMING_WINDOW && median(self.timings.iter().copied()) > BEHIND;
         if behind && self.active > 0 {
-            self.runners[self.active] = None;
-            self.active -= 1;
-            self.next_probe = self.rungs.len();
-            self.timings.clear();
+            self.step_down();
         }
+    }
+
+    fn step_down(&mut self) {
+        self.runners[self.active] = None;
+        self.active -= 1;
+        self.next_probe = self.rungs.len();
+        self.timings.clear();
     }
 }
 
@@ -215,9 +219,16 @@ impl MaskInference for LadderSegmenter {
             .as_mut()
             .ok_or_else(|| Error::Webrtc("segmentation: runner missing".into()))?;
         let started = Instant::now();
-        let output = runner
-            .run(input)
-            .map_err(|error| Error::Webrtc(format!("segmentation: {error}")))?;
+        let output = match runner.run(input) {
+            Ok(output) => output,
+            Err(error) => {
+                // A lost GPU stays lost; the first model runs without it.
+                if self.active > 0 {
+                    self.step_down();
+                }
+                return Err(Error::Webrtc(format!("segmentation: {error}")));
+            }
+        };
         let elapsed = started.elapsed();
         self.served += 1;
         if self.active > 0 {
@@ -238,14 +249,23 @@ fn on_battery() -> bool {
 
 #[cfg(not(windows))]
 fn on_battery() -> bool {
-    std::fs::read_dir("/sys/class/power_supply")
+    on_battery_in(std::path::Path::new("/sys/class/power_supply"))
+}
+
+#[cfg(not(windows))]
+fn on_battery_in(supplies: &std::path::Path) -> bool {
+    std::fs::read_dir(supplies)
         .into_iter()
         .flatten()
         .flatten()
         .any(|supply| {
             let read =
                 |name: &str| std::fs::read_to_string(supply.path().join(name)).unwrap_or_default();
-            read("type").trim() == "Battery" && read("status").trim() == "Discharging"
+            // Wireless peripherals also report discharging batteries. Some laptop
+            // batteries have no scope attribute, so only exclude explicit devices.
+            read("type").trim() == "Battery"
+                && read("scope").trim() != "Device"
+                && read("status").trim() == "Discharging"
         })
 }
 
@@ -304,6 +324,22 @@ mod tests {
         assert!(ladder.runners[1].is_none());
     }
 
+    #[test]
+    fn a_model_that_fails_hands_over_to_the_first_one() {
+        struct Broken;
+        impl Runner for Broken {
+            fn run(&mut self, _input: Vec<f32>) -> std::result::Result<Vec<f32>, String> {
+                Err("device removed".into())
+            }
+        }
+        let mut ladder = ladder([Duration::ZERO, Duration::ZERO]);
+        ladder.runners[1] = Some(Box::new(Broken));
+        ladder.active = 1;
+        ladder.next_probe = 2;
+        assert!(ladder.infer(frame()).is_err());
+        assert_eq!(ladder.infer(frame()).unwrap().width, MEDIAPIPE.width);
+    }
+
     fn finished_probe(ladder: &mut LadderSegmenter, typical: Duration) {
         ladder.runners[1] = None;
         let handle = std::thread::spawn(move || {
@@ -343,6 +379,28 @@ mod tests {
             assert_eq!(ladder.active() == MODNET_SMALL, climbs);
             assert_eq!(ladder.accelerated(), climbs);
         }
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_wireless_peripheral_does_not_put_the_camera_in_battery_mode() {
+        let supplies = tempfile::tempdir().unwrap();
+        let battery = |name: &str| {
+            let path = supplies.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("type"), "Battery\n").unwrap();
+            std::fs::write(path.join("status"), "Discharging\n").unwrap();
+            path
+        };
+        std::fs::write(battery("mouse").join("scope"), "Device\n").unwrap();
+        assert!(!on_battery_in(supplies.path()));
+
+        let laptop = battery("BAT0");
+        assert!(on_battery_in(supplies.path()));
+        std::fs::write(laptop.join("scope"), "System\n").unwrap();
+        assert!(on_battery_in(supplies.path()));
+        std::fs::write(laptop.join("status"), "Charging\n").unwrap();
+        assert!(!on_battery_in(supplies.path()));
     }
 
     #[test]

@@ -63,18 +63,18 @@ use crate::mic_processing::MicSettings;
 use crate::mute::{MuteCommand, MuteEffect, sync_server_mute};
 use crate::notices::{
     ADMIT_ALL_FAILED_NOTICE, ADMIT_FAILED_NOTICE, ATTENDEE_SETTINGS_FAILED_NOTICE,
-    BACKGROUND_IMAGE_FAILED_NOTICE, CALL_TRANSFERRED_NOTICE, CAMERA_RESTART_NOTICE,
-    CAMERA_SETTING_FAILED_NOTICE, CAMERA_START_NOTICE, CAPTION_LANGUAGE_FAILED_NOTICE,
-    CAPTIONS_JOIN_FAILED_NOTICE, CAPTIONS_START_FAILED_NOTICE, CHANGE_ROLE_FAILED_NOTICE,
-    CHANGE_RUNNING_NOTICE, CONFIRM_RECORDING_FAILED_NOTICE, CONSENT_FIRST_NOTICE,
-    DENY_FAILED_NOTICE, ECHO_TEST_FAILED_NOTICE, HOLD_CHANGE_FAILED_NOTICE, HOLD_FAILED_NOTICE,
-    INVITE_PERSON_FAILED_NOTICE, LOWER_ALL_HANDS_FAILED_NOTICE, LOWER_HAND_FAILED_NOTICE,
-    LOWER_THAT_HAND_FAILED_NOTICE, MEETING_LOCK_FAILED_NOTICE, MIC_SETTING_FAILED_NOTICE,
-    MUTE_ALL_FAILED_NOTICE, MUTE_PARTICIPANT_FAILED_NOTICE, NOT_CONNECTED_FOR_VIDEO,
-    ON_HOLD_NOTICE, RAISE_HAND_FAILED_NOTICE, REACTION_FAILED_NOTICE, RECORDING_JOIN_FAILED_NOTICE,
-    RECORDING_NOT_STARTED_NOTICE, RECORDING_START_FAILED_NOTICE, RECORDING_STOP_FAILED_NOTICE,
-    REMOVE_PARTICIPANT_FAILED_NOTICE, RESUME_FAILED_NOTICE, SHARE_QUEUED_NOTICE,
-    SHARE_REFUSED_NOTICE, SHARING_START_NOTICE, SPOTLIGHT_FAILED_NOTICE,
+    BACKGROUND_IMAGE_FAILED_NOTICE, CALL_TRANSFERRED_NOTICE, CAMERA_EFFECTS_FAILED_NOTICE,
+    CAMERA_RESTART_NOTICE, CAMERA_SETTING_FAILED_NOTICE, CAMERA_START_NOTICE,
+    CAPTION_LANGUAGE_FAILED_NOTICE, CAPTIONS_JOIN_FAILED_NOTICE, CAPTIONS_START_FAILED_NOTICE,
+    CHANGE_ROLE_FAILED_NOTICE, CHANGE_RUNNING_NOTICE, CONFIRM_RECORDING_FAILED_NOTICE,
+    CONSENT_FIRST_NOTICE, DENY_FAILED_NOTICE, ECHO_TEST_FAILED_NOTICE, HOLD_CHANGE_FAILED_NOTICE,
+    HOLD_FAILED_NOTICE, INVITE_PERSON_FAILED_NOTICE, LOWER_ALL_HANDS_FAILED_NOTICE,
+    LOWER_HAND_FAILED_NOTICE, LOWER_THAT_HAND_FAILED_NOTICE, MEETING_LOCK_FAILED_NOTICE,
+    MIC_SETTING_FAILED_NOTICE, MUTE_ALL_FAILED_NOTICE, MUTE_PARTICIPANT_FAILED_NOTICE,
+    NOT_CONNECTED_FOR_VIDEO, ON_HOLD_NOTICE, RAISE_HAND_FAILED_NOTICE, REACTION_FAILED_NOTICE,
+    RECORDING_JOIN_FAILED_NOTICE, RECORDING_NOT_STARTED_NOTICE, RECORDING_START_FAILED_NOTICE,
+    RECORDING_STOP_FAILED_NOTICE, REMOVE_PARTICIPANT_FAILED_NOTICE, RESUME_FAILED_NOTICE,
+    SHARE_QUEUED_NOTICE, SHARE_REFUSED_NOTICE, SHARING_START_NOTICE, SPOTLIGHT_FAILED_NOTICE,
     STOP_SPOTLIGHT_FAILED_NOTICE, TRANSFER_CALL_FAILED_NOTICE, TRANSFER_FAILED_NOTICE,
     TRANSFER_NOT_ALLOWED_NOTICE, TRANSFERRING_NOTICE, VIDEO_FAILED_NOTICE,
     WHITEBOARD_OPEN_FAILED_NOTICE, WHITEBOARDS_MEETINGS_ONLY_NOTICE, notice_with_detail,
@@ -127,8 +127,6 @@ const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
 const OUTGOING_TIMEOUT: Duration = Duration::from_secs(90);
 const BROKER_IDLE_WAIT: Duration = Duration::from_millis(500);
 const BROKER_RETRY_WAIT: Duration = Duration::from_secs(3);
-const CAMERA_EFFECTS_FAILED_NOTICE: &str =
-    "Background effects could not start, your camera is sent without them";
 const SETUP_STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const DIRECT_OUTGOING_TIMEOUT: Duration = Duration::from_secs(185);
 const FAR_FUTURE: Duration = Duration::from_secs(60 * 60 * 24 * 365);
@@ -390,6 +388,7 @@ pub async fn run_test_call(
 ) -> Result<CallReport> {
     let config = EngineConfig {
         ringable: false,
+        wait_for_background: false,
         routing: options.routing.clone(),
         relay_host: options.relay_host.clone(),
         trace: options.trace,
@@ -615,7 +614,9 @@ async fn drive(
             Some(event) = next_peer_event(&mut session.next) => DriveWake::NextPeer(event),
             command = control.recv() => DriveWake::Command(command),
             opened = session.mic.opened() => DriveWake::MicrophoneOpened(opened),
-            _ = session.stats_tick.tick(), if remote_set => DriveWake::Stats,
+            _ = session.stats_tick.tick() => {
+                if remote_set { DriveWake::Stats } else { DriveWake::Ringing }
+            }
             Some(device_id) = session.device_changes.recv() => DriveWake::Device(device_id),
             _ = sleep_until(device_deadline.unwrap_or_else(far_future)), if device_deadline.is_some() => {
                 DriveWake::DeviceSettle
@@ -721,6 +722,10 @@ async fn drive(
             }
             DriveWake::MicrophoneOpened(opened) => {
                 session.mic.note_opened(&opened, timeline);
+                setup::DriveStep::Stay
+            }
+            DriveWake::Ringing => {
+                media_ticks::report_effects_failure(&session, timeline, control);
                 setup::DriveStep::Stay
             }
             DriveWake::Stats => {
@@ -904,6 +909,8 @@ enum DriveWake {
     Command(Option<CallCommand>),
     MicrophoneOpened(Result<Duration>),
     Stats,
+    /// A tick before the others answered; the own camera already runs.
+    Ringing,
     Device(Option<String>),
     DeviceSettle,
     RestartIce,

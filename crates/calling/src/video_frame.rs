@@ -77,6 +77,7 @@ impl VideoPicture {
 pub struct VideoHub {
     frames: Mutex<HashMap<VideoKey, Arc<VideoPicture>>>,
     pending: AtomicBool,
+    background_chosen: Arc<AtomicBool>,
     notify: UnboundedSender<CallUpdate>,
 }
 
@@ -85,8 +86,18 @@ impl VideoHub {
         Arc::new(VideoHub {
             frames: Mutex::default(),
             pending: AtomicBool::new(false),
+            background_chosen: Arc::default(),
             notify,
         })
+    }
+
+    /// Covers the camera at once. The command with the choice can wait behind others for seconds.
+    pub fn set_background_chosen(&self, chosen: bool) {
+        self.background_chosen.store(chosen, Ordering::SeqCst);
+    }
+
+    pub(crate) fn background_chosen(&self) -> Arc<AtomicBool> {
+        self.background_chosen.clone()
     }
 
     pub fn publish(&self, key: VideoKey, picture: VideoPicture) {
