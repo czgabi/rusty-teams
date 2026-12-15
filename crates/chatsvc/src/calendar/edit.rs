@@ -248,6 +248,9 @@ fn occurrence_day(occurrence_id: &str) -> Option<NaiveDate> {
 fn own_changes(entry: &Value) -> Option<Vec<NaiveDate>> {
     let cancelled = entry.get("cancelledOccurrences")?.as_array()?;
     let changed = entry.get("exceptionOccurrences")?.as_array()?;
+    if entry.get("exceptionOccurrences@odata.nextLink").is_some() {
+        return None;
+    }
     let mut days = cancelled
         .iter()
         .map(|id| occurrence_day(id.as_str()?))
@@ -369,20 +372,43 @@ impl<T: CardTransport> Calendar<T> {
 
     /// The event `wanted` means, when Graph does not know the id the calendar has for it.
     async fn looked_up(&self, wanted: &WantedEvent) -> Result<SeenEvent> {
-        let id = match (wanted.occurrence_start, &wanted.series_master_id) {
-            (Some(start), Some(master)) => self.occurrence_id(master, start).await?,
-            (start, _) => {
-                let uid = wanted.ical_uid.as_deref().ok_or_else(|| {
-                    Error::UnexpectedAnswer("the event is not in the Outlook calendar".to_owned())
-                })?;
-                let found = self.graph_event_id(uid).await?;
-                match start {
-                    Some(start) => self.occurrence_id(&found, start).await?,
-                    None => found,
-                }
+        if let (Some(start), Some(master)) = (wanted.occurrence_start, &wanted.series_master_id) {
+            match self.occurrence_id(master, start).await {
+                Ok(id) => return self.seen_event(&id).await,
+                // The series id comes from the same list, so Graph may not know it either.
+                Err(Error::Session(session::Error::Api {
+                    status: NOT_FOUND, ..
+                })) if wanted.ical_uid.is_some() => {}
+                Err(error) => return Err(error),
             }
+        }
+        let uid = wanted.ical_uid.as_deref().ok_or_else(|| {
+            Error::UnexpectedAnswer("the event is not in the Outlook calendar".to_owned())
+        })?;
+        let found = self.graph_event_id(uid).await?;
+        let id = match wanted.occurrence_start {
+            Some(start) => self.occurrence_id(&found, start).await?,
+            None => found,
         };
         self.seen_event(&id).await
+    }
+
+    async fn own_changes(&self, master_id: &str) -> Result<Option<Vec<NaiveDate>>> {
+        let url = format!("{}?{OWN_CHANGES_QUERY}", event_item_url(master_id));
+        Ok(own_changes(&self.get_graph(url, None).await?))
+    }
+
+    /// Whether the days the user was told a new series time can reset are still all there are.
+    async fn same_own_changes(&self, master: &SeenEvent) -> std::result::Result<(), SaveError> {
+        if master.own_changes.is_none() {
+            return Ok(());
+        }
+        let current = self.own_changes(&master.id).await.map_err(refused)?;
+        if current == master.own_changes {
+            Ok(())
+        } else {
+            Err(SaveError::Changed)
+        }
     }
 
     /// The event as it is now and, for an occurrence, its series.
@@ -405,12 +431,8 @@ impl<T: CardTransport> Calendar<T> {
                         "the series id is not a series".to_owned(),
                     ));
                 }
-                let url = format!("{}?{OWN_CHANGES_QUERY}", event_item_url(master_id));
-                // Without it the dialog warns in general instead of naming the days.
-                master.own_changes = match self.get_graph(url, None).await {
-                    Ok(entry) => own_changes(&entry),
-                    Err(_) => None,
-                };
+                // Without them the dialog warns in general instead of naming the days.
+                master.own_changes = self.own_changes(master_id).await.unwrap_or(None);
                 Some(master)
             }
             // A change of this id would reach every occurrence without asking.
@@ -506,6 +528,7 @@ impl<T: CardTransport> Calendar<T> {
         }
         self.unchanged(seen).await?;
         let current = self.unchanged(master).await?;
+        self.same_own_changes(master).await?;
         let patch = self.series_time_patch(seen, &current, start, end).await?;
         self.write(&current, patch).await
     }
@@ -566,6 +589,7 @@ impl<T: CardTransport> Calendar<T> {
                     if reference.id != seen.id {
                         self.unchanged(reference).await?;
                     }
+                    self.same_own_changes(seen).await?;
                     let times = self
                         .series_time_patch(reference, &current, edited.start, edited.end)
                         .await?;

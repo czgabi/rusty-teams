@@ -643,7 +643,11 @@ impl CalendarView {
                     }
                     // Another button calls the drag off instead of opening a menu over it.
                     let cancelled = interrupted
-                        .update(cx, |view, cx| view.cancel_event_drag(window, cx))
+                        .update(cx, |view, cx| {
+                            let cancelled = view.cancel_event_drag(window, cx);
+                            view.held_event = None;
+                            cancelled
+                        })
                         .unwrap_or(false);
                     if cancelled {
                         cx.stop_propagation();

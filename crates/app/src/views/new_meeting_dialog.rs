@@ -422,7 +422,7 @@ fn open_meeting_form(
     }
     let first_field = form.read(cx).title.clone();
     window.open_dialog(cx, move |dialog: Dialog, _, cx| {
-        let submit_form = form.clone();
+        let (submit_form, cancelled) = (form.clone(), form.clone());
         let (sending, stale) = (form.read(cx).sending, form.read(cx).stale);
         let has_people = !form.read(cx).people.read(cx).chips().is_empty()
             || form
@@ -440,6 +440,7 @@ fn open_meeting_form(
             .child(
                 Button::new("meeting-cancel")
                     .label(tr("common.cancel"))
+                    .disabled(sending)
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
             .child(
@@ -460,6 +461,10 @@ fn open_meeting_form(
             .w(px(DIALOG_WIDTH))
             .child(form.clone())
             .footer(footer)
+            // Closed while sending, the form could not show how the save ended.
+            .close_button(!sending)
+            .overlay_closable(!sending)
+            .on_cancel(move |_, _, cx| !cancelled.read(cx).sending)
             // The default closes the dialog on Enter and drops what was typed.
             .on_ok(|_, _, _| false)
     });

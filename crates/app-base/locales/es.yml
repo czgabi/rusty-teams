@@ -550,7 +550,7 @@ calls:
     update_goes_out: "Todas las personas invitadas reciben una actualización."
     series_days_stay: "Los días de la serie no cambian."
     series_reset: "Una hora nueva puede restablecer los eventos modificados o eliminados por separado."
-    series_reset_days: "Estos días se cambiaron o eliminaron por separado y pueden volver a la serie: %{dates}"
+    series_reset_days: "Una hora nueva puede restablecer los días que se cambiaron o eliminaron por separado: %{dates}"
     series_in_utc: "Esta serie está guardada en UTC. Su hora se desplaza una hora con el cambio de hora."
     err_series_form: "Esta serie solo se puede editar en Outlook."
     err_changed: "Este evento ha cambiado desde que se cargó el calendario. No se ha guardado nada. Inténtalo de nuevo con la versión actual."

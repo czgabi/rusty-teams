@@ -735,7 +735,7 @@ calls:
     update_goes_out: "Alle Eingeladenen erhalten ein Update."
     series_days_stay: "Die Tage der Serie bleiben gleich."
     series_reset: "Eine neue Zeit kann einzeln geänderte oder gelöschte Termine zurücksetzen."
-    series_reset_days: "Diese Tage wurden einzeln geändert oder gelöscht und können auf die Serie zurückgesetzt werden: %{dates}"
+    series_reset_days: "Eine neue Uhrzeit kann einzeln geänderte oder gelöschte Tage auf die Serie zurücksetzen: %{dates}"
     series_in_utc: "Diese Serie ist in UTC gespeichert. Ihre Uhrzeit verschiebt sich bei der Zeitumstellung um eine Stunde."
     err_series_form: "Diese Serie lässt sich nur in Outlook bearbeiten."
     err_changed: "Dieser Termin wurde geändert, seit der Kalender geladen wurde. Es wurde nichts gespeichert. Versuchen Sie es mit dem aktuellen Stand noch einmal."

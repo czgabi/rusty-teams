@@ -29,7 +29,7 @@ date: 2026-12-15
 ## Consequences
 
 - No "this and all following": Graph has no such call. It takes ending the old series and creating a new one, with a new join link and new invitations.
-- A save costs two to six small reads.
+- A series time change costs up to eight small reads, the opening of the dialog included.
 - A series already stored in UTC keeps its UTC hour. The dialog says so; only Outlook can give it another zone.
 - A single event whose time changes is still written in UTC, as in ADR 0044.
 - The grid draws a week with one UTC offset ([ADR 0023](0023-calendar-slot-selection-for-new-meetings.md)), so a drag across a daylight saving switch lands an hour off. The dialog shows the time that gets saved.

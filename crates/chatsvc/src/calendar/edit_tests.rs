@@ -672,3 +672,48 @@ async fn a_text_changed_elsewhere_only_blocks_an_edit_of_the_text() {
         assert_eq!(result, expected);
     }
 }
+
+#[tokio::test]
+async fn a_day_changed_after_the_warning_stops_a_new_series_time() {
+    let mut warned = seen(master());
+    warned.own_changes = Some(vec![]);
+    let changes = json!({
+        "cancelledOccurrences": ["OID.master.2026-12-24"],
+        "exceptionOccurrences": [],
+    });
+    let calendar = calendar(vec![(200, occurrence()), (200, master()), (200, changes)]);
+    let result = calendar
+        .change_series_time(
+            &seen(occurrence()),
+            &warned,
+            utc(12, 15, 7, 30),
+            utc(12, 15, 8, 0),
+        )
+        .await;
+    assert_eq!(result, Err(SaveError::Changed));
+    assert!(patches(&calendar).is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_occurrence_is_looked_up_in_its_series_first() {
+    let instances = json!({"value": [occurrence()]});
+    let calendar = calendar(vec![
+        (404, json!({})),
+        (200, instances),
+        (200, occurrence()),
+        (200, master()),
+        (200, json!({})),
+    ]);
+    let (event, series) = calendar
+        .event_for_edit(&WantedEvent {
+            series_master_id: Some("master".into()),
+            occurrence_start: Some(utc(12, 15, 7, 30)),
+            ..wanted("list-id", Some("uid-1"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(event.id, "occurrence");
+    assert_eq!(series.unwrap().own_changes, None);
+    let sent = calendar.transport.sent.lock().unwrap();
+    assert!(sent[1].url.contains("/events/master/instances?"));
+}

@@ -160,9 +160,11 @@ fn is_own(event: &CalendarEvent, own_email: &str) -> bool {
 /// The form shows one day with a start and an end time, so all-day and multi-day meetings stay
 /// read-only here.
 pub fn can_edit(event: &CalendarEvent, own_email: &str, zone: &impl TimeZone) -> bool {
-    is_own(event, own_email)
-        && event.start.with_timezone(zone).date_naive()
-            == event.end.with_timezone(zone).date_naive()
+    is_own(event, own_email) && starts_and_ends_on_one_day(event, zone)
+}
+
+pub fn starts_and_ends_on_one_day(event: &CalendarEvent, zone: &impl TimeZone) -> bool {
+    event.start.with_timezone(zone).date_naive() == event.end.with_timezone(zone).date_naive()
 }
 
 /// Whether the event can be moved on the hour grid. One that other calendars show too stays: the

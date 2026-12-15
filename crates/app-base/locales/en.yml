@@ -735,7 +735,7 @@ calls:
     update_goes_out: "Everyone invited gets an update."
     series_days_stay: "The days of the series stay the same."
     series_reset: "A new time can reset events that were changed or deleted on their own."
-    series_reset_days: "These days were changed or deleted on their own and can go back to the series: %{dates}"
+    series_reset_days: "A new time can reset the days that were changed or deleted on their own: %{dates}"
     series_in_utc: "This series is stored in UTC. Its time shifts by an hour when the clocks change."
     err_series_form: "This series can only be edited in Outlook."
     err_changed: "This event has changed since the calendar was loaded. Nothing was saved. Try again with the current version."

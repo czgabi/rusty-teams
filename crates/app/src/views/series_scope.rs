@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use super::new_meeting_dialog::open_edit_meeting;
 use crate::app_state::AppState;
-use crate::call::{EditScope, EditSubject, LoadedEdit, can_edit};
+use crate::call::{EditScope, EditSubject, LoadedEdit, starts_and_ends_on_one_day};
 use crate::i18n::{tr, tr_with};
 use crate::theme;
 
@@ -155,8 +155,8 @@ fn open_form(
     cx: &mut App,
 ) {
     let subject = loaded.subject(scope);
-    // The event may have become an all-day or longer one since the calendar was loaded.
-    if can_edit(&subject.event, &state.read(cx).own_email, &Local) {
+    // The server has confirmed the organizer, but the event may have become a longer one.
+    if starts_and_ends_on_one_day(&subject.event, &Local) {
         open_edit_meeting(state, loaded, scope, window, cx);
     } else {
         let key = match scope {
