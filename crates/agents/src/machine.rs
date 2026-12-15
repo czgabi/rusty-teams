@@ -463,13 +463,15 @@ mod tests {
         let mut linux = wsl_settings();
         linux.actions[1].working_dir = "/home/me/repo".to_owned();
         assert!(!linux.acts_without_asking("claude"));
+        let mut below_home = wsl_settings();
+        below_home.actions[1].working_dir = "~/repo".to_owned();
         let mut home = wsl_settings();
         home.actions[1].working_dir = "~".to_owned();
         assert!(home.acts_without_asking("claude"));
         let mut auto = wsl_settings();
         auto.actions[0].extra_args = "--permission-mode auto".to_owned();
         assert!(auto.acts_without_asking("claude"));
-        for mut settings in [free, linux, home, auto] {
+        for mut settings in [free, linux, below_home, home, auto] {
             let before = settings.clone();
             assert!(!machine.move_presets_to_windows(&mut settings));
             assert_eq!(settings, before);

@@ -1334,12 +1334,14 @@ impl AppShell {
     }
 
     fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.lightbox {
-            Some(lightbox) => {
-                let handle = lightbox.focus_handle(cx);
-                window.focus(&handle, cx)
-            }
-            None => window.focus(&self.focus_handle, cx),
+        if let Some(lightbox) = &self.lightbox {
+            let handle = lightbox.focus_handle(cx);
+            window.focus(&handle, cx)
+        } else if let Some(dialog) = &self.agent_dialog {
+            // Its own button can open the settings on top of it.
+            dialog.update(cx, |dialog, cx| dialog.take_focus(window, cx));
+        } else {
+            window.focus(&self.focus_handle, cx)
         }
     }
 

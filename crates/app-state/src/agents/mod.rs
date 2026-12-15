@@ -159,7 +159,8 @@ pub fn delegate(request: StartRequest, cx: &mut App) {
     let allowed = mcp_bridge::chat_allowed(&request.conversation_id, cx);
     // The dialog says why the agent cannot run and how to fix it.
     let cannot_run = runs.read(cx).problem(&action.agent_id).is_some();
-    if cannot_run || needs_dialog(&action, allowed) {
+    let first_on_windows = runs.read(cx).first_run_on_windows(&action.agent_id);
+    if cannot_run || first_on_windows || needs_dialog(&action, allowed) {
         runs.update(cx, |_, cx| cx.emit(AgentRunsEvent::StartRequested(request)));
     } else {
         start_run(

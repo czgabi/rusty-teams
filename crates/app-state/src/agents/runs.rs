@@ -651,6 +651,21 @@ impl AgentRuns {
         Some((self.machine.problem(agent)?, self.machine.fix(agent)))
     }
 
+    /// True until a WSL preset that moved to Windows has run there once. The move can happen by
+    /// itself, and only the dialog says that the agent now works with the user's Windows files.
+    pub fn first_run_on_windows(&self, agent_id: &str) -> bool {
+        let presets = [AgentProfile::claude_wsl(), AgentProfile::copilot_wsl()];
+        cfg!(windows)
+            && presets.iter().any(|preset| preset.id == agent_id)
+            && self.settings.agents.iter().any(|agent| {
+                agent.id == agent_id && agent.is_command() && agent.environment == Environment::Host
+            })
+            && !self
+                .runs
+                .iter()
+                .any(|run| run.agent_id == agent_id && run.environment == Some(Environment::Host))
+    }
+
     /// The agents the actions use that cannot run here, each once.
     pub fn blocked_agents(&self) -> Vec<String> {
         let mut blocked: Vec<String> = Vec::new();

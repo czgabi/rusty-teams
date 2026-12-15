@@ -171,6 +171,11 @@ impl StartDialog {
         dialog
     }
 
+    /// Escape and Ctrl+Enter work only while the focus is in the dialog.
+    pub fn take_focus(&self, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     /// Takes over the agent of the action, also when it moves from WSL to Windows while the
     /// dialog is open: its sessions are in another place then.
     fn follow_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,10 +286,10 @@ impl StartDialog {
                     &loaded.sessions_dir,
                     &known_session_ids,
                     Utc::now(),
+                    can_deliver,
                 );
                 attach_inboxes(&mut this.run_sessions, &loaded);
                 keep_reachable(&mut this.run_sessions, can_deliver);
-                keep_reachable(&mut this.external_sessions, can_deliver);
                 cx.notify();
             })
             .ok();

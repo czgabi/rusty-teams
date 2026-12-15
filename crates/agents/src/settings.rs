@@ -142,7 +142,8 @@ impl AgentSettings {
                 .any(|action| skips(&action.extra_args) || action.edits_in_home(&agent.command))
     }
 
-    /// True when every action of the agent can run on Windows just as the app set it up.
+    /// True when every action of the agent can run on Windows just as the app set it up. A folder
+    /// below `~` is another one there, except for the app's own.
     pub(crate) fn actions_fit_windows(&self, agent_id: &str) -> bool {
         self.actions
             .iter()
@@ -151,6 +152,8 @@ impl AgentSettings {
                 action.has_default_rights()
                     && !action.edits_in_home("")
                     && windows_path(&action.working_dir).is_some()
+                    && (!action.working_dir.starts_with('~')
+                        || action.working_dir.starts_with("~/.rusty-teams/"))
             })
     }
 

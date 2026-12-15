@@ -93,6 +93,7 @@ pub fn merged_options(
     sessions_dir: &Path,
     known_session_ids: &HashSet<String>,
     now: DateTime<Utc>,
+    can_deliver: bool,
 ) -> Vec<SessionOption> {
     let mut seen = known_session_ids.clone();
     let mut entries: Vec<(SessionOption, i64)> = Vec::new();
@@ -152,6 +153,8 @@ pub fn merged_options(
             session.last_activity_millis,
         ));
     }
+    // Before the limit, so they do not push out the ones that can be used.
+    entries.retain(|(option, _)| can_deliver || option.inbox.is_none());
     entries.sort_by(|left, right| {
         right
             .0
@@ -367,6 +370,7 @@ mod tests {
             Path::new("/sessions"),
             &HashSet::new(),
             Utc::now(),
+            true,
         );
         assert_eq!(ids(&options), ["live", "registry-only", "new", "old"]);
         assert!(options[0].running && options[0].inbox.is_some());
@@ -389,10 +393,23 @@ mod tests {
             Path::new("/sessions"),
             &known,
             Utc::now(),
+            true,
         );
         assert_eq!(options.len(), SESSION_LIMIT);
         assert_eq!(options[0].session_id, "s13");
         assert!(!ids(&options).contains(&"live"));
+        let open: Vec<RunningSession> = (0..SESSION_LIMIT)
+            .map(|index| running(&format!("open{index}")))
+            .collect();
+        let unreachable = merged_options(
+            &sessions,
+            &open,
+            Path::new("/sessions"),
+            &known,
+            Utc::now(),
+            false,
+        );
+        assert_eq!(ids(&unreachable), ids(&options));
     }
 
     #[test]
