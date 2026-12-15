@@ -374,7 +374,8 @@ mod tests {
     use gpui_kit::{KeyContext, Keystroke, TestAppContext};
 
     use super::{
-        BACK_LABEL, FORWARD_LABEL, Group, SHORTCUTS, Scope, Shortcut, display_keys, shortcuts_in,
+        BACK_LABEL, FORWARD_LABEL, Group, SHORTCUTS, Scope, Shortcut, display_keys, label_text,
+        shortcuts_in,
     };
     use crate::views::shell::bind_keys;
 
@@ -391,6 +392,15 @@ mod tests {
                 .first()
                 .map(|binding| binding.action().name().to_owned())
         })
+    }
+
+    #[test]
+    fn every_shortcut_has_its_label_text() {
+        let _guard = crate::i18n::locale_test_lock();
+        app_base::ui_locale::apply_locale("en");
+        for shortcut in SHORTCUTS {
+            assert_eq!(label_text(shortcut.label), shortcut.label);
+        }
     }
 
     fn registered(cx: &mut TestAppContext) {

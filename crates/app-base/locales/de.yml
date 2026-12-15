@@ -1220,8 +1220,8 @@ agents:
     show: Anzeigen
   run:
     open_session: Sitzung öffnen
-    failed: Fehler
-    log: Log
+    failed: Fehlgeschlagen
+    log: Protokoll
     stopped: Gestoppt
     no_output: Keine Ausgabe
     no_steps: Noch keine Schritte
@@ -1492,6 +1492,8 @@ shortcuts:
     filter_chat_list_by_unread_chats_only: "Chatliste nur nach ungelesenen Chats filtern"
     find_in_chat: "Im Chat suchen"
     full_screen: "Vollbild"
+    go_back: "Zurück"
+    go_forward: "Vorwärts"
     go_to_a_specific_chat_or_channel: "Zu einem bestimmten Chat oder Kanal wechseln"
     go_to_compose_box: "Zum Eingabefeld wechseln"
     go_to_next_unread_conversation: "Zum nächsten ungelesenen Chat wechseln"
@@ -1523,12 +1525,17 @@ shortcuts:
     previous_chat_or_channel: "Vorheriger Chat oder Kanal"
     quote: "Zitat"
     raise_or_lower_hand: "Hand heben oder senken"
+    refresh_chats_and_updates: "Chats und Updates aktualisieren"
     remove_all_filters_in_the_chat_list: "Alle Filter in der Chatliste entfernen"
     reply_to_the_last_message: "Auf die letzte Nachricht antworten"
     reply_to_the_message_under_the_pointer: "Auf die Nachricht unter dem Mauszeiger antworten"
     reset_zoom_level: "Zoomstufe zurücksetzen"
     reset_zoom_on_shared_content: "Zoom für freigegebene Inhalte zurücksetzen"
     schedule_send: "Senden planen"
+    scroll_messages_down_one_page: "Nachrichten eine Seite nach unten scrollen"
+    scroll_messages_to_the_bottom: "Zum Ende der Nachrichten scrollen"
+    scroll_messages_to_the_top: "Zum Anfang der Nachrichten scrollen"
+    scroll_messages_up_one_page: "Nachrichten eine Seite nach oben scrollen"
     search_and_switch_chats: "Chats suchen und wechseln"
     send_expanded_compose_box: "Senden (erweitertes Eingabefeld)"
     set_presence_status_to_available: "Anwesenheitsstatus auf „Verfügbar“ setzen"

@@ -81,7 +81,7 @@ fn raised_button(id: &'static str, label: String) -> Stateful<Div> {
         .h(px(32.))
         .px(px(12.))
         .items_center()
-        .rounded(px(8.))
+        .rounded(theme::radius(8.))
         .cursor_pointer()
         .bg(theme::surface_raised())
         .hover(|button| button.bg(theme::popup_hover()))

@@ -879,12 +879,8 @@ impl AppShell {
         self.state.update(cx, |state, cx| {
             if !message_id.is_empty() {
                 state.jump_to_message(selection, message_id, cx);
-            } else if state.selection.as_ref() == Some(&selection) {
-                // Conversation already open — still emit so the view scrolls/refreshes.
-                cx.emit(crate::app_state::AppEvent::Selection);
-                cx.notify();
             } else {
-                state.select(selection, cx);
+                state.select_or_refresh(selection, cx);
             }
         });
         true

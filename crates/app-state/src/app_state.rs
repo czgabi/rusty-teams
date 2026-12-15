@@ -1855,6 +1855,17 @@ impl AppState {
         cx.notify();
     }
 
+    /// [`Self::select`] for a click on a notification: a conversation that is already open comes out
+    /// from under whatever covers it, and its view scrolls and refreshes.
+    pub fn select_or_refresh(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        let already_open = !self.new_chat && self.selection.as_ref() == Some(&selection);
+        self.select(selection, cx);
+        if already_open {
+            cx.emit(AppEvent::Selection);
+            cx.notify();
+        }
+    }
+
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.cancel_prejoin(cx);
         self.call_end = None;
