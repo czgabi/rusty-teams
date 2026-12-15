@@ -47,8 +47,11 @@ pub(super) fn agent_toast_content(
     let (open_chat_center, follow_up_center, close_center) =
         (center.clone(), center.clone(), center.clone());
     let follow_up_label = match agent.kind {
-        AgentToastKind::Run { failed: true, .. } => Some(tr("agents.run.retry")),
-        AgentToastKind::Run { .. } => Some(tr("agents.run.open_session")),
+        AgentToastKind::Run { failed: true, .. } => Some(tr("common.retry")),
+        AgentToastKind::Run { ref session_id, .. } if !session_id.is_empty() => {
+            Some(tr("agents.run.open_session"))
+        }
+        AgentToastKind::Run { .. } => None,
         AgentToastKind::Proposal { .. } => None,
     };
     let open_label = match agent.kind {

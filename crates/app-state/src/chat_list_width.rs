@@ -1,5 +1,5 @@
 //! The width of the chat list column, dragged by the user. Our own setting, the same in every
-//! org: kept in the app-wide settings file (ADR 0035), or in the org's local database when there
+//! org: kept in the app-wide settings file (ADR 0043), or in the org's local database when there
 //! is none (demo, `--database`).
 
 use std::path::Path;

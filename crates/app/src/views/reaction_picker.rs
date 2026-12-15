@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use gpui_kit::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 
-use super::customize_reactions::{CUSTOMIZE_TOOLTIP, open_customize_reactions};
+use super::customize_reactions::open_customize_reactions;
 use super::skin_tone_choices::{tone_badge, tone_choices};
 use super::widgets::icon;
 use crate::app_state::AppState;
@@ -84,7 +85,7 @@ impl ReactionPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search emoji"));
+        let input = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&input, window, Self::on_input_event);
         ReactionPicker {
             app,
@@ -134,6 +135,7 @@ impl ReactionPicker {
         self.query.clear();
         self.input.update(cx, |state, cx| {
             state.set_value("", window, cx);
+            state.set_placeholder(tr("fun_picker.search_emoji"), window, cx);
             state.focus(window, cx);
         });
         cx.notify();
@@ -239,7 +241,9 @@ impl ReactionPicker {
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::popup_hover()))
                 .child(icon(IconName::Settings, 16., theme::text_soft()))
-                .tooltip(|window, cx| Tooltip::new(CUSTOMIZE_TOOLTIP).build(window, cx))
+                .tooltip(|window, cx| {
+                    Tooltip::new(tr("reactions.customize_tooltip")).build(window, cx)
+                })
                 .on_click(cx.listener(|this, _, window, cx| this.open_customize(window, cx)))
                 .into_any_element()
         })
@@ -326,11 +330,11 @@ impl Render for ReactionPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let results = self.results(cx);
         let label = if self.query.is_empty() {
-            "Recently used"
+            tr("fun_picker.recent")
         } else if results.is_empty() {
-            "No emoji found"
+            tr("fun_picker.no_emoji_found")
         } else {
-            "Results"
+            tr("fun_picker.results")
         };
         let quick = PICKER_QUICK
             .iter()

@@ -177,11 +177,19 @@ impl AppState {
             return;
         }
         if self.mode.read_only {
-            self.raise_notice("Read-only mode: chat not created".to_owned(), None, cx);
+            self.raise_notice(
+                app_base::ui_locale::tr("state.read_only.chat_not_created"),
+                None,
+                cx,
+            );
             return;
         }
         let Some(engine) = self.engine.clone() else {
-            self.raise_notice("No chat with this person yet".to_owned(), None, cx);
+            self.raise_notice(
+                app_base::ui_locale::tr("state.profile.no_chat_yet"),
+                None,
+                cx,
+            );
             return;
         };
         let user_id = user_id.to_owned();
@@ -194,15 +202,20 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let outcome = receiver
                 .await
-                .unwrap_or_else(|_| Err("cancelled".to_owned()));
+                .unwrap_or_else(|_| Err(app_base::ui_locale::tr("state.cancelled")));
             this.update(cx, |state, cx| match outcome {
                 Ok(chat_id) => {
                     state.reload_sidebar(cx);
                     then(state, &chat_id, cx);
                 }
-                Err(reason) => {
-                    state.raise_notice(format!("Chat could not be opened: {reason}"), None, cx)
-                }
+                Err(reason) => state.raise_notice(
+                    app_base::ui_locale::tr_with(
+                        "state.profile.chat_open_failed",
+                        &[("reason", &reason)],
+                    ),
+                    None,
+                    cx,
+                ),
             })
             .ok();
         })

@@ -141,7 +141,7 @@ fn confirm_quit_row(app: &Entity<AppState>, cx: &App) -> Stateful<Div> {
     })
 }
 
-/// Our own setting, app-wide (ADR 0035): what the start of an org shows (`last_view`).
+/// Our own setting, app-wide (ADR 0043): what the start of an org shows (`last_view`).
 fn last_view_row(app: &Entity<AppState>, cx: &App) -> Div {
     let current = app.read(cx).return_to_last_view;
     let label = |returns: bool| {
@@ -184,7 +184,8 @@ fn ask_where_row(app: &Entity<AppState>, cx: &App) -> Stateful<Div> {
     })
 }
 
-/// Linux only: the application menu install and the install question.
+/// Linux only: the application menu install and the install question. A packaged app only gets
+/// the Remove of a copy installed before.
 fn install_rows(cx: &App) -> Vec<AnyElement> {
     #[cfg(not(target_os = "linux"))]
     {
@@ -206,13 +207,19 @@ fn install_rows(cx: &App) -> Vec<AnyElement> {
         };
         let folder = linux_install::install_folder();
         let installation = linux_install::installation();
+        // A deb, rpm, Flatpak, Nix or AppImage brings its own menu entry: installing would add a
+        // second copy with an entry of its own. A copy installed before can still be removed.
+        let packaged = linux_install::is_packaged();
+        if packaged && installation == Installation::NotInstalled {
+            return Vec::new();
+        }
         let detail = match installation {
             Installation::Running => with("install.installed_detail", "folder", folder),
             Installation::OtherCopy => with("install.other_copy_detail", "folder", folder),
             Installation::NotInstalled => tr("install.not_installed_detail"),
         };
         let mut buttons = h_flex().gap(px(8.)).flex_none();
-        if installation != Installation::Running {
+        if installation != Installation::Running && !packaged {
             let label = match installation {
                 Installation::OtherCopy => tr("install.replace"),
                 _ => tr("install.move"),
@@ -230,7 +237,7 @@ fn install_rows(cx: &App) -> Vec<AnyElement> {
         }
         let mut rows =
             vec![control_row(tr("install.menu_title"), detail, buttons).into_any_element()];
-        if installation != Installation::Running {
+        if installation != Installation::Running && !packaged {
             let asks = linux_install::asks_on_start(cx);
             rows.push(
                 toggle_row(
@@ -480,7 +487,7 @@ fn translation_rows(app: &Entity<AppState>, cx: &App) -> Vec<AnyElement> {
     vec![
         control_row(
             tr("settings.general.translate_into"),
-            "Read from your Teams account",
+            tr("settings.chats.read_from_account"),
             select(
                 "settings-translation-target",
                 translation.language_name(&target),

@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-11
 ---
 
-# ADR 0039: A faint bar stands in for a chat list line that is being looked up
+# ADR 0044: A faint bar stands in for a chat list line that is being looked up
 
 ## Context
 

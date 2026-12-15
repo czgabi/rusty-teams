@@ -151,7 +151,7 @@ pub(super) async fn on_stats(
         if let Some(line) = s.video_receive_log.line(
             &snapshot.inbound_video,
             f64::from(VIDEO_RECEIVE_LOG_SECONDS),
-            |mid| router.route_for(mid).map(|(_, width)| width),
+            |mid| router.key_for(mid).map(|key| router.width_for(&key)),
         ) {
             timeline.record("video receive", line);
         }

@@ -2,7 +2,7 @@
 //!
 //! The session lives in the sign-in browser profile (ADR 0003), the account's chats, drafts
 //! and per-org local settings live in the cache databases, and app-wide settings in
-//! `app-settings.json` (ADR 0035). The profile and the caches cannot be removed while this process
+//! `app-settings.json` (ADR 0043). The profile and the caches cannot be removed while this process
 //! holds them, so signing out leaves a marker file and restarts. The next start removes the
 //! profile and the account's files before it opens anything, then shows the sign-in as on a
 //! first start. During a call the app hangs up first, like quitting does.

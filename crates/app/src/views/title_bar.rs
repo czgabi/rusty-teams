@@ -15,11 +15,11 @@ use crate::i18n::tr;
 use crate::theme;
 use crate::updater::UpdateStatus;
 
-pub const TITLE_BAR_HEIGHT: f32 = 40.;
-const SEARCH_WIDTH: f32 = 380.;
+pub const TITLE_BAR_HEIGHT: f32 = 48.;
+const SEARCH_WIDTH: f32 = 470.;
 const SEARCH_MIN_WIDTH: f32 = 240.;
 const SEARCH_MIN_VISIBLE_WIDTH: f32 = 36.;
-const SEARCH_HEIGHT: f32 = 28.;
+const SEARCH_HEIGHT: f32 = 32.;
 const SEARCH_GAP: f32 = 8.;
 const SHORTCUT_MIN_WIDTH: f32 = 200.;
 const SHORTCUT_HINT: &str = "Ctrl K";
@@ -61,7 +61,7 @@ pub fn app_icon_image(app_icon: AppIcon) -> Arc<Image> {
         .clone()
 }
 
-fn mode_pill(label: &'static str) -> Div {
+fn mode_pill(label: String) -> Div {
     title_pill(label, theme::amber()).debug_selector(|| "shell/title-bar/mode-pill".into())
 }
 
@@ -85,11 +85,11 @@ fn title_pill(label: impl Into<SharedString>, color: Hsla) -> Div {
         .child(label.into())
 }
 
-pub fn mode_label(mode: Mode) -> Option<&'static str> {
+pub fn mode_label(mode: Mode) -> Option<String> {
     if mode.demo {
-        Some("Demo")
+        Some(tr("title_bar.demo"))
     } else if mode.read_only {
-        Some("Read-only")
+        Some(tr("title_bar.read_only"))
     } else {
         None
     }
@@ -223,7 +223,7 @@ struct Reserved {
 struct TitleBarRow {
     app_icon: AppIcon,
     account: Option<SharedString>,
-    mode_label: Option<&'static str>,
+    mode_label: Option<String>,
     history: Option<AnyElement>,
     controls: Vec<AnyElement>,
     on_search: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
@@ -237,7 +237,7 @@ struct TitleBarRow {
 pub fn render_title_bar(
     app_icon: AppIcon,
     account: Option<SharedString>,
-    mode_label: Option<&'static str>,
+    mode_label: Option<String>,
     history: Option<AnyElement>,
     controls: impl IntoIterator<Item = AnyElement>,
     on_search: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -396,6 +396,7 @@ impl RenderOnce for TitleBarRow {
 
 #[cfg(test)]
 mod tests {
+    use crate::i18n::tr;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -437,7 +438,7 @@ mod tests {
                 .child(render_title_bar(
                     AppIcon::ALL[0],
                     Some("work".into()),
-                    Some("Demo"),
+                    Some(tr("title_bar.demo")),
                     Some(history_buttons(true, false, |_, _, _| {}, |_, _, _| {})),
                     [
                         update_button(&UpdateStatus::Ready, move |_, _, _| {

@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::i18n::{tr, tr_with};
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
@@ -20,9 +21,8 @@ use super::new_meeting_dialog::open_new_meeting_with;
 use super::widgets::icon;
 use crate::app_state::{AppHandle, AppState};
 use crate::data::{Presence, PresenceKind, presence_kind_of};
-use crate::i18n::tr;
 use crate::people::resolve_names;
-use crate::presence_follow::{NOTIFY_WHEN_AVAILABLE, TURN_OFF_NOTIFICATIONS};
+use crate::presence_follow::{notify_when_available, turn_off_notifications};
 use crate::profile_model::{
     COPIED_SHOWN, ContactKind, ContactRow, CopiedMark, StatusBox, contact_rows, has_organization,
     local_time_label, mailto_url, status_box, status_line, work_location_label,
@@ -49,8 +49,6 @@ const ACTION_HEIGHT: f32 = 30.;
 const SKELETON_HEIGHT: f32 = 10.;
 /// A press that moves less than this before release is a click, not a drag-select.
 const CLICK_SLOP: f32 = 4.;
-const SCHEDULE_MEETING: &str = "Schedule meeting";
-const EMAIL: &str = "Email";
 
 pub enum ProfileCardEvent {
     Close,
@@ -298,7 +296,7 @@ impl ProfileCard {
                 resolve_names(self.app.read(cx), std::slice::from_ref(&self.user_id))
                     .remove(&self.user_id)
             })
-            .unwrap_or_else(|| "Unknown person".to_owned())
+            .unwrap_or_else(|| tr("profile_card.unknown_person"))
     }
 
     fn presence(&self, profile: Option<&PersonProfile>, cx: &App) -> Presence {
@@ -322,7 +320,7 @@ impl ProfileCard {
         );
         let availability = directory.status_label(&self.user_id, presence);
         let local_time = profile.and_then(|profile| local_time_label(profile, Utc::now()));
-        let subline = status_line(availability, local_time.as_deref());
+        let subline = status_line(&availability, local_time.as_deref());
         let details = v_flex()
             .gap(px(1.))
             .children(profile.into_iter().flat_map(|profile| {
@@ -441,14 +439,18 @@ impl ProfileCard {
             .gap(px(8.))
             .when(!is_me, |row| {
                 row.child(
-                    action_button("profile-chat", "Chat", IconName::MessageSquare, true).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let user_id = chat_id.clone();
-                            this.app
-                                .update(cx, |state, cx| state.open_chat_with(&user_id, cx));
-                            cx.emit(ProfileCardEvent::Close);
-                        }),
-                    ),
+                    action_button(
+                        "profile-chat",
+                        tr("common.chat"),
+                        IconName::MessageSquare,
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let user_id = chat_id.clone();
+                        this.app
+                            .update(cx, |state, cx| state.open_chat_with(&user_id, cx));
+                        cx.emit(ProfileCardEvent::Close);
+                    })),
                 )
                 .child(
                     icon_action(
@@ -480,7 +482,7 @@ impl ProfileCard {
                     icon_action(
                         "profile-schedule-meeting",
                         IconName::Calendar,
-                        SCHEDULE_MEETING.to_owned(),
+                        tr("profile_card.schedule_meeting"),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         open_new_meeting_with(this.app.clone(), vec![invitee.clone()], window, cx);
@@ -496,11 +498,10 @@ impl ProfileCard {
                             IconName::BellRing
                         },
                         if followed {
-                            TURN_OFF_NOTIFICATIONS
+                            turn_off_notifications()
                         } else {
-                            NOTIFY_WHEN_AVAILABLE
-                        }
-                        .to_owned(),
+                            notify_when_available()
+                        },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let (user_id, name) = (follow_id.clone(), follow_name.clone());
@@ -512,12 +513,11 @@ impl ProfileCard {
             })
             .when_some(mail_email, |row, address| {
                 row.child(
-                    icon_action("profile-email", IconName::Mail, EMAIL.to_owned()).on_click(
-                        cx.listener(move |_, _, _, cx| {
+                    icon_action("profile-email", IconName::Mail, tr("profile_card.email"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
                             app_base::open_link::open_url(cx, &mailto_url(&address));
                             cx.emit(ProfileCardEvent::Close);
-                        }),
-                    ),
+                        })),
                 )
             })
     }
@@ -525,7 +525,7 @@ impl ProfileCard {
     fn section_header(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: String,
         open: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -560,7 +560,12 @@ impl ProfileCard {
         let open = self.contact_open;
         v_flex()
             .gap(px(6.))
-            .child(self.section_header("profile-contact-header", "Contact", open, cx))
+            .child(self.section_header(
+                "profile-contact-header",
+                tr("profile_card.contact"),
+                open,
+                cx,
+            ))
             .when(open, |section| {
                 section.children(
                     rows.into_iter()
@@ -645,12 +650,11 @@ impl ProfileCard {
         &self,
         id: String,
         person: &OrgPerson,
-        caption: Option<&'static str>,
+        caption: Option<String>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let name = person.display_name.clone().unwrap_or_default();
         let subtitle = caption
-            .map(str::to_owned)
             .or_else(|| person.job_title.clone())
             .filter(|text| !text.is_empty());
         let target = person.id.clone();
@@ -687,7 +691,7 @@ impl ProfileCard {
         let open = self.organization_open;
         let mut section = v_flex().gap(px(4.)).child(self.section_header(
             "profile-organization-header",
-            "Organization",
+            tr("profile_card.organization"),
             open,
             cx,
         ));
@@ -698,15 +702,18 @@ impl ProfileCard {
             section = section.child(self.person_row(
                 "profile-manager".to_owned(),
                 manager,
-                Some("Manager"),
+                Some(tr("profile_card.manager")),
                 cx,
             ));
         }
         let count = profile.direct_reports.len();
         if count > 0 {
             let label = match count {
-                1 => "1 direct report".to_owned(),
-                count => format!("{count} direct reports"),
+                1 => tr("profile_card.one_direct_report"),
+                count => tr_with(
+                    "profile_card.direct_reports",
+                    &[("count", &count.to_string())],
+                ),
             };
             let reports_open = self.reports_open;
             section = section.child(
@@ -768,14 +775,14 @@ impl ProfileCard {
             .gap(px(6.))
             .text_size(px(12.))
             .text_color(theme::red_soft())
-            .child("Profile details could not be loaded.")
+            .child(tr("profile_card.load_failed"))
             .child(
                 div()
                     .id("profile-retry")
                     .cursor_pointer()
                     .underline()
                     .text_color(theme::red_tint())
-                    .child("Retry")
+                    .child(tr("common.retry"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let id = this.user_id.clone();
                         this.app
@@ -892,11 +899,11 @@ fn skeleton(width_ratio: f32) -> Div {
 }
 
 pub fn video_call_tooltip(name: &str) -> String {
-    format!("Start a video call with {name}")
+    tr_with("profile_card.video_call_with", &[("name", name)])
 }
 
 pub fn audio_call_tooltip(name: &str) -> String {
-    format!("Start an audio call with {name}")
+    tr_with("profile_card.audio_call_with", &[("name", name)])
 }
 
 fn icon_action(id: &'static str, glyph: IconName, tooltip: String) -> Stateful<Div> {
@@ -915,12 +922,7 @@ fn icon_action(id: &'static str, glyph: IconName, tooltip: String) -> Stateful<D
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }
 
-fn action_button(
-    id: &'static str,
-    label: &'static str,
-    glyph: IconName,
-    filled: bool,
-) -> Stateful<Div> {
+fn action_button(id: &'static str, label: String, glyph: IconName, filled: bool) -> Stateful<Div> {
     let (foreground, background) = if filled {
         (theme::on_accent(), theme::accent())
     } else {
@@ -972,7 +974,7 @@ impl Render for ProfileCard {
                 .text_color(theme::text_muted())
                 .hover(|button| button.text_color(theme::text()))
                 .child(icon(IconName::ArrowLeft, 14., theme::text_muted()))
-                .child("Back")
+                .child(tr("conversation.details.back"))
                 .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
         });
         let card = v_flex()

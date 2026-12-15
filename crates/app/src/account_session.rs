@@ -216,6 +216,7 @@ impl AccountSession {
                 self.context,
                 ui_events.clone(),
                 stale_guest_logins,
+                self.orgs.active_guest().is_some(),
             ));
         }
         self.events = Some(receiver);

@@ -15,6 +15,30 @@ use crate::runtime;
 const META_MARKDOWN_MODE: &str = "compose.markdown_mode";
 const META_ACTIONS_ON_RIGHT_CLICK: &str = "chat.message_actions_on_right_click";
 const META_HIDE_QUIET_MEETING_CHATS: &str = "chat.hide_quiet_meeting_chats";
+const META_CHANNEL_POST_ORDER: &str = "chat.channel_post_order";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChannelPostOrder {
+    #[default]
+    NewestFirst,
+    OldestFirst,
+}
+
+impl ChannelPostOrder {
+    fn as_meta(self) -> &'static str {
+        match self {
+            Self::NewestFirst => "newest_first",
+            Self::OldestFirst => "oldest_first",
+        }
+    }
+
+    fn from_meta(value: Option<&str>) -> Self {
+        match value {
+            Some("oldest_first") => Self::OldestFirst,
+            _ => Self::NewestFirst,
+        }
+    }
+}
 
 pub fn stored_markdown_mode(store: &Store) -> bool {
     store.meta(META_MARKDOWN_MODE).ok().flatten().as_deref() == Some("true")
@@ -29,7 +53,7 @@ pub fn stored_actions_on_right_click(store: &Store) -> bool {
         == Some("true")
 }
 
-/// App-wide (ADR 0035), so an org switch keeps it. `app_wide` is the app settings file; the first
+/// App-wide (ADR 0043), so an org switch keeps it. `app_wide` is the app settings file; the first
 /// start that has it takes over the value this org's cache kept before. Without the file (demo,
 /// `--database`) the cache keeps it.
 pub fn stored_hide_quiet_meeting_chats(store: &Store, app_wide: Option<&Path>) -> bool {
@@ -67,6 +91,11 @@ fn save_hide_quiet_meeting_chats(store: &Store, app_wide: Option<&Path>, hide: b
             }
         }
     }
+}
+
+pub fn stored_channel_post_order(store: &Store) -> ChannelPostOrder {
+    let stored = store.meta(META_CHANNEL_POST_ORDER).ok().flatten();
+    ChannelPostOrder::from_meta(stored.as_deref())
 }
 
 /// Teams shows no read state at all while the own read receipts setting is off.
@@ -115,7 +144,7 @@ impl AppState {
             return;
         };
         self.run_chat_action(
-            "Setting",
+            app_base::ui_locale::tr("state.label.setting"),
             async move { engine.save_chat_setting(change).await.map(|_| ()) },
             move |state, cx| state.apply_chat_settings(previous, cx),
             |_, _| {},
@@ -163,6 +192,18 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_channel_post_order(&mut self, order: ChannelPostOrder, cx: &mut Context<Self>) {
+        if self.channel_post_order == order {
+            return;
+        }
+        self.channel_post_order = order;
+        let _ = self
+            .store
+            .set_meta(META_CHANNEL_POST_ORDER, order.as_meta());
+        cx.emit(AppEvent::ChatSettings);
+        cx.notify();
+    }
+
     pub fn chat_desktop_notifications(&self, chat_id: &str) -> DesktopNotifications {
         match &self.engine {
             Some(engine) => engine.chat_desktop_notifications(chat_id),
@@ -197,7 +238,7 @@ impl AppState {
         let owned_id = chat_id.to_owned();
         let revert_id = owned_id.clone();
         self.run_chat_action(
-            "Chat notifications",
+            app_base::ui_locale::tr("state.label.chat_notifications"),
             async move {
                 engine
                     .set_chat_notifications(&owned_id, mode, desktop)
@@ -242,6 +283,7 @@ mod tests {
         store.set_meta(META_MARKDOWN_MODE, "true").unwrap();
         assert!(stored_markdown_mode(&store));
     }
+
     #[test]
     fn hiding_quiet_meeting_chats_is_app_wide_and_takes_over_the_org_value_once() {
         let directory = tempfile::tempdir().unwrap();
@@ -274,5 +316,26 @@ mod tests {
         assert!(!stored_hide_quiet_meeting_chats(&store, None));
         save_hide_quiet_meeting_chats(&store, None, true);
         assert!(stored_hide_quiet_meeting_chats(&store, None));
+    }
+
+    #[test]
+    fn channel_post_order_is_a_local_setting_that_defaults_to_newest_first() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(
+            stored_channel_post_order(&store),
+            ChannelPostOrder::NewestFirst
+        );
+        store
+            .set_meta(META_CHANNEL_POST_ORDER, "oldest_first")
+            .unwrap();
+        assert_eq!(
+            stored_channel_post_order(&store),
+            ChannelPostOrder::OldestFirst
+        );
+        store.set_meta(META_CHANNEL_POST_ORDER, "unknown").unwrap();
+        assert_eq!(
+            stored_channel_post_order(&store),
+            ChannelPostOrder::NewestFirst
+        );
     }
 }

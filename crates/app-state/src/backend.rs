@@ -34,7 +34,7 @@ const UNSUPPORTED_RETRY: Duration = Duration::from_secs(60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(120);
 /// The same while live updates arrive: pushes carry new messages and thread changes, and a
 /// reconnect or a message loss resyncs at once, so this only catches what Teams never pushes
-/// (folder edits on another client, a hide or mute from another device).
+/// (folder edits on another client, a new team).
 const LIVE_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// The chat list alone while live updates arrive: no push carries a read done on another device,
 /// so this clears its unread mark.
@@ -66,7 +66,7 @@ const ARRIVAL_RETRY_DELAYS: [Duration; 3] = [
 const PRESENCE_RESUBSCRIBE: Duration = Duration::from_secs(30 * 60);
 const MAX_ERROR_CHARS: usize = 120;
 const IMAGE_DIRECTORY: &str = "images";
-const IMAGE_CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
+pub(crate) const IMAGE_CACHE_MAX_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_ARRIVAL_PREVIEWS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,7 +440,7 @@ fn connection_after_sync(live_refused: bool, needs_sign_in: bool) -> ConnectionS
     }
 }
 
-fn image_directory(account: &Account) -> Option<std::path::PathBuf> {
+pub(crate) fn image_directory(account: &Account) -> Option<std::path::PathBuf> {
     account
         .data_local_dir()
         .map(|folder| folder.join(IMAGE_DIRECTORY))
@@ -605,6 +605,7 @@ async fn supervise(
     let live_refused = Arc::new(AtomicBool::new(false));
     let live = Arc::new(AtomicBool::new(false));
     let network_back = Arc::new(Notify::new());
+    let first_read_started = Arc::new(AtomicBool::new(false));
     tokio::spawn(realtime_loop(
         session.clone(),
         refusal.clone(),
@@ -619,6 +620,7 @@ async fn supervise(
         live_refused.clone(),
         live.clone(),
         network_back.clone(),
+        first_read_started.clone(),
     ));
     // A guest has no mailbox in the org it visits, so Outlook is read from the home tenant.
     let open_guest = guest_tenant.map(|tenant| (tenant, home.clone()));
@@ -633,6 +635,7 @@ async fn supervise(
         live_refused,
         live,
         network_back,
+        first_read_started,
     )
     .await;
 }
@@ -793,6 +796,7 @@ async fn refresh_loop(
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
     network_back: Arc<Notify>,
+    first_read_started: Arc<AtomicBool>,
 ) {
     let mut interval = tokio::time::interval(SYNC_TICK);
     let mut sync_failing = false;
@@ -830,6 +834,8 @@ async fn refresh_loop(
         };
         let resync = batch.resync.unwrap_or(Resync::Full);
         let started = Instant::now();
+        // Before the read: a live connect from here on may come after the chat list snapshot.
+        first_read_started.store(true, Ordering::SeqCst);
         let sidebar = if batch.refresh {
             engine.refresh_sidebar_full().await
         } else {
@@ -971,6 +977,7 @@ async fn realtime_loop(
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
     network_back: Arc<Notify>,
+    first_read_started: Arc<AtomicBool>,
 ) {
     let mut log = LiveLog::default();
     let home = session.tenant().is_none();
@@ -1083,8 +1090,9 @@ async fn realtime_loop(
                                 live_after(status.kind, live.load(Ordering::SeqCst)),
                                 Ordering::SeqCst,
                             );
-                            if gap.resyncs_after(status.kind) {
-                                let _ = nudge.send(Resync::Full.into());
+                            let read_started = first_read_started.load(Ordering::SeqCst);
+                            if let Some(resync) = gap.resync_after(status.kind, read_started) {
+                                let _ = nudge.send(resync.into());
                             }
                             let _ = events.send(BackendEvent::Live(live_state_for(status.kind)));
                             if let Some(signal) = link_signal_for(status.kind) {
@@ -1177,43 +1185,6 @@ async fn realtime_loop(
     }
 }
 
-/// Whether live updates count as working after this status. A message loss keeps the socket up
-/// and is followed by no new connect, so it keeps the state; its full resync is queued apart.
-fn live_after(kind: StatusKind, live: bool) -> bool {
-    match kind {
-        StatusKind::Connected => true,
-        // An error can mean pushes stopped while the socket stays up (a failed registration), so
-        // fall back to the 120 s cadence until the next connect.
-        StatusKind::Disconnected | StatusKind::Error => false,
-        StatusKind::MessageLoss => live,
-    }
-}
-
-/// Tracks whether pushes may have been missed since live updates last worked.
-#[derive(Debug, Default)]
-struct LiveGap {
-    open: bool,
-}
-
-impl LiveGap {
-    fn lost(&mut self) {
-        self.open = true;
-    }
-
-    /// Whether this status asks for a full resync: a connect after a loss, or a message loss.
-    /// The first connect needs none, the start already reads everything.
-    fn resyncs_after(&mut self, kind: StatusKind) -> bool {
-        match kind {
-            StatusKind::Connected => std::mem::take(&mut self.open),
-            StatusKind::MessageLoss => true,
-            StatusKind::Disconnected | StatusKind::Error => {
-                self.lost();
-                false
-            }
-        }
-    }
-}
-
 /// A start counts as working once it stayed up this long, or once something arrived on it.
 const REALTIME_PROVEN_AFTER: Duration = Duration::from_secs(60);
 
@@ -1232,6 +1203,54 @@ fn start_worked(proven: bool, up_for: Duration) -> bool {
 /// The wait before the next start; after a start that worked and then ended, the base wait.
 fn realtime_retry(failed_starts: u32) -> Duration {
     crate::live_backoff::doubling(REALTIME_RETRY, REALTIME_RETRY_MAX, failed_starts)
+}
+
+/// Whether live updates count as working after this status. A message loss keeps the socket up
+/// and is followed by no new connect, so it keeps the state; its full resync is queued apart.
+fn live_after(kind: StatusKind, live: bool) -> bool {
+    match kind {
+        StatusKind::Connected => true,
+        // An error can mean pushes stopped while the socket stays up (a failed registration), so
+        // fall back to the 120 s cadence until the next connect.
+        StatusKind::Disconnected | StatusKind::Error => false,
+        StatusKind::MessageLoss => live,
+    }
+}
+
+/// Tracks whether pushes may have been missed since live updates last worked.
+#[derive(Debug, Default)]
+struct LiveGap {
+    open: bool,
+    connected: bool,
+}
+
+impl LiveGap {
+    fn lost(&mut self) {
+        self.open = true;
+    }
+
+    /// The resync this status asks for: a full one after a connect that follows a loss, or a
+    /// message loss. The first connect reads the chat list again when the first read started
+    /// before it: that read may have taken its snapshot before the socket subscribed.
+    fn resync_after(&mut self, kind: StatusKind, read_started: bool) -> Option<Resync> {
+        match kind {
+            StatusKind::Connected => {
+                let first = !std::mem::replace(&mut self.connected, true);
+                if std::mem::take(&mut self.open) {
+                    Some(Resync::Full)
+                } else if first && read_started {
+                    Some(Resync::Chats)
+                } else {
+                    None
+                }
+            }
+            StatusKind::MessageLoss => Some(Resync::Full),
+            StatusKind::Disconnected | StatusKind::Error => {
+                self.lost();
+                None
+            }
+        }
+    }
 }
 
 async fn presence_resubscribe_loop(engine: Arc<Engine>) {
@@ -1699,17 +1718,42 @@ mod tests {
     }
 
     #[test]
-    fn a_reconnect_or_message_loss_resyncs_but_the_first_connect_does_not() {
+    fn a_reconnect_or_message_loss_resyncs_and_a_first_connect_after_the_first_read_reads_again() {
         let mut gap = LiveGap::default();
-        assert!(!gap.resyncs_after(StatusKind::Connected));
-        assert!(!gap.resyncs_after(StatusKind::Disconnected));
-        assert!(gap.resyncs_after(StatusKind::Connected));
-        assert!(!gap.resyncs_after(StatusKind::Connected));
-        assert!(gap.resyncs_after(StatusKind::MessageLoss));
-        assert!(!gap.resyncs_after(StatusKind::Error));
-        assert!(gap.resyncs_after(StatusKind::Connected));
+        // A connect during the first read or after it: the snapshot may predate the subscription.
+        assert_eq!(
+            gap.resync_after(StatusKind::Connected, true),
+            Some(Resync::Chats)
+        );
+        assert_eq!(
+            gap.resync_after(StatusKind::Connected, true),
+            None,
+            "only the first connect"
+        );
+        assert_eq!(gap.resync_after(StatusKind::Disconnected, true), None);
+        assert_eq!(
+            gap.resync_after(StatusKind::Connected, true),
+            Some(Resync::Full)
+        );
+        assert_eq!(gap.resync_after(StatusKind::Connected, true), None);
+        assert_eq!(
+            gap.resync_after(StatusKind::MessageLoss, true),
+            Some(Resync::Full)
+        );
+        assert_eq!(gap.resync_after(StatusKind::Error, true), None);
+        assert_eq!(
+            gap.resync_after(StatusKind::Connected, true),
+            Some(Resync::Full)
+        );
         gap.lost();
-        assert!(gap.resyncs_after(StatusKind::Connected));
+        assert_eq!(
+            gap.resync_after(StatusKind::Connected, true),
+            Some(Resync::Full)
+        );
+        // A first connect before the first read started needs none: that read follows it.
+        let mut early_start = LiveGap::default();
+        assert_eq!(early_start.resync_after(StatusKind::Connected, false), None);
+        assert_eq!(early_start.resync_after(StatusKind::Connected, true), None);
         // A message loss on a connected socket resyncs once and stays on the live cadence.
         assert!(live_after(StatusKind::MessageLoss, true));
         assert!(!live_after(StatusKind::Error, true));

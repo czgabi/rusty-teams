@@ -63,7 +63,7 @@ impl<R: Remote> SyncEngine<R> {
         // Chats already asked are skipped before the limit, so each run takes the next newest
         // unknown lines until every unknown line in the first rows was asked once.
         let picked = pick(&unknown, &asked, MAX_CHATS_PER_RUN);
-        // Their rows show a placeholder while the line is looked up (ADR 0039).
+        // Their rows show a placeholder while the line is looked up (ADR 0044).
         let _loading = LinesLoading::start(self, picked.iter().map(|(chat_id, _)| chat_id));
         for (chat_id, listed_at) in picked {
             if !live() {

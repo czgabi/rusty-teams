@@ -775,7 +775,6 @@ agents:
     open_session: "Abrir sessão"
     failed: "Falhou"
     log: "Log"
-    retry: "Tentar novamente"
     stopped: "Parado"
     no_output: "Sem saída"
     no_steps: "Nenhuma etapa ainda"

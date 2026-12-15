@@ -1,7 +1,7 @@
 //! Where the user was in this org: the rail tab, the open chat or channel, the thread open in it
 //! and the conversation each of the chat and teams lists showed last. An org switch restarts the
 //! app (ADR 0017), so the view is saved when the process leaves (switch or quit) and the next start
-//! of the org returns to it, unless the user picked "Start fresh" (app-wide, ADR 0035). Drafts are
+//! of the org returns to it, unless the user picked "Start fresh" (app-wide, ADR 0043). Drafts are
 //! kept per conversation anyway (`store::drafts`).
 //!
 //! The view lives in the org's own cache, which already belongs to one account and one tenant. It
@@ -248,7 +248,7 @@ fn restore(
     })
 }
 
-/// "Return to where I left off" (the default) or "Start fresh". App-wide (ADR 0035); without the
+/// "Return to where I left off" (the default) or "Start fresh". App-wide (ADR 0043); without the
 /// file (demo, `--database`) the cache keeps it.
 pub fn stored_return_to_last_view(store: &store::Store, app_wide: Option<&Path>) -> bool {
     match app_wide {

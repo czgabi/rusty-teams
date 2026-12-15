@@ -400,7 +400,7 @@ fn preview_text(preview: &Preview) -> Option<(String, bool)> {
 }
 
 /// A faint static bar where the list line goes while it is looked up. Teams shows no loading state
-/// for the line; this one was asked for by the user (ADR 0039). It does not animate, so a row
+/// for the line; this one was asked for by the user (ADR 0044). It does not animate, so a row
 /// waiting for its line costs no frames.
 fn line_loading() -> Div {
     let bar = div()
