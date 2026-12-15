@@ -205,6 +205,11 @@ impl Urgent {
                     hold.silence = Some(MicrophoneSilence::start());
                     shared.shown_muted = true;
                     let _ = self.updates.send(CallUpdate::Muted(true));
+                } else if joining && shared.shown_muted {
+                    // The call loop gets to it only after the join, and until then a click has to
+                    // mean what the button shows.
+                    shared.shown_muted = false;
+                    let _ = self.updates.send(CallUpdate::Muted(false));
                 }
             }
             // The app hears about the hold itself from the call loop. Its silence ends once the call
@@ -381,6 +386,10 @@ mod tests {
     #[test]
     fn toggles_silence_only_when_they_mute_and_until_the_loop_is_done() {
         let (urgent, mut updates) = urgent();
+        urgent.report(CallUpdate::State(CallState::Connected {
+            since: Instant::now(),
+        }));
+        let _ = updates.try_recv();
         let toggle = || CallCommand::Mute(MuteCommand::Toggle);
         let first = urgent.take(toggle());
         assert!(silent(&first));
@@ -400,6 +409,18 @@ mod tests {
         assert!(!urgent.lock().expected_muted);
         urgent.report(CallUpdate::Muted(true));
         assert!(!silent(&urgent.take(toggle())));
+    }
+
+    #[test]
+    fn an_unmute_that_comes_with_the_join_shows_before_the_call_loop_runs_it() {
+        let (urgent, mut updates) = urgent();
+        urgent.start(true);
+        urgent.show_expected_mute();
+        assert!(matches!(updates.try_recv(), Ok(CallUpdate::Muted(true))));
+        let _join = urgent.take(CallCommand::Mute(MuteCommand::Unmute));
+        assert!(matches!(updates.try_recv(), Ok(CallUpdate::Muted(false))));
+        let click = urgent.take(CallCommand::Mute(MuteCommand::Toggle));
+        assert_eq!(click.command, CallCommand::Mute(MuteCommand::Mute));
     }
 
     #[test]
