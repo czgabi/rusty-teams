@@ -80,8 +80,9 @@ impl Feeder {
             if let Some(mut far_end) = self.far_end.next_frame() {
                 chain.process_far_end(&mut far_end);
             }
-            let muted = self.microphone_muted.load(Ordering::SeqCst)
-                || crate::noise_stage::microphone_silenced();
+            // In this order: the call loop mutes first and ends the silence after that.
+            let muted = crate::noise_stage::microphone_silenced()
+                || self.microphone_muted.load(Ordering::SeqCst);
             let captured = self.microphone.next_frame().or_else(|| {
                 // Small 2 ms cushion for WASAPI/CPAL callback cadence jitter before emitting silence.
                 sleeper.sleep(Duration::from_millis(2));

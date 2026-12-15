@@ -381,9 +381,10 @@ pub(super) async fn on_command(
                         )));
                     }
                 }
-            } else if direct && (s.same_peer.is_some() || s.glare_resend.is_some()) {
-                // Off is off at once; the offer that says so waits for the running change.
-                s.camera_off_waits |= s.local_video.camera_on();
+            } else if direct && (s.same_peer.is_some() || s.glare_resend.is_some() || s.on_hold()) {
+                // Off is off at once; the offer that says so waits for the running change, and for
+                // the resume of a held call, which it would bring back.
+                s.camera_off_waits = true;
                 s.local_video.stop_camera();
                 control.send(CallUpdate::Camera(false));
             } else if direct {

@@ -293,11 +293,23 @@ impl CallControl {
     /// From here on mute, camera off and hanging up act before the call loop reads them.
     /// `muted` is how the call starts.
     pub(crate) fn watch_urgent(&mut self, muted: bool) {
+        if matches!(self.commands, Commands::Direct(_)) {
+            self.take_waiting();
+        }
         let Commands::Direct(commands) = &mut self.commands else {
             return;
         };
         let commands = std::mem::replace(commands, unbounded_channel().1);
-        match self.urgent.watch(commands, muted) {
+        self.urgent.start(muted);
+        // Commands from before count too: a toggle after them means what the user saw.
+        for waiting in [&mut self.deferred, &mut self.seen] {
+            *waiting = std::mem::take(waiting)
+                .into_iter()
+                .map(|queued| self.urgent.take(queued.command))
+                .collect();
+        }
+        self.urgent.show_expected_mute();
+        match self.urgent.watch(commands) {
             Ok(queued) => self.commands = Commands::Watched(queued),
             Err(error) => eprintln!("calls: no command thread, the call ends: {error}"),
         }
@@ -508,6 +520,24 @@ mod tests {
         // Looking at the hangup must not hide it from a step that a hangup cancels.
         let step = control.until_hangup(std::future::pending::<()>()).await;
         assert!(matches!(step, Err(Error::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn a_mute_click_while_joining_with_the_microphone_on_mutes() {
+        let (handle, mut control) = call_channel();
+        let _ = handle.commands.send(CallCommand::Mute(MuteCommand::Unmute));
+        // The engine still starts, so the command waits here before the call watches.
+        assert!(!control.silence_waits(true));
+        control.watch_urgent(true);
+        let _ = handle.commands.send(CallCommand::Mute(MuteCommand::Toggle));
+        assert_eq!(
+            control.recv().await,
+            Some(CallCommand::Mute(MuteCommand::Unmute))
+        );
+        assert_eq!(
+            control.recv().await,
+            Some(CallCommand::Mute(MuteCommand::Mute))
+        );
     }
 
     #[test]

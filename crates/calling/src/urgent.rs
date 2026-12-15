@@ -251,19 +251,29 @@ impl Urgent {
         }
     }
 
+    /// `muted` is how the call starts.
+    pub(crate) fn start(&self, muted: bool) {
+        let mut shared = self.lock();
+        shared.muted = muted;
+        shared.shown_muted = muted;
+        shared.expected_muted = muted;
+    }
+
+    /// The app shows a new call as unmuted until it hears otherwise.
+    pub(crate) fn show_expected_mute(&self) {
+        let mut shared = self.lock();
+        shared.shown_muted = shared.expected_muted;
+        if shared.shown_muted {
+            let _ = self.updates.send(CallUpdate::Muted(true));
+        }
+    }
+
     /// Reads the commands on a thread of its own, so it runs even if every runtime thread waits
     /// for libwebrtc. Ends with the call.
     pub(crate) fn watch(
         self: &Arc<Self>,
         mut commands: UnboundedReceiver<CallCommand>,
-        muted: bool,
     ) -> std::io::Result<UnboundedReceiver<Queued>> {
-        {
-            let mut shared = self.lock();
-            shared.muted = muted;
-            shared.shown_muted = muted;
-            shared.expected_muted = muted;
-        }
         let (queue, queued) = unbounded_channel();
         let urgent = self.clone();
         let runtime = tokio::runtime::Handle::current();

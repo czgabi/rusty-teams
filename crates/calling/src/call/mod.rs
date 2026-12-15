@@ -424,6 +424,7 @@ impl CallEngine {
             match control.until_hangup(inner.gate.lock()).await {
                 Ok(guard) => Some(guard),
                 Err(_) => {
+                    control.finish();
                     if let Plan::Incoming(incoming) = &plan {
                         inner.unregister_route(incoming.links.call_id());
                         if let Some(call_leg) = incoming.attached.links.get("callLeg") {
