@@ -60,6 +60,7 @@ class MFH264EncoderImpl : public VideoEncoder {
   bool DrainSyncOutput();
   bool PumpAsyncUntilInputNeeded();
   bool DrainAsyncReadyOutputs();
+  void NoteAsyncInput(uint32_t outputs_ready);
   bool ProcessOneOutputSample();
   void EmitEncodedBuffer(const uint8_t* data,
                          size_t size,
@@ -107,6 +108,10 @@ class MFH264EncoderImpl : public VideoEncoder {
   bool screenshare_ = false;
   // SPS/PPS that came out as a sample of their own, sent with the next output.
   std::vector<uint8_t> pending_parameter_sets_;
+  // Where the outputs of an async MFT wait, logged once per configuration.
+  uint32_t async_inputs_ = 0;
+  uint32_t outputs_ = 0;
+  uint32_t outputs_ready_before_input_ = 0;
 
   Microsoft::WRL::ComPtr<IMFTransform> mft_;
   Microsoft::WRL::ComPtr<ICodecAPI> codec_api_;
