@@ -1449,18 +1449,22 @@ fn merged_meeting_state(subscribed: Option<&Value>, joined: Option<Value>) -> Op
         return joined;
     };
     if let Some(Value::Object(joined)) = joined {
-        for (key, value) in joined {
-            match (merged.get_mut(&key), value) {
-                (Some(Value::Object(kept)), Value::Object(new)) => {
-                    kept.extend(new.into_iter().filter(|(_, value)| !value.is_null()));
-                }
-                (_, value) => {
-                    merged.insert(key, value);
-                }
+        merge_known(&mut merged, joined);
+    }
+    Some(Value::Object(merged))
+}
+
+/// What `new` leaves out or has as null stays as it was, at every level.
+fn merge_known(known: &mut serde_json::Map<String, Value>, new: serde_json::Map<String, Value>) {
+    for (key, value) in new {
+        match (known.get_mut(&key), value) {
+            (Some(Value::Object(known)), Value::Object(new)) => merge_known(known, new),
+            (Some(_), Value::Null) => {}
+            (_, value) => {
+                known.insert(key, value);
             }
         }
     }
-    Some(Value::Object(merged))
 }
 
 fn joined_conversation(subscribed: &Conversation, answer: &Value) -> Conversation {
@@ -2145,6 +2149,17 @@ mod tests {
             details_only.meeting_state,
             Some(json!({"meetingDetails": consent, "meetingStates": states}))
         );
+        for empty in [
+            json!({}),
+            json!({"consentActivelyRequired": null}),
+            json!(null),
+        ] {
+            let merged = merged_meeting_state(
+                Some(&json!({"meetingDetails": consent})),
+                Some(json!({"meetingDetails": {"recordingConsentDetails": empty}})),
+            );
+            assert_eq!(merged, Some(json!({"meetingDetails": consent})));
+        }
         let without_state = joined_conversation(
             &subscribed,
             &json!({"conversationController": "https://conv/joined", "links": {}}),
