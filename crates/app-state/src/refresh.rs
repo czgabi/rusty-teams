@@ -31,12 +31,17 @@ const WAKE_RETRY_AFTER: Duration = Duration::from_secs(30);
 /// A refresh that hangs (a token wait, a stalled request) ends as failed after this, so it does
 /// not block the next one.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
+/// A user's refresh this soon after the last one ended is ignored, so a held F5 does not chain
+/// refreshes.
+const USER_REFRESH_GAP: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct RefreshState {
     running: bool,
     /// The user asked while this refresh runs: its end shows the result.
     user_waiting: bool,
+    /// When the last refresh ended, the demo's included.
+    ended: Option<Instant>,
     /// Live updates worked once in this run: a later return to live follows a gap.
     had_live: bool,
     watching_sleep: bool,
@@ -131,6 +136,11 @@ pub fn sign_in_needed(connection: &ConnectionState, session_needs_sign_in: bool)
     *connection == ConnectionState::LoginRequired || session_needs_sign_in
 }
 
+/// Whether a user's refresh comes too soon after the last one `ended`.
+pub fn too_soon(ended: Option<Instant>, now: Instant) -> bool {
+    ended.is_some_and(|ended| now.duration_since(ended) < USER_REFRESH_GAP)
+}
+
 /// What the end of a refresh does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finish {
@@ -189,6 +199,9 @@ impl AppState {
             }
             return;
         }
+        if user && too_soon(self.refresh.ended, Instant::now()) {
+            return;
+        }
         let session_needs_sign_in = self
             .engine
             .as_ref()
@@ -202,6 +215,7 @@ impl AppState {
         let Some(engine) = self.engine.clone() else {
             // Demo data has nothing to fetch.
             if user && self.mode.demo {
+                self.refresh.ended = Some(Instant::now());
                 self.raise_notice(tr("refresh.done"), None, cx);
             }
             return;
@@ -287,6 +301,7 @@ impl AppState {
     ) {
         let plan = finish(trigger, self.refresh.user_waiting, &result);
         self.refresh.running = false;
+        self.refresh.ended = Some(Instant::now());
         self.refresh.user_waiting = false;
         match &result {
             Ok(report) => crate::diagnostics::record(format!(
@@ -403,10 +418,18 @@ mod tests {
     use teams_core::{RefreshReport, SidebarSummary};
 
     use super::{
-        CatchUps, Finish, LiveSignal, Trigger, fetches_open, finish, live_gap_closed, live_signal,
-        sign_in_needed, slept,
+        CatchUps, Finish, LiveSignal, Trigger, USER_REFRESH_GAP, fetches_open, finish,
+        live_gap_closed, live_signal, sign_in_needed, slept, too_soon,
     };
     use crate::backend::{ConnectionState, LiveState};
+
+    #[test]
+    fn a_held_key_does_not_chain_refreshes() {
+        let ended = Instant::now();
+        assert!(!too_soon(None, ended));
+        assert!(too_soon(Some(ended), ended));
+        assert!(!too_soon(Some(ended), ended + USER_REFRESH_GAP));
+    }
 
     fn at(minutes: i64) -> DateTime<Utc> {
         DateTime::UNIX_EPOCH + TimeDelta::minutes(minutes)
