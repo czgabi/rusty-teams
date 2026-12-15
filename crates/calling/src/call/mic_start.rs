@@ -107,7 +107,11 @@ impl MicStart {
     /// The same device came back. Tried once per failure: a failed open can itself touch the
     /// device and would go on forever.
     pub(super) fn retry_failed(&mut self, choice: &DeviceChoice) {
-        if matches!(self.phase, Phase::Failed) && !self.retried && self.may_open_by_itself() {
+        if matches!(self.phase, Phase::Failed)
+            && !self.retried
+            && self.last_open.strong_count() == 0
+            && self.may_open_by_itself()
+        {
             self.open_quietly(choice, self.retries_left);
             self.retried = true;
         }
@@ -287,14 +291,14 @@ impl MicStart {
         // Sharing sound without a microphone has its own notice.
         let shares_without_microphone = own_capture == Some(false);
         let status = if shares_without_microphone {
-            MicStatus::Failed
+            MicStatus::FailedWhileSharing
         } else {
             self.status()
         };
         if status != self.reported {
             self.reported = status;
             control.send(CallUpdate::Microphone(status));
-            if status == MicStatus::Failed && !silent && !shares_without_microphone {
+            if status == MicStatus::Failed && !silent {
                 control.send(CallUpdate::Notice(MIC_START_FAILED_NOTICE.into()));
             }
         }
@@ -334,6 +338,16 @@ pub(super) fn settle_microphone(
     use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
     let silent = silence_sent_audio(s, live, control);
     let own_capture = own_capture_state(s);
+    if silent
+        && own_capture == Some(true)
+        && live.audio.as_ref().is_some_and(AudioSetup::uses_devices)
+        && s.factory.platform_adm_ref_count() <= 1
+        && s.factory.adm_recording_enabled()
+    {
+        // A consult call that ended left it on. Muting our own capture does not mute it, and no
+        // other call needs it any more.
+        s.factory.set_adm_recording_enabled(false);
+    }
     if s.mic.recheck(silent, own_capture)
         && !s.mic.pending()
         && !s.audio_disabled
@@ -346,8 +360,10 @@ pub(super) fn settle_microphone(
             None if !s.factory.adm_recording_enabled() => {
                 if s.mic.may_open_by_itself() {
                     s.mic.phase = Phase::Released;
+                    timeline.record("microphone lost", "opening it again");
+                } else {
+                    timeline.record("microphone lost", "opened too often, waiting for the user");
                 }
-                timeline.record("microphone lost", "opening it again");
             }
             _ => {}
         }
@@ -403,6 +419,11 @@ pub(super) fn settle_microphone(
             if records {
                 s.mic.phase = Phase::Settled;
                 s.mic.retried = false;
+                s.applied_input = devices::applied_device(
+                    &s.device_lists.inputs,
+                    &devices::present_or_default(&s.device_lists.inputs, &s.input),
+                    devices::system_default_id(Flow::Capture).as_deref(),
+                );
                 timeline.record(
                     "microphone ready",
                     format!(
@@ -775,6 +796,9 @@ mod tests {
         mic.report(false, None, true, &control);
         assert_eq!(sent(), [CallUpdate::Microphone(MicStatus::Ready)]);
         mic.report(false, Some(false), true, &control);
-        assert_eq!(sent(), [CallUpdate::Microphone(MicStatus::Failed)]);
+        assert_eq!(
+            sent(),
+            [CallUpdate::Microphone(MicStatus::FailedWhileSharing)]
+        );
     }
 }
