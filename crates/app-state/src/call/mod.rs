@@ -46,7 +46,7 @@ pub use background::{
 pub use bubbles::{BUBBLE_SHOWN, shown_bubbles};
 pub use caption_style::{CaptionPosition, CaptionSize};
 pub use demo::DemoScene;
-pub use event_change::{EventMove, SaveFailure, move_label, series_move_problem};
+pub use event_change::{EventMove, SaveFailure, clock_range, move_label, series_move_problem};
 pub use features::TransferCandidate;
 pub use health::{HealthBanner, level_text, media_text, network_rows, transport_text};
 pub use history::CallRow;

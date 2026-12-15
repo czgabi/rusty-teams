@@ -36,7 +36,7 @@ use crate::call::week_grid::{
     CalendarSpan, EventLook, WeekBlock, WeekDay, WeekLayout, all_day_bars, all_day_lanes,
     calendar_index, event_look, hour_label, month_shown, week_days,
 };
-use crate::call::{EventMove, can_drag, move_label};
+use crate::call::{EventMove, can_drag, clock_range};
 use crate::i18n::tr;
 use crate::theme;
 use crate::views::widgets::icon;
@@ -93,6 +93,8 @@ struct SlotDrag {
     date: NaiveDate,
     anchor: i64,
 }
+
+const MOVED_LINE_HEIGHT: f32 = 16.;
 
 /// How close to the grid's top or bottom a dragged meeting scrolls it, and how fast.
 const SCROLL_EDGE: f32 = 32.;
@@ -699,8 +701,10 @@ impl CalendarView {
         let top = moved.place.start_minute as f32 / 60. * self.hour_height;
         let length = moved.place.end_minute - moved.place.start_minute;
         let height = (length as f32 / 60. * self.hour_height - BLOCK_GAP).max(14.);
-        let label = move_label(moved.change.new.0, moved.change.new.1);
+        // The column shows the day already.
+        let label = clock_range(moved.change.new.0, moved.change.new.1);
         let small = height < SMALL_TITLE_HEIGHT;
+        let title = (height >= 2. * MOVED_LINE_HEIGHT).then(|| event_title(&moved.event));
         div()
             .absolute()
             .top(px(top))
@@ -728,7 +732,7 @@ impl CalendarView {
                                     .pl(px(5.))
                                     .pr(px(4.))
                                     .text_size(px(if small { 10. } else { 11. }))
-                                    .line_height(px(if small { 14. } else { 16. }))
+                                    .line_height(px(if small { 14. } else { MOVED_LINE_HEIGHT }))
                                     .text_color(theme::text())
                                     .child(
                                         div()
@@ -736,7 +740,7 @@ impl CalendarView {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(label),
                                     )
-                                    .child(div().truncate().child(event_title(&moved.event))),
+                                    .children(title.map(|title| div().truncate().child(title))),
                             ),
                     ),
             )

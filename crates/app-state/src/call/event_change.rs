@@ -82,13 +82,21 @@ pub fn series_move_problem(change: &EventMove, zone: &impl TimeZone) -> Option<S
 
 /// "Tue, 15 Dec · 08:30 - 09:00" in local time.
 pub fn move_label(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
-    let (start, end) = (start.with_timezone(&Local), end.with_timezone(&Local));
+    let day = start.with_timezone(&Local).date_naive();
+    format!(
+        "{} · {}",
+        app_base::format::weekday_date_label(day),
+        clock_range(start, end)
+    )
+}
+
+/// "08:30 - 09:00" in local time.
+pub fn clock_range(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
     let clock = app_base::format::clock_format();
     format!(
-        "{} · {} - {}",
-        app_base::format::weekday_date_label(start.date_naive()),
-        start.format(clock),
-        end.format(clock)
+        "{} - {}",
+        start.with_timezone(&Local).format(clock),
+        end.with_timezone(&Local).format(clock)
     )
 }
 
