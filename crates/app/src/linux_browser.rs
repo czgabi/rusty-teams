@@ -46,7 +46,6 @@ struct Host {
     ui_events: mpsc::UnboundedSender<BackendEvent>,
     browser: OnceLock<browser::Browser>,
     live_retry: Mutex<Option<Arc<Notify>>>,
-    sync_nudge: Mutex<Option<mpsc::UnboundedSender<crate::backend::Nudge>>>,
     login_launch: AtomicU8,
     consumer_refused: AtomicBool,
     /// Guest tenants whose login pages are stale in this run, because the window shows the home org.
@@ -132,7 +131,6 @@ impl BrowserHost {
             ui_events,
             browser: OnceLock::new(),
             live_retry: Mutex::new(None),
-            sync_nudge: Mutex::new(None),
             login_launch: AtomicU8::new(LoginLaunch::Idle as u8),
             consumer_refused: AtomicBool::new(false),
             stale_guest_logins,
@@ -195,11 +193,6 @@ impl BrowserHost {
         {
             *slot = Some(retry.clone());
         }
-        if let BackendEvent::SyncNudge(nudge) = event
-            && let Ok(mut slot) = self.0.sync_nudge.lock()
-        {
-            *slot = Some(nudge.clone());
-        }
         match event {
             BackendEvent::Connection(crate::backend::ConnectionState::Online) => {
                 // Also a sign-in that needed no window.
@@ -257,14 +250,17 @@ impl BrowserHost {
         self.publish_sign_in(BrowserSignInState::Opening);
         let host = self.clone();
         app_base::runtime::handle().spawn(async move {
-            match browser.login_window().await {
+            match open_login_window(&browser).await {
                 Ok(()) => {
                     host.set_login_launch(LoginLaunch::Shown);
                     host.publish_sign_in(BrowserSignInState::AwaitingSignIn);
                 }
                 Err(error) => {
                     log::warn!("browser login window failed: {error}");
-                    host.set_login_launch(LoginLaunch::Idle);
+                    // Counts as shown: each LoginRequired would otherwise stop the hidden browser
+                    // that was just brought back and fail again. The banner's sign-in action still
+                    // retries.
+                    host.set_login_launch(LoginLaunch::Shown);
                     host.publish_sign_in(BrowserSignInState::Failed(describe_browser_error(
                         &error,
                     )));
@@ -404,12 +400,6 @@ impl BrowserHost {
             && let Some(retry) = slot.as_ref()
         {
             retry.notify_one();
-        }
-        // The sync read waiting for the sign-in reads now, so the banner does not wait for it.
-        if let Ok(slot) = self.0.sync_nudge.lock()
-            && let Some(nudge) = slot.as_ref()
-        {
-            let _ = nudge.send(crate::backend::Nudge::signed_in());
         }
     }
 
@@ -776,6 +766,33 @@ fn sign_in_after_browser_ready(visible_login: bool) -> BrowserSignInState {
     } else {
         BrowserSignInState::Idle
     }
+}
+
+/// Opens the visible sign-in window. A browser that did not come up gets one more start after
+/// the old one is killed. When that fails too, the hidden browser starts again: without it the
+/// app has no Teams tab at all and waits minutes for the next sign-in prompt, while the
+/// banner's sign-in action can still open the window.
+async fn open_login_window(browser: &browser::Browser) -> Result<(), browser::BrowserError> {
+    let Err(first) = browser.login_window().await else {
+        return Ok(());
+    };
+    app_base::diagnostics::record(format!(
+        "browser_sign_in: window did not open ({first}), trying again"
+    ));
+    let _ = browser.stop_or_kill().await;
+    let Err(second) = browser.login_window().await else {
+        return Ok(());
+    };
+    app_base::diagnostics::record(format!(
+        "browser_sign_in: window did not open again ({second}), back to the hidden browser"
+    ));
+    let _ = browser.stop_or_kill().await;
+    if let Err(error) = browser.headless().await {
+        app_base::diagnostics::record(format!(
+            "browser_sign_in: hidden browser did not start: {error}"
+        ));
+    }
+    Err(second)
 }
 
 /// `Some(Opening)` means start the visible window. `None` means leave it alone.

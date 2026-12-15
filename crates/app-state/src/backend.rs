@@ -53,9 +53,12 @@ const ORG_LIST_ATTEMPTS: usize = 5;
 const REALTIME_RETRY: Duration = Duration::from_secs(15);
 /// How long a refresh waits for the live socket to prove it still delivers before it reconnects.
 const LIVE_CHECK_WAIT: Duration = Duration::from_secs(10);
-/// While the session waits for the user to sign in again, sync and live updates look again only
-/// this rarely on their own; a sign-in or the banner's button wakes them at once.
+/// While the session waits for the user to sign in again, sync looks again only this rarely on
+/// its own; a sign-in, live updates that work again or the banner's button wake it at once.
 const SIGN_IN_RECHECK: Duration = Duration::from_secs(5 * 60);
+/// A reconnect ends the token cooldowns at most this often. The Teams tab also passes through the
+/// sign-in page on a plain reload, and two scopes without a token must not reload it in turn.
+const COOLDOWNS_END_GAP: Duration = Duration::from_secs(3 * 60);
 /// Failed starts in a row double the wait up to this; each start looks up a token in the tab.
 const REALTIME_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 const ARRIVAL_RETRY_DELAYS: [Duration; 3] = [
@@ -106,6 +109,8 @@ enum Resync {
 pub struct Nudge {
     resync: Resync,
     refresh: bool,
+    /// Ends the wait after a failed read instead of being kept for the next one.
+    wakes: bool,
     done: Option<oneshot::Sender<SyncReport>>,
 }
 
@@ -116,14 +121,17 @@ impl Nudge {
         Nudge {
             resync: Resync::Full,
             refresh: true,
+            wakes: true,
             done: Some(done),
         }
     }
 
-    /// A sign-in window finished: the whole chat list and the folders, now. Ends the sync loop's
-    /// wait for the sign-in, so the banner does not wait for the next look.
-    pub fn signed_in() -> Nudge {
-        Resync::Full.into()
+    /// The banner's retry or a finished sign-in: the whole chat list and the folders, now.
+    fn reconnect() -> Nudge {
+        Nudge {
+            wakes: true,
+            ..Resync::Full.into()
+        }
     }
 }
 
@@ -132,6 +140,7 @@ impl From<Resync> for Nudge {
         Nudge {
             resync,
             refresh: false,
+            wakes: false,
             done: None,
         }
     }
@@ -599,13 +608,21 @@ async fn supervise(
     let resend = Arc::new(Notify::new());
     let link = presence_link::start(&session, activity.clone(), resend.clone(), &presence);
     let live_retry = Arc::new(Notify::new());
-    let _ = events.send(BackendEvent::LiveRetry(live_retry.clone()));
     let live_check = Arc::new(Notify::new());
     let _ = events.send(BackendEvent::LiveCheck(live_check.clone()));
     let live_refused = Arc::new(AtomicBool::new(false));
     let live = Arc::new(AtomicBool::new(false));
-    let network_back = Arc::new(Notify::new());
     let first_read_started = Arc::new(AtomicBool::new(false));
+    let network_back = Arc::new(Notify::new());
+    // The banner's retry and a finished sign-in reconnect everything at once, not only live updates.
+    let reconnect = Arc::new(Notify::new());
+    let _ = events.send(BackendEvent::LiveRetry(reconnect.clone()));
+    tokio::spawn(reconnect_loop(
+        reconnect,
+        [home.clone(), session.clone()],
+        nudge.clone(),
+        live_retry.clone(),
+    ));
     tokio::spawn(realtime_loop(
         session.clone(),
         refusal.clone(),
@@ -619,8 +636,8 @@ async fn supervise(
         live_check,
         live_refused.clone(),
         live.clone(),
-        network_back.clone(),
         first_read_started.clone(),
+        network_back.clone(),
     ));
     // A guest has no mailbox in the org it visits, so Outlook is read from the home tenant.
     let open_guest = guest_tenant.map(|tenant| (tenant, home.clone()));
@@ -634,10 +651,35 @@ async fn supervise(
         open_guest,
         live_refused,
         live,
-        network_back,
         first_read_started,
+        network_back,
     )
     .await;
+}
+
+/// Runs a reconnect asked for by the UI: token waits may start again at once, the chat list
+/// refreshes now and live updates connect again.
+async fn reconnect_loop(
+    reconnect: Arc<Notify>,
+    sessions: [Session; 2],
+    nudge: mpsc::UnboundedSender<Nudge>,
+    live_retry: Arc<Notify>,
+) {
+    let mut cooldowns_ended: Option<tokio::time::Instant> = None;
+    loop {
+        reconnect.notified().await;
+        if cooldowns_ended.is_none_or(|at| at.elapsed() >= COOLDOWNS_END_GAP) {
+            cooldowns_ended = Some(tokio::time::Instant::now());
+            for session in &sessions {
+                session.end_token_cooldowns();
+            }
+        }
+        // After a sign-in pushes may have been missed: chat list and folders, as on the interval.
+        if nudge.send(Nudge::reconnect()).is_err() {
+            return;
+        }
+        live_retry.notify_one();
+    }
 }
 
 /// Gives the MSAL cache key an expiry once the page is signed in, so the next start can read the
@@ -795,8 +837,8 @@ async fn refresh_loop(
     open_guest: Option<(String, Session)>,
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
-    network_back: Arc<Notify>,
     first_read_started: Arc<AtomicBool>,
+    network_back: Arc<Notify>,
 ) {
     let mut interval = tokio::time::interval(SYNC_TICK);
     let mut sync_failing = false;
@@ -947,7 +989,7 @@ async fn refresh_loop(
                             let Some(nudge) = nudge else {
                                 return;
                             };
-                            let wakes = nudge.done.is_some() || waits_for_sign_in;
+                            let wakes = nudge.wakes || waits_for_sign_in;
                             pending.add(nudge);
                             if wakes {
                                 break;
@@ -976,8 +1018,8 @@ async fn realtime_loop(
     live_check: Arc<Notify>,
     live_refused: Arc<AtomicBool>,
     live: Arc<AtomicBool>,
-    network_back: Arc<Notify>,
     first_read_started: Arc<AtomicBool>,
+    network_back: Arc<Notify>,
 ) {
     let mut log = LiveLog::default();
     let home = session.tenant().is_none();
@@ -990,8 +1032,12 @@ async fn realtime_loop(
             retry: Some(live_retry.clone()),
             ..RealtimeConfig::default()
         };
-        let wait;
-        match Realtime::start_with(&session, config).await {
+        let (start, woke) =
+            crate::live_backoff::noticing_resume(Realtime::start_with(&session, config)).await;
+        if woke {
+            failed_starts = 0;
+        }
+        match start {
             Ok(mut realtime) => {
                 log.reset();
                 let started = tokio::time::Instant::now();
@@ -1133,12 +1179,11 @@ async fn realtime_loop(
                         realtime_retry(failed_starts).as_secs()
                     ));
                 }
-                wait = realtime_retry(failed_starts);
             }
             Err(error) => {
                 live.store(false, Ordering::SeqCst);
                 gap.lost();
-                failed_starts = failed_starts.saturating_add(1);
+                failed_starts = failures_after_error(failed_starts, awaits_sign_in(&error));
                 let line = format!("live: start failed: {error}");
                 if log.changed(&line) {
                     crate::diagnostics::record(format!(
@@ -1155,11 +1200,6 @@ async fn realtime_loop(
                 if refused {
                     let _ = events.send(BackendEvent::Connection(ConnectionState::LoginRequired));
                 }
-                wait = if refused {
-                    SIGN_IN_RECHECK
-                } else {
-                    realtime_retry(failed_starts)
-                };
                 if session::is_consumer_token_refused(&error.to_string()) {
                     let _ = events.send(BackendEvent::Connection(
                         ConnectionState::UnsupportedAccount,
@@ -1171,7 +1211,7 @@ async fn realtime_loop(
                 let _ = link.send(LinkSignal::Disconnected);
             }
         }
-        let wait = crate::live_backoff::jittered(wait);
+        let wait = crate::live_backoff::jittered(realtime_retry(failed_starts));
         tokio::select! {
             resumed = crate::live_backoff::sleep_noticing_resume(wait) => {
                 if resumed {
@@ -1183,26 +1223,6 @@ async fn realtime_loop(
             _ = network_back.notified() => failed_starts = 0,
         }
     }
-}
-
-/// A start counts as working once it stayed up this long, or once something arrived on it.
-const REALTIME_PROVEN_AFTER: Duration = Duration::from_secs(60);
-
-/// Anything but a status that is not Connected shows the connection carries pushes.
-fn proves_live(event: &RealtimeEvent) -> bool {
-    match event {
-        RealtimeEvent::Status(status) => status.kind == StatusKind::Connected,
-        _ => true,
-    }
-}
-
-fn start_worked(proven: bool, up_for: Duration) -> bool {
-    proven || up_for >= REALTIME_PROVEN_AFTER
-}
-
-/// The wait before the next start; after a start that worked and then ended, the base wait.
-fn realtime_retry(failed_starts: u32) -> Duration {
-    crate::live_backoff::doubling(REALTIME_RETRY, REALTIME_RETRY_MAX, failed_starts)
 }
 
 /// Whether live updates count as working after this status. A message loss keeps the socket up
@@ -1251,6 +1271,45 @@ impl LiveGap {
             }
         }
     }
+}
+
+/// A start counts as working once it stayed up this long, or once something arrived on it.
+const REALTIME_PROVEN_AFTER: Duration = Duration::from_secs(60);
+
+/// Anything but a status that is not Connected shows the connection carries pushes.
+fn proves_live(event: &RealtimeEvent) -> bool {
+    match event {
+        RealtimeEvent::Status(status) => status.kind == StatusKind::Connected,
+        _ => true,
+    }
+}
+
+fn start_worked(proven: bool, up_for: Duration) -> bool {
+    proven || up_for >= REALTIME_PROVEN_AFTER
+}
+
+/// The session was refused, or its tab shows the sign-in page after that.
+fn awaits_sign_in(error: &chatsvc::Error) -> bool {
+    live_start_refused(error)
+        || matches!(
+            error,
+            chatsvc::Error::Session(session::Error::LoginRequired(_))
+        )
+}
+
+/// Not every finished sign-in is signalled, so a start that awaits one keeps the base wait and live
+/// updates come back soon after it.
+fn failures_after_error(failed_starts: u32, awaits_sign_in: bool) -> u32 {
+    if awaits_sign_in {
+        1
+    } else {
+        failed_starts.saturating_add(1)
+    }
+}
+
+/// The wait before the next start; after a start that worked and then ended, the base wait.
+fn realtime_retry(failed_starts: u32) -> Duration {
+    crate::live_backoff::doubling(REALTIME_RETRY, REALTIME_RETRY_MAX, failed_starts)
 }
 
 async fn presence_resubscribe_loop(engine: Arc<Engine>) {
@@ -1537,6 +1596,24 @@ mod tests {
             }
         }
         assert_eq!(realtime_retry(failed_starts), REALTIME_RETRY * 4);
+    }
+
+    #[test]
+    fn a_start_that_awaits_a_sign_in_keeps_the_base_wait() {
+        let failed = |error| awaits_sign_in(&chatsvc::Error::Session(error));
+        assert!(failed(session::Error::LoginRequired("x".into())));
+        assert!(failed(session::Error::NoFreshToken {
+            scope: "s".into(),
+            detail: "invalid_grant".into(),
+        }));
+        assert!(!failed(session::Error::NoAppTab));
+        let mut failed_starts = 0;
+        for _ in 0..4 {
+            failed_starts = failures_after_error(failed_starts, true);
+        }
+        assert_eq!(realtime_retry(failed_starts), REALTIME_RETRY);
+        failed_starts = failures_after_error(failed_starts, false);
+        assert_eq!(realtime_retry(failed_starts), REALTIME_RETRY * 2);
     }
 
     #[test]
