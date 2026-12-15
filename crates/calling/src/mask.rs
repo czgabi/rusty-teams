@@ -72,6 +72,7 @@ impl Mask {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Axis {
     pub(crate) first: Vec<usize>,
     pub(crate) second: Vec<usize>,
@@ -95,9 +96,115 @@ pub(crate) fn axis(output: usize, input: usize) -> Axis {
     axis
 }
 
+/// Frame rows per piece of work shared with the pool of the effects thread. Pieces are small, so on a
+/// busy CPU the effects thread does most of them itself instead of waiting for a helper.
+pub(crate) const BAND_ROWS: usize = 32;
+
+/// Scales a coarse grid up bilinearly, one output row at a time.
+#[derive(Clone)]
+pub(crate) struct Upscale {
+    across: Axis,
+    down: Axis,
+    /// Output columns between the same two coarse columns: the first coarse one and the end.
+    runs: Vec<(usize, usize)>,
+    cells: Vec<f32>,
+}
+
+impl Upscale {
+    pub(crate) fn new(
+        (small_width, small_height): (usize, usize),
+        (width, height): (usize, usize),
+    ) -> Upscale {
+        let across = axis(width, small_width);
+        let mut runs: Vec<(usize, usize)> = Vec::with_capacity(small_width);
+        for (column, &first) in across.first.iter().enumerate() {
+            match runs.last_mut() {
+                Some((same, end)) if *same == first => *end = column + 1,
+                _ => runs.push((first, column + 1)),
+            }
+        }
+        Upscale {
+            across,
+            down: axis(height, small_height),
+            runs,
+            cells: vec![0.; small_width],
+        }
+    }
+
+    pub(crate) fn row(&mut self, grid: &[f32], row: usize, output: &mut [f32]) {
+        let width = self.cells.len();
+        let vertical = self.down.weight[row];
+        let top = &grid[self.down.first[row] * width..][..width];
+        let bottom = &grid[self.down.second[row] * width..][..width];
+        for ((cell, top), bottom) in self.cells.iter_mut().zip(top).zip(bottom) {
+            *cell = top + (bottom - top) * vertical;
+        }
+        let mut start = 0;
+        for &(first, end) in &self.runs {
+            let value = self.cells[first];
+            let step = self.cells[(first + 1).min(width - 1)] - value;
+            let (slots, weights) = (&mut output[start..end], &self.across.weight[start..end]);
+            start = end;
+            // The usual scales; a known length lets the compiler use vector instructions.
+            match slots.len() {
+                8 => ramp_cells::<8>(slots, weights, value, step),
+                4 => ramp_cells::<4>(slots, weights, value, step),
+                _ => {
+                    for (slot, weight) in slots.iter_mut().zip(weights) {
+                        *slot = value + step * weight;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ramp_cells<const N: usize>(slots: &mut [f32], weights: &[f32], value: f32, step: f32) {
+    let (slots, weights) = (&mut slots[..N], &weights[..N]);
+    for index in 0..N {
+        slots[index] = value + step * weights[index];
+    }
+}
+
+/// Adds up `rows` of a plane per column. Holds up to 257 rows.
+pub(crate) fn column_sums(
+    plane: &[u8],
+    stride: usize,
+    rows: std::ops::Range<usize>,
+    sums: &mut [u16],
+) {
+    sums.fill(0);
+    for row in rows {
+        sums.iter_mut()
+            .zip(&plane[row * stride..])
+            .for_each(|(sum, &value)| *sum += u16::from(value));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaling_up_row_by_row_matches_resampling() {
+        let mask = Mask::from_fn(20, 12, |x, y| (x * 7.).sin().abs() * y);
+        for (width, height) in [(160, 96), (80, 48), (133, 71)] {
+            let mut scale = Upscale::new((mask.width, mask.height), (width, height));
+            let mut line = vec![0f32; width];
+            for (row, expected) in mask
+                .resampled(width, height)
+                .chunks_exact(width)
+                .enumerate()
+            {
+                scale.row(&mask.values, row, &mut line);
+                assert!(
+                    line.iter()
+                        .zip(expected)
+                        .all(|(value, expected)| (value - expected).abs() < 1e-5)
+                );
+            }
+        }
+    }
 
     #[test]
     fn resampling_keeps_flat_masks_and_interpolates_steps() {

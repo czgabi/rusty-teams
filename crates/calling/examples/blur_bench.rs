@@ -7,9 +7,10 @@ use calling::blur::{
 };
 use calling::camera::i420_from_rgba;
 use calling::composite::{Backdrop, PicturePlanes, composite};
-use calling::effects::{CameraEffects, EffectsStage};
+use calling::effects::{CameraEffects, EffectsStage, effects_pool};
 use calling::framing::{Crop, crop_and_scale};
 use calling::luma_effects::soften_luma;
+use calling::mask::Mask;
 use calling::matte::{Planes, refine};
 use calling::motion::{LumaGrid, propagate};
 use calling::segmentation::FixedSegmenter;
@@ -25,6 +26,7 @@ const SEND_HEIGHT: u32 = 720;
 const FRAMES: usize = 200;
 const WARMUP: usize = 10;
 const PACED_WARMUP: usize = 60;
+const STEP_FRAMES: usize = 90;
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 fn synthetic() -> Vec<u8> {
@@ -163,8 +165,127 @@ fn shots(input: &str, prefix: &str) {
     save_png(&format!("{prefix}-picture.png"), replaced);
 }
 
+fn oval_person() -> Mask {
+    Mask::from_fn(256, 144, |x, y| {
+        if ((x - 0.5) * (x - 0.5)) / 0.04 + ((y - 0.5) * (y - 0.5)) / 0.09 <= 1. {
+            1.
+        } else {
+            0.
+        }
+    })
+}
+
+/// A model is never quite sure, so no value is exactly 0 or 1.
+fn soft_person() -> Mask {
+    let mut mask = oval_person();
+    for value in &mut mask.values {
+        *value = 0.02 + 0.96 * *value;
+    }
+    mask
+}
+
+/// A textured picture moved by `shift` pixels, so block matching has work to do.
+fn textured_frame(shift: usize) -> I420Buffer {
+    let mut buffer = send_frame();
+    let stride = buffer.strides().0 as usize;
+    for (index, value) in buffer.data_mut().0.iter_mut().enumerate() {
+        let (column, row) = ((index % stride + shift) / 24, index / stride / 24);
+        *value = (40 + (column * 7919 + row * 104_729) % 176) as u8;
+    }
+    buffer
+}
+
+fn step(label: &str, mut run: impl FnMut()) {
+    let mut times: Vec<f64> = (0..STEP_FRAMES)
+        .map(|_| {
+            std::thread::sleep(FRAME_INTERVAL);
+            let started = Instant::now();
+            run();
+            started.elapsed().as_secs_f64() * 1000.
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{label:<28} median {:6.2} ms   mean {:6.2} ms   p90 {:6.2} ms",
+        times[STEP_FRAMES / 2],
+        times.iter().sum::<f64>() / STEP_FRAMES as f64,
+        times[STEP_FRAMES * 9 / 10]
+    );
+}
+
+/// Times each step of a background at camera pace, with `load` threads keeping the CPU busy.
+fn steps(load: usize) {
+    for _ in 0..load {
+        std::thread::spawn(|| {
+            loop {
+                std::hint::spin_loop();
+            }
+        });
+    }
+    println!("{SEND_WIDTH}x{SEND_HEIGHT}, {load} busy threads");
+    let person = soft_person();
+    let mut model_frames: Vec<I420Buffer> = (0..STEP_FRAMES).map(|_| textured_frame(0)).collect();
+    let (mut frame, mut target) = (textured_frame(12), textured_frame(12));
+    let mut segmenter = FixedSegmenter::new(MEDIAPIPE, Device::Cpu { threads: 1 }).expect("model");
+    let reference = LumaGrid::of(&textured_frame(0));
+    let matte = refine(&person, Planes::of(&frame));
+    let backdrop = PicturePlanes::new(
+        &picture_backdrop().covering(SEND_WIDTH as usize, SEND_HEIGHT as usize),
+        SEND_WIDTH as usize,
+        SEND_HEIGHT as usize,
+    );
+    step("scale to model input", || {
+        std::hint::black_box(MEDIAPIPE.input(&mut frame));
+    });
+    step("scale + inference (worker)", || {
+        let frame = model_frames.pop().expect("one frame per run");
+        segmenter.infer(frame).expect("mask");
+    });
+    step("mask to this frame", || {
+        std::hint::black_box(propagate(&person, &reference, &LumaGrid::of(&frame)));
+    });
+    step("matte", || {
+        std::hint::black_box(refine(&person, Planes::of(&frame)));
+    });
+    step("blur background", || {
+        composite(&mut target, &matte, Backdrop::Blur);
+    });
+    step("picture background", || {
+        composite(&mut target, &matte, Backdrop::Picture(&backdrop));
+    });
+    for (label, backdrop) in [
+        ("all, blur", Backdrop::Blur),
+        ("all, picture", Backdrop::Picture(&backdrop)),
+    ] {
+        step(label, || {
+            let mask = propagate(&person, &reference, &LumaGrid::of(&frame));
+            let matte = refine(&mask, Planes::of(&frame));
+            let shown = match &backdrop {
+                Backdrop::Blur => Backdrop::Blur,
+                Backdrop::Picture(picture) => Backdrop::Picture(picture),
+            };
+            composite(&mut target, &matte, shown);
+        });
+    }
+}
+
 fn main() {
+    // Like in a call, where the effects run inside their pool.
+    effects_pool().expect("effects pool").install(run);
+}
+
+fn run() {
     let mut arguments = std::env::args().skip(1).peekable();
+    if arguments
+        .next_if(|argument| argument == "--steps")
+        .is_some()
+    {
+        let load = arguments
+            .next()
+            .map_or(0, |load| load.parse().expect("busy threads"));
+        steps(load);
+        return;
+    }
     if arguments
         .next_if(|argument| argument == "--shots")
         .is_some()
@@ -250,13 +371,7 @@ fn main() {
     stage_cost("stage, blur only", true, off);
     let mut frame = send_frame();
     let stride = frame.strides().0 as usize;
-    let oval = calling::mask::Mask::from_fn(256, 144, |x, y| {
-        if ((x - 0.5) * (x - 0.5)) / 0.04 + ((y - 0.5) * (y - 0.5)) / 0.09 <= 1. {
-            1.
-        } else {
-            0.
-        }
-    });
+    let oval = oval_person();
     let started = Instant::now();
     for _ in 0..FRAMES {
         soften_luma(

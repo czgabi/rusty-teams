@@ -18,6 +18,7 @@ use crate::standout::Cutout;
 pub const SOFT_FOCUS_DEFAULT: u8 = 50;
 const AVERAGE_WEIGHT: f64 = 0.1;
 const FIRST_FRAME_GAP: Duration = Duration::from_millis(33);
+const MAX_THREADS: usize = 4;
 const GAMMA_NEUTRAL: f32 = 1.;
 const GAMMA_VISIBLE: f32 = 0.01;
 
@@ -348,6 +349,17 @@ impl EffectsStage {
     }
 }
 
+/// Threads that share the work of composing a background. The effects run inside the pool, so their
+/// thread does every piece no helper has started. With threads started for each step it had to wait
+/// for all of them, and on a busy CPU that took longer than the work.
+pub fn effects_pool() -> Result<rayon::ThreadPool, rayon::ThreadPoolBuildError> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.min(MAX_THREADS))
+        .thread_name(|index| format!("camera effects {index}"))
+        .build()
+}
+
 /// Runs the effects on a thread of its own, so capture never waits on them; a frame that arrives while one is still in work replaces the queued one.
 pub struct EffectsThread {
     frames: Arc<Latest<I420Buffer>>,
@@ -364,9 +376,18 @@ impl EffectsThread {
         let worker = std::thread::Builder::new()
             .name("camera effects".to_owned())
             .spawn(move || {
-                let mut stage = EffectsStage::new(settings);
-                while let Some(frame) = worker_frames.take() {
-                    deliver(stage.apply_i420(frame));
+                let run = move || {
+                    let mut stage = EffectsStage::new(settings);
+                    while let Some(frame) = worker_frames.take() {
+                        deliver(stage.apply_i420(frame));
+                    }
+                };
+                match effects_pool() {
+                    Ok(pool) => pool.install(run),
+                    Err(error) => {
+                        eprintln!("camera effects: no thread pool, {error}");
+                        run();
+                    }
                 }
             })?;
         Ok(EffectsThread {
