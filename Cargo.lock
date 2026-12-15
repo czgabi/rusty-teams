@@ -1259,6 +1259,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "ort",
  "pollster 0.2.5",
+ "rayon",
  "serde",
  "serde_json",
  "session",

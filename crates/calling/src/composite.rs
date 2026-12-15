@@ -1,9 +1,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use libwebrtc::video_frame::{I420Buffer, VideoBuffer as _};
+use rayon::prelude::*;
 
 use crate::camera::i420_from_rgba;
-use crate::mask::{Axis, axis};
+use crate::mask::{BAND_ROWS, Upscale, column_sums};
 use crate::matte::{Matte, box_filter};
 
 pub(crate) const BACKGROUND_SCALE: usize = 4;
@@ -15,50 +16,6 @@ pub(crate) const MIN_FOREGROUND_ALPHA: f32 = 0.05;
 const WRAP_RADIUS: usize = 1;
 const WRAP_PASSES: usize = 2;
 pub(crate) const WRAP_STRENGTH: f32 = 0.3;
-const MAX_BANDS: usize = 4;
-
-struct Grid {
-    values: Vec<f32>,
-    width: usize,
-    across: Axis,
-    down: Axis,
-}
-
-impl Grid {
-    fn new(
-        values: Vec<f32>,
-        (width, height): (usize, usize),
-        (plane_width, plane_height): (usize, usize),
-    ) -> Grid {
-        Grid {
-            values,
-            width,
-            across: axis(plane_width, width),
-            down: axis(plane_height, height),
-        }
-    }
-
-    fn row(&self, row: usize) -> (usize, usize, f32) {
-        (
-            self.down.first[row] * self.width,
-            self.down.second[row] * self.width,
-            self.down.weight[row],
-        )
-    }
-
-    fn at(&self, (top, bottom, vertical): (usize, usize, f32), column: usize) -> f32 {
-        let (left, right, horizontal) = (
-            self.across.first[column],
-            self.across.second[column],
-            self.across.weight[column],
-        );
-        let upper =
-            self.values[top + left] * (1. - horizontal) + self.values[top + right] * horizontal;
-        let lower = self.values[bottom + left] * (1. - horizontal)
-            + self.values[bottom + right] * horizontal;
-        upper * (1. - vertical) + lower * vertical
-    }
-}
 
 fn cell_means(
     plane: &[u8],
@@ -69,21 +26,13 @@ fn cell_means(
 ) -> (Vec<f32>, usize, usize) {
     let (small_width, small_height) = (width.div_ceil(factor), height.div_ceil(factor));
     let mut small = vec![0f32; small_width * small_height];
-    let mut sums = vec![0u32; small_width];
+    let mut sums = vec![0u16; width];
     for (row, line) in small.chunks_exact_mut(small_width).enumerate() {
         let rows = row * factor..((row + 1) * factor).min(height);
-        sums.fill(0);
-        for source_row in rows.clone() {
-            for (sum, group) in sums
-                .iter_mut()
-                .zip(plane[source_row * stride..][..width].chunks(factor))
-            {
-                *sum += group.iter().map(|&value| u32::from(value)).sum::<u32>();
-            }
-        }
-        for (column, (slot, sum)) in line.iter_mut().zip(&sums).enumerate() {
-            let columns = factor.min(width - column * factor);
-            *slot = *sum as f32 / (rows.len() * columns) as f32;
+        column_sums(plane, stride, rows.clone(), &mut sums);
+        for (slot, group) in line.iter_mut().zip(sums.chunks(factor)) {
+            let sum: u32 = group.iter().map(|&sum| u32::from(sum)).sum();
+            *slot = sum as f32 / (rows.len() * group.len()) as f32;
         }
     }
     (small, small_width, small_height)
@@ -292,164 +241,118 @@ pub enum Backdrop<'a> {
     Picture(&'a PicturePlanes),
 }
 
-struct PlaneJob<'a> {
-    matte: &'a Matte,
-    estimate: Grid,
-    picture: Option<(&'a [u8], Grid, Grid)>,
-}
-
-impl PlaneJob<'_> {
-    fn rows(&self, plane: &mut [u8], stride: usize, first_row: usize) {
-        for (offset, line) in plane.chunks_mut(stride).enumerate() {
-            let length = self.matte.width.min(line.len());
-            self.row(&mut line[..length], first_row + offset);
-        }
-    }
-
-    fn row(&self, line: &mut [u8], row: usize) {
-        let width = self.matte.width;
-        let alphas = &self.matte.alpha[row * width..][..width];
-        let estimate_row = self.estimate.row(row);
-        match &self.picture {
-            None => {
-                for (column, (value, &alpha)) in line.iter_mut().zip(alphas).enumerate() {
-                    if alpha == u8::MAX {
-                        continue;
-                    }
-                    let person = f32::from(alpha) / 255.;
-                    *value = (f32::from(*value) * person
-                        + self.estimate.at(estimate_row, column) * (1. - person)
-                        + 0.5) as u8;
-                }
-            }
-            Some((picture, soft, wide_alpha)) => {
-                let picture = &picture[row * width..][..width];
-                let (soft_row, wide_row) = (soft.row(row), wide_alpha.row(row));
-                for (column, (value, &alpha)) in line.iter_mut().zip(alphas).enumerate() {
-                    let wrap = WRAP_STRENGTH * (1. - wide_alpha.at(wide_row, column));
-                    if alpha == u8::MAX && wrap < 1e-3 {
-                        continue;
-                    }
-                    let person = f32::from(alpha) / 255.;
-                    let background = f32::from(picture[column]);
-                    let foreground = if person >= 1. {
-                        f32::from(*value)
-                    } else {
-                        ((f32::from(*value)
-                            - (1. - person) * self.estimate.at(estimate_row, column))
-                            / person.max(MIN_FOREGROUND_ALPHA))
-                        .clamp(0., 255.)
-                    };
-                    let wrapped = foreground + wrap * (soft.at(soft_row, column) - foreground);
-                    *value =
-                        (wrapped * person + background * (1. - person) + 0.5).clamp(0., 255.) as u8;
-                }
-            }
-        }
-    }
-}
-
-fn plane_job<'a>(
-    plane: &[u8],
+struct PlaneLayout<'a> {
     stride: usize,
-    matte: &'a Matte,
+    /// Plane pixels per cell of the person grid.
     factor: usize,
-    person: &PersonGrid,
-    reach: (usize, usize),
-    picture: Option<(&'a [u8], &(Vec<f32>, usize, usize))>,
-) -> PlaneJob<'a> {
-    let size = (matte.width, matte.height);
-    let estimate = background_estimate(plane, stride, size, factor, person, reach);
-    let picture = picture.map(|(planar, (soft, soft_width, soft_height))| {
-        let wide = person
-            .wide
-            .clone()
-            .unwrap_or_else(|| vec![0.; person.width * person.height]);
-        (
-            planar,
-            Grid::new(soft.clone(), (*soft_width, *soft_height), size),
-            Grid::new(wide, (person.width, person.height), size),
-        )
-    });
-    PlaneJob {
+    matte: &'a Matte,
+    person: &'a PersonGrid,
+}
+
+fn blur_plane(plane: &mut [u8], layout: &PlaneLayout) {
+    let PlaneLayout {
+        stride,
+        factor,
         matte,
-        estimate: Grid::new(estimate, (person.width, person.height), size),
-        picture,
-    }
+        person,
+    } = *layout;
+    let size = (matte.width, matte.height);
+    let estimate = background_estimate(plane, stride, size, factor, person, reach(false));
+    let scale = Upscale::new((person.width, person.height), size);
+    let background = vec![0f32; matte.width];
+    let bands = plane.par_chunks_mut(BAND_ROWS * stride).enumerate();
+    bands.for_each_with((scale, background), |(scale, background), (band, plane)| {
+        let first = band * BAND_ROWS;
+        for (line, row) in plane.chunks_mut(stride).zip(first..matte.height) {
+            scale.row(&estimate, row, background);
+            let alphas = &matte.alpha[row * matte.width..][..matte.width];
+            for ((value, &alpha), background) in line.iter_mut().zip(alphas).zip(&*background) {
+                let person = f32::from(alpha) / 255.;
+                *value = (f32::from(*value) * person + background * (1. - person) + 0.5) as u8;
+            }
+        }
+    });
+}
+
+fn replace_plane(
+    plane: &mut [u8],
+    layout: &PlaneLayout,
+    wide: &[f32],
+    picture: &[u8],
+    (soft, soft_width, soft_height): &(Vec<f32>, usize, usize),
+) {
+    let PlaneLayout {
+        stride,
+        factor,
+        matte,
+        person,
+    } = *layout;
+    let (width, height) = (matte.width, matte.height);
+    let estimate = background_estimate(plane, stride, (width, height), factor, person, reach(true));
+    let scale = Upscale::new((person.width, person.height), (width, height));
+    let soft_scale = Upscale::new((*soft_width, *soft_height), (width, height));
+    let bands = plane.par_chunks_mut(BAND_ROWS * stride).enumerate();
+    bands.for_each_with((scale, soft_scale), |(scale, soft_scale), (band, plane)| {
+        let [mut room, mut soft_line, mut wide_line] = [(); 3].map(|()| vec![0f32; width]);
+        let first = band * BAND_ROWS;
+        for (line, row) in plane.chunks_mut(stride).zip(first..height) {
+            scale.row(&estimate, row, &mut room);
+            scale.row(wide, row, &mut wide_line);
+            soft_scale.row(soft, row, &mut soft_line);
+            let (line, alphas) = (&mut line[..width], &matte.alpha[row * width..][..width]);
+            let picture = &picture[row * width..][..width];
+            let (room, soft, wide) = (&room[..width], &soft_line[..width], &wide_line[..width]);
+            for column in 0..width {
+                let person = f32::from(alphas[column]) / 255.;
+                let wrap = WRAP_STRENGTH * (1. - wide[column]);
+                let foreground = ((f32::from(line[column]) - (1. - person) * room[column])
+                    / person.max(MIN_FOREGROUND_ALPHA))
+                .clamp(0., 255.);
+                let wrapped = foreground + wrap * (soft[column] - foreground);
+                line[column] =
+                    (wrapped * person + f32::from(picture[column]) * (1. - person) + 0.5) as u8;
+            }
+        }
+    });
 }
 
 pub fn composite(buffer: &mut I420Buffer, matte: &Matte, backdrop: Backdrop) {
     let (width, height) = (buffer.width() as usize, buffer.height() as usize);
-    let chroma_height = height.div_ceil(2);
-    let (stride_y, stride_u, stride_v) = buffer.strides();
-    let (stride_y, stride_u, stride_v) = (stride_y as usize, stride_u as usize, stride_v as usize);
+    // A smaller matte would leave a part of the real background in the picture.
+    assert_eq!((matte.width, matte.height), (width, height), "matte size");
     let picture = match backdrop {
         Backdrop::Picture(picture) if picture.fits(width, height) => Some(picture),
         _ => None,
     };
-    let reach = reach(picture.is_some());
-    let (chroma_matte, person) = std::thread::scope(|scope| {
-        let halved = scope.spawn(|| matte.halved());
-        let person = PersonGrid::new(matte, reach, picture.is_some());
-        (halved.join().expect("chroma matte"), person)
-    });
+    let (person, chroma_matte) = rayon::join(
+        || PersonGrid::new(matte, reach(picture.is_some()), picture.is_some()),
+        || matte.halved(),
+    );
+    let (stride_y, stride_u, stride_v) = buffer.strides();
     let (plane_y, plane_u, plane_v) = buffer.data_mut();
-    let layer = |index: usize| {
-        picture.map(|picture| (picture.planes[index].as_slice(), &picture.soft[index]))
-    };
-    let jobs = std::thread::scope(|scope| {
-        let (person, chroma_matte, layer) = (&person, &chroma_matte, &layer);
-        let (blue, red) = (&*plane_u, &*plane_v);
-        let blue = scope.spawn(move || {
-            plane_job(
-                blue,
-                stride_u,
-                chroma_matte,
-                BACKGROUND_SCALE / 2,
-                person,
-                reach,
-                layer(1),
-            )
-        });
-        let red = scope.spawn(move || {
-            plane_job(
-                red,
-                stride_v,
-                chroma_matte,
-                BACKGROUND_SCALE / 2,
-                person,
-                reach,
-                layer(2),
-            )
-        });
-        let luma = plane_job(
-            plane_y,
-            stride_y,
+    [
+        (plane_y, stride_y, BACKGROUND_SCALE, matte),
+        (plane_u, stride_u, BACKGROUND_SCALE / 2, &chroma_matte),
+        (plane_v, stride_v, BACKGROUND_SCALE / 2, &chroma_matte),
+    ]
+    .into_par_iter()
+    .enumerate()
+    .for_each(|(index, (plane, stride, factor, matte))| {
+        let layout = PlaneLayout {
+            stride: stride as usize,
+            factor,
             matte,
-            BACKGROUND_SCALE,
-            person,
-            reach,
-            layer(0),
-        );
-        [
-            luma,
-            blue.join().expect("blue job"),
-            red.join().expect("red job"),
-        ]
-    });
-    let bands = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(MAX_BANDS);
-    std::thread::scope(|scope| {
-        for (job, plane, stride, rows) in [
-            (&jobs[0], plane_y, stride_y, height),
-            (&jobs[1], plane_u, stride_u, chroma_height),
-            (&jobs[2], plane_v, stride_v, chroma_height),
-        ] {
-            let rows_per_band = rows.div_ceil(bands);
-            for (index, band) in plane.chunks_mut(rows_per_band * stride).enumerate() {
-                scope.spawn(move || job.rows(band, stride, index * rows_per_band));
-            }
+            person: &person,
+        };
+        match (picture, &person.wide) {
+            (Some(picture), Some(wide)) => replace_plane(
+                plane,
+                &layout,
+                wide,
+                &picture.planes[index],
+                &picture.soft[index],
+            ),
+            _ => blur_plane(plane, &layout),
         }
     });
 }
@@ -457,6 +360,38 @@ pub fn composite(buffer: &mut I420Buffer, matte: &Matte, backdrop: Backdrop) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_pixel_of_the_room_is_left_at_any_size() {
+        for (width, height) in [(1280usize, 720usize), (321, 181), (33, 65), (1278, 718)] {
+            let mut buffer = I420Buffer::new(width as u32, height as u32);
+            let (plane_y, plane_u, plane_v) = buffer.data_mut();
+            for plane in [plane_y, plane_u, plane_v] {
+                plane.fill(255);
+            }
+            let matte = Matte {
+                width,
+                height,
+                alpha: vec![0; width * height],
+            };
+            let picture = PicturePlanes::new(&vec![60; width * height * 3], width, height);
+            composite(&mut buffer, &matte, Backdrop::Picture(&picture));
+            let (stride_y, stride_u, stride_v) = buffer.strides();
+            let (plane_y, plane_u, plane_v) = buffer.data();
+            for ((plane, stride, row_width), expected) in [
+                (plane_y, stride_y, width),
+                (plane_u, stride_u, width.div_ceil(2)),
+                (plane_v, stride_v, width.div_ceil(2)),
+            ]
+            .into_iter()
+            .zip(&picture.planes)
+            {
+                for (row, expected) in expected.chunks_exact(row_width).enumerate() {
+                    assert_eq!(&plane[row * stride as usize..][..row_width], expected);
+                }
+            }
+        }
+    }
 
     const WIDTH: usize = 320;
     const HEIGHT: usize = 180;

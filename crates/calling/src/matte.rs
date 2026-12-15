@@ -1,7 +1,8 @@
 use libwebrtc::video_frame::{I420Buffer, VideoBuffer as _};
+use rayon::prelude::*;
 
 use crate::camera::i420_from_rgba;
-use crate::mask::{Axis, Mask, axis};
+use crate::mask::{BAND_ROWS, Mask, Upscale, column_sums};
 
 const GUIDE_WIDTH: usize = 160;
 const FILTER_RADIUS: usize = 3;
@@ -12,7 +13,6 @@ const MATTE_HIGH: f32 = 0.8;
 const SURE_PERSON: f32 = 0.95;
 const SURE_BACKGROUND: f32 = 0.05;
 pub(crate) const CERTAINTY_RAMP: f32 = 0.05;
-const MAX_BANDS: usize = 4;
 const CHANNELS: usize = 3;
 
 /// How the low-resolution mask becomes the full-resolution matte.
@@ -50,14 +50,14 @@ impl Matte {
         let (width, height) = (self.width.div_ceil(2), self.height.div_ceil(2));
         let mut alpha = vec![0u8; width * height];
         for (row, line) in alpha.chunks_exact_mut(width).enumerate() {
-            let (top, bottom) = (row * 2, (row * 2 + 1).min(self.height - 1));
-            for (column, slot) in line.iter_mut().enumerate() {
-                let (left, right) = (column * 2, (column * 2 + 1).min(self.width - 1));
-                let sum: u32 = [(top, left), (top, right), (bottom, left), (bottom, right)]
-                    .iter()
-                    .map(|&(y, x)| u32::from(self.alpha[y * self.width + x]))
-                    .sum();
-                *slot = ((sum + 2) / 4) as u8;
+            let line_of = |row: usize| &self.alpha[row * self.width..][..self.width];
+            let (top, bottom) = (
+                line_of(row * 2),
+                line_of((row * 2 + 1).min(self.height - 1)),
+            );
+            for ((slot, top), bottom) in line.iter_mut().zip(top.chunks(2)).zip(bottom.chunks(2)) {
+                let pair = |cells: &[u8]| u32::from(cells[0]) + u32::from(cells[cells.len() - 1]);
+                *slot = ((pair(top) + pair(bottom) + 2) / 4) as u8;
             }
         }
         Matte {
@@ -97,15 +97,23 @@ impl<'a> Planes<'a> {
         }
     }
 
-    fn pixel(&self, column: usize, row: usize) -> [f32; CHANNELS] {
-        let chroma = |plane: &[u8], stride: usize| {
-            (f32::from(plane[row / 2 * stride + column / 2]) - 128.) * CHROMA_WEIGHT / 255.
-        };
-        [
-            f32::from(self.luma[row * self.luma_stride + column]) / 255.,
-            chroma(self.blue, self.blue_stride),
-            chroma(self.red, self.red_stride),
-        ]
+    /// The colours of one row, scaled like the small guide.
+    fn guide_row(&self, row: usize, guide: &mut [Vec<f32>; CHANNELS]) {
+        let [luma, blue, red] = guide;
+        for (slot, &value) in luma.iter_mut().zip(&self.luma[row * self.luma_stride..]) {
+            *slot = f32::from(value) / 255.;
+        }
+        for (line, plane, stride) in [
+            (blue, self.blue, self.blue_stride),
+            (red, self.red, self.red_stride),
+        ] {
+            for (pair, &value) in line.chunks_mut(2).zip(&plane[row / 2 * stride..]) {
+                let value = (f32::from(value) - 128.) * CHROMA_WEIGHT / 255.;
+                for slot in pair {
+                    *slot = value;
+                }
+            }
+        }
     }
 }
 
@@ -120,20 +128,25 @@ fn edge_curve(value: f32, settings: &RefineSettings) -> f32 {
 
 pub(crate) fn box_filter(input: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
     let mut across = vec![0f32; input.len()];
-    let mut prefix = vec![0f32; width + 1];
+    let window = 2 * radius + 1;
     for (line, output) in input
         .chunks_exact(width)
         .zip(across.chunks_exact_mut(width))
     {
-        for (index, &value) in line.iter().enumerate() {
-            prefix[index + 1] = prefix[index] + value;
+        let inner = width.saturating_sub(2 * radius);
+        if inner > 0 {
+            let slots = &mut output[radius..][..inner];
+            for shift in 0..window {
+                slots
+                    .iter_mut()
+                    .zip(&line[shift..][..inner])
+                    .for_each(|(slot, value)| *slot += value);
+            }
+            slots.iter_mut().for_each(|slot| *slot /= window as f32);
         }
-        for (index, slot) in output.iter_mut().enumerate() {
-            let (low, high) = (
-                index.saturating_sub(radius),
-                (index + radius + 1).min(width),
-            );
-            *slot = (prefix[high] - prefix[low]) / (high - low) as f32;
+        for index in (0..width).filter(|index| *index < radius || *index >= radius + inner) {
+            let near = &line[index.saturating_sub(radius)..(index + radius + 1).min(width)];
+            output[index] = near.iter().sum::<f32>() / near.len() as f32;
         }
     }
     let mut output = vec![0f32; input.len()];
@@ -182,18 +195,17 @@ fn cell_means(
         .map(|column| span(column, plane_width))
         .collect();
     let mut means = Vec::with_capacity(small_width * small_height);
-    let mut sums = vec![0u32; plane_width];
+    let mut sums = vec![0u16; plane_width];
     for row in 0..small_height {
         let rows = span(row, plane_height);
-        sums.fill(0);
-        for line in rows.clone() {
-            sums.iter_mut()
-                .zip(&plane[line * stride..][..plane_width])
-                .for_each(|(sum, &value)| *sum += u32::from(value));
-        }
+        column_sums(plane, stride, rows.clone(), &mut sums);
         for range in &columns {
             means.push(
-                sums[range.clone()].iter().sum::<u32>() as f32 / (rows.len() * range.len()) as f32,
+                sums[range.clone()]
+                    .iter()
+                    .map(|&sum| u32::from(sum))
+                    .sum::<u32>() as f32
+                    / (rows.len() * range.len()) as f32,
             );
         }
     }
@@ -237,7 +249,6 @@ pub(crate) fn small_guide(planes: &Planes, factor: usize) -> ([Vec<f32>; CHANNEL
 pub(crate) struct Coefficients {
     pub(crate) slope: [Vec<f32>; CHANNELS],
     pub(crate) offset: Vec<f32>,
-    width: usize,
 }
 
 fn solve(covariance: [[f32; CHANNELS]; CHANNELS], target: [f32; CHANNELS]) -> [f32; CHANNELS] {
@@ -277,7 +288,7 @@ pub(crate) fn coefficients(
     });
     let pairs = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
     let mean_pair: Vec<Vec<f32>> = pairs
-        .iter()
+        .par_iter()
         .map(|&(first, second)| {
             mean(
                 guide[first]
@@ -313,64 +324,6 @@ pub(crate) fn coefficients(
     Coefficients {
         slope: slope.map(mean),
         offset: mean(offset),
-        width,
-    }
-}
-
-struct Upsampler<'a> {
-    settings: RefineSettings,
-    coefficients: &'a Coefficients,
-    prior: &'a [f32],
-    planes: Planes<'a>,
-    across: Axis,
-    down: Axis,
-}
-
-impl Upsampler<'_> {
-    fn rows(&self, alpha: &mut [u8], first_row: usize) {
-        let small_width = self.coefficients.width;
-        let mut lines = vec![[0f32; CHANNELS + 2]; small_width];
-        for (offset, line) in alpha.chunks_exact_mut(self.planes.width).enumerate() {
-            let row = first_row + offset;
-            let (top, bottom, vertical) = (
-                self.down.first[row] * small_width,
-                self.down.second[row] * small_width,
-                self.down.weight[row],
-            );
-            let blend = |grid: &[f32], column: usize| {
-                grid[top + column] * (1. - vertical) + grid[bottom + column] * vertical
-            };
-            for (column, slot) in lines.iter_mut().enumerate() {
-                *slot = [
-                    blend(&self.coefficients.slope[0], column),
-                    blend(&self.coefficients.slope[1], column),
-                    blend(&self.coefficients.slope[2], column),
-                    blend(&self.coefficients.offset, column),
-                    blend(self.prior, column),
-                ];
-            }
-            for (column, slot) in line.iter_mut().enumerate() {
-                let (left, right, horizontal) = (
-                    &lines[self.across.first[column]],
-                    &lines[self.across.second[column]],
-                    self.across.weight[column],
-                );
-                let at = |index: usize| left[index] * (1. - horizontal) + right[index] * horizontal;
-                let prior = at(4);
-                let (floor, ceiling) = (
-                    ramp(prior, self.settings.sure_person),
-                    ramp(prior, self.settings.sure_background - CERTAINTY_RAMP),
-                );
-                if floor >= 1. || ceiling <= 0. {
-                    *slot = if floor >= 1. { u8::MAX } else { 0 };
-                    continue;
-                }
-                let guide = self.planes.pixel(column, row);
-                let person = at(0) * guide[0] + at(1) * guide[1] + at(2) * guide[2] + at(3);
-                *slot =
-                    (edge_curve(person, &self.settings).max(floor).min(ceiling) * 255. + 0.5) as u8;
-            }
-        }
     }
 }
 
@@ -391,23 +344,38 @@ pub fn refine_with(mask: &Mask, planes: Planes, settings: RefineSettings) -> Mat
     let (guide, small_width, small_height) = small_guide(&planes, guide_factor(width, &settings));
     let prior = mask.resampled(small_width, small_height);
     let coefficients = coefficients(&guide, &prior, small_width, small_height);
-    let upsampler = Upsampler {
-        settings,
-        coefficients: &coefficients,
-        prior: &prior,
-        planes,
-        across: axis(width, small_width),
-        down: axis(height, small_height),
-    };
+    let [slope_luma, slope_blue, slope_red] = &coefficients.slope;
+    let grids = [
+        slope_luma,
+        slope_blue,
+        slope_red,
+        &coefficients.offset,
+        &prior,
+    ];
+    let scale = Upscale::new((small_width, small_height), (width, height));
     let mut alpha = vec![0u8; width * height];
-    let bands = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(MAX_BANDS);
-    let rows_per_band = height.div_ceil(bands);
-    std::thread::scope(|scope| {
-        for (index, band) in alpha.chunks_mut(rows_per_band * width).enumerate() {
-            let upsampler = &upsampler;
-            scope.spawn(move || upsampler.rows(band, index * rows_per_band));
+    let bands = alpha.par_chunks_mut(BAND_ROWS * width).enumerate();
+    bands.for_each_with(scale, |scale, (band, alpha)| {
+        let mut lines: [Vec<f32>; CHANNELS + 2] = std::array::from_fn(|_| vec![0f32; width]);
+        let mut guide: [Vec<f32>; CHANNELS] = std::array::from_fn(|_| vec![0f32; width]);
+        for (offset, output) in alpha.chunks_exact_mut(width).enumerate() {
+            let row = band * BAND_ROWS + offset;
+            for (grid, line) in grids.iter().zip(&mut lines) {
+                scale.row(grid, row, line);
+            }
+            planes.guide_row(row, &mut guide);
+            let [by_luma, by_blue, by_red, base, prior] =
+                lines.each_ref().map(|line| &line[..width]);
+            let [luma, blue, red] = guide.each_ref().map(|line| &line[..width]);
+            for (column, slot) in output.iter_mut().enumerate() {
+                let floor = ramp(prior[column], settings.sure_person);
+                let ceiling = ramp(prior[column], settings.sure_background - CERTAINTY_RAMP);
+                let person = by_luma[column] * luma[column]
+                    + by_blue[column] * blue[column]
+                    + by_red[column] * red[column]
+                    + base[column];
+                *slot = (edge_curve(person, &settings).max(floor).min(ceiling) * 255. + 0.5) as u8;
+            }
         }
     });
     Matte {
@@ -419,39 +387,20 @@ pub fn refine_with(mask: &Mask, planes: Planes, settings: RefineSettings) -> Mat
 
 /// A matting model's alpha already follows hair and edges; bilinear scaling keeps it, a guided filter only costs time.
 fn upscaled(mask: &Mask, width: usize, height: usize) -> Matte {
-    let (across, down) = (axis(width, mask.width), axis(height, mask.height));
+    let scale = Upscale::new((mask.width, mask.height), (width, height));
     let mut alpha = vec![0u8; width * height];
-    let bands = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(MAX_BANDS);
-    let rows_per_band = height.div_ceil(bands);
-    std::thread::scope(|scope| {
-        for (index, band) in alpha.chunks_mut(rows_per_band * width).enumerate() {
-            let (across, down) = (&across, &down);
-            scope.spawn(move || {
-                for (offset, line) in band.chunks_exact_mut(width).enumerate() {
-                    let row = index * rows_per_band + offset;
-                    let (top, bottom, vertical) = (
-                        down.first[row] * mask.width,
-                        down.second[row] * mask.width,
-                        down.weight[row],
-                    );
-                    for (column, slot) in line.iter_mut().enumerate() {
-                        let (left, right, horizontal) = (
-                            across.first[column],
-                            across.second[column],
-                            across.weight[column],
-                        );
-                        let upper = mask.values[top + left] * (1. - horizontal)
-                            + mask.values[top + right] * horizontal;
-                        let lower = mask.values[bottom + left] * (1. - horizontal)
-                            + mask.values[bottom + right] * horizontal;
-                        *slot = ((upper * (1. - vertical) + lower * vertical) * 255. + 0.5) as u8;
-                    }
+    let bands = alpha.par_chunks_mut(BAND_ROWS * width).enumerate();
+    bands.for_each_with(
+        (scale, vec![0f32; width]),
+        |(scale, line), (band, alpha)| {
+            for (offset, output) in alpha.chunks_exact_mut(width).enumerate() {
+                scale.row(&mask.values, band * BAND_ROWS + offset, line);
+                for (slot, value) in output.iter_mut().zip(&*line) {
+                    *slot = (value * 255. + 0.5) as u8;
                 }
-            });
-        }
-    });
+            }
+        },
+    );
     Matte {
         width,
         height,
@@ -625,6 +574,8 @@ mod tests {
     fn the_box_filter_averages_clamped_windows() {
         let filtered = box_filter(&[0., 3., 6., 9.], 4, 1, 1);
         assert_eq!(filtered, vec![1.5, 3., 6., 7.5]);
+        let wide_window = box_filter(&[0., 3., 6., 9.], 4, 1, 2);
+        assert_eq!(wide_window, vec![3., 4.5, 4.5, 6.]);
         let tall = box_filter(&[0., 3., 6., 9.], 1, 4, 1);
         assert_eq!(tall, vec![1.5, 3., 6., 7.5]);
     }

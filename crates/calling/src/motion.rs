@@ -1,6 +1,6 @@
 use libwebrtc::video_frame::{I420Buffer, VideoBuffer as _};
 
-use crate::mask::{Mask, axis};
+use crate::mask::{Mask, axis, column_sums};
 
 pub const GRID_WIDTH: usize = 160;
 const BLOCK: usize = 4;
@@ -9,7 +9,8 @@ const COARSE_REACH: isize = 4;
 const FINE_REACH: isize = 1;
 const MOTION_COST: f32 = 0.4;
 const PERSON_SHARE: f32 = 0.2;
-const MAX_BANDS: usize = 4;
+/// Parts of the picture that do not take guesses from each other.
+const BANDS: usize = 4;
 
 /// Mean luma (0..255) on a grid about `GRID_WIDTH` cells wide; the frame a mask was made from and the frame it is shown on are compared on it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -33,20 +34,12 @@ impl LumaGrid {
         let factor = (width / GRID_WIDTH).max(1);
         let (grid_width, grid_height) = (width / factor, height / factor);
         let mut values = vec![0f32; grid_width * grid_height];
-        let mut sums = vec![0u32; grid_width];
+        let mut sums = vec![0u16; grid_width * factor];
         let scale = 1. / (factor * factor) as f32;
         for (row, line) in values.chunks_exact_mut(grid_width).enumerate() {
-            sums.fill(0);
-            for source_row in row * factor..(row + 1) * factor {
-                for (sum, group) in sums
-                    .iter_mut()
-                    .zip(plane[source_row * stride..][..grid_width * factor].chunks_exact(factor))
-                {
-                    *sum += group.iter().map(|&value| u32::from(value)).sum::<u32>();
-                }
-            }
-            for (slot, &sum) in line.iter_mut().zip(&sums) {
-                *slot = sum as f32 * scale;
+            column_sums(plane, stride, row * factor..(row + 1) * factor, &mut sums);
+            for (slot, group) in line.iter_mut().zip(sums.chunks_exact(factor)) {
+                *slot = group.iter().map(|&sum| u32::from(sum)).sum::<u32>() as f32 * scale;
             }
         }
         LumaGrid {
@@ -117,61 +110,59 @@ impl Level<'_> {
     }
 
     /// Mean difference; where the reference mask shows the person, only person pixels count, so blocks on the edge follow the person instead of the still background.
-    fn cost(
+    fn cost<const SIZE: usize>(
         &self,
         (left, top): (isize, isize),
-        size: isize,
         (across, down): (isize, isize),
     ) -> f32 {
-        let (mut plain, mut weighted, mut weight) = (0f32, 0f32, 0f32);
+        let size = SIZE as isize;
+        // One sum per column lets the compiler use vector instructions.
+        let (mut plain, mut weighted, mut weight) = ([0f32; SIZE], [0f32; SIZE], [0f32; SIZE]);
         if Self::fits(self.current, (left, top), size)
             && Self::fits(self.reference, (left + across, top + down), size)
         {
-            let length = size as usize;
             for row in top..top + size {
-                let now = &self.current.values[row as usize * self.current.width + left as usize..]
-                    [..length];
+                let now = row as usize * self.current.width + left as usize;
+                let now = &self.current.values[now..][..SIZE];
                 let source =
                     (row + down) as usize * self.reference.width + (left + across) as usize;
-                let before = &self.reference.values[source..][..length];
+                let before = &self.reference.values[source..][..SIZE];
                 match self.person {
                     Some(person) => {
-                        for ((now, before), share) in now
-                            .iter()
-                            .zip(before)
-                            .zip(&person.values[source..][..length])
-                        {
-                            let difference = (now - before).abs();
-                            plain += difference;
-                            weighted += difference * share;
-                            weight += share;
+                        let share = &person.values[source..][..SIZE];
+                        for lane in 0..SIZE {
+                            let difference = (now[lane] - before[lane]).abs();
+                            plain[lane] += difference;
+                            weighted[lane] += difference * share[lane];
+                            weight[lane] += share[lane];
                         }
                     }
                     None => {
-                        plain += now
-                            .iter()
-                            .zip(before)
-                            .map(|(now, before)| (now - before).abs())
-                            .sum::<f32>()
+                        for lane in 0..SIZE {
+                            plain[lane] += (now[lane] - before[lane]).abs();
+                        }
                     }
                 }
             }
         } else {
             for row in top..top + size {
-                for column in left..left + size {
+                for lane in 0..SIZE {
+                    let column = left + lane as isize;
                     let difference = (self.current.at(column, row)
                         - self.reference.at(column + across, row + down))
                     .abs();
                     let share = self
                         .person
                         .map_or(0., |person| person.at(column + across, row + down));
-                    plain += difference;
-                    weighted += difference * share;
-                    weight += share;
+                    plain[lane] += difference;
+                    weighted[lane] += difference * share;
+                    weight[lane] += share;
                 }
             }
         }
-        let count = (size * size) as f32;
+        let [plain, weighted, weight] =
+            [plain, weighted, weight].map(|lanes| lanes.iter().sum::<f32>());
+        let count = (SIZE * SIZE) as f32;
         let mean = if weight >= PERSON_SHARE * count {
             weighted / weight
         } else {
@@ -180,17 +171,20 @@ impl Level<'_> {
         mean + MOTION_COST * (across.abs() + down.abs()) as f32
     }
 
-    fn best_offset(
+    fn best_offset<const SIZE: usize>(
         &self,
         corner: (isize, isize),
-        size: isize,
         centre: (isize, isize),
         reach: isize,
     ) -> ((isize, isize), f32) {
         let mut best = (centre, f32::MAX);
         for down in centre.1 - reach..=centre.1 + reach {
             for across in centre.0 - reach..=centre.0 + reach {
-                let value = self.cost(corner, size, (across, down));
+                // The motion alone already costs too much.
+                if MOTION_COST * (across.abs() + down.abs()) as f32 >= best.1 {
+                    continue;
+                }
+                let value = self.cost::<SIZE>(corner, (across, down));
                 if value < best.1 {
                     best = ((across, down), value);
                 }
@@ -241,7 +235,6 @@ fn band_offsets(
     rows: std::ops::Range<usize>,
 ) -> Vec<(f32, f32)> {
     let half_window = (WINDOW / 2) as isize;
-    let size = WINDOW as isize;
     let mut offsets: Vec<(f32, f32)> = Vec::with_capacity(columns * rows.len());
     let first_row = rows.start;
     for row in rows {
@@ -250,13 +243,19 @@ fn band_offsets(
                 (column * BLOCK + BLOCK / 2) as isize,
                 (row * BLOCK + BLOCK / 2) as isize,
             );
+            let corner = (centre.0 - half_window, centre.1 - half_window);
+            let still_cost = fine.cost::<WINDOW>(corner, (0, 0));
+            // Every other offset costs at least this much, so none can win.
+            if still_cost <= MOTION_COST {
+                offsets.push((0., 0.));
+                continue;
+            }
             let coarse_corner = (
                 centre.0 / 2 - half_window / 2,
                 centre.1 / 2 - half_window / 2,
             );
             let ((coarse_across, coarse_down), _) =
-                coarse.best_offset(coarse_corner, half_window, (0, 0), COARSE_REACH);
-            let corner = (centre.0 - half_window, centre.1 - half_window);
+                coarse.best_offset::<{ WINDOW / 2 }>(coarse_corner, (0, 0), COARSE_REACH);
             let neighbour = |index: Option<usize>| {
                 index.map(|index: usize| -> (isize, isize) {
                     let (across, down) = offsets[index];
@@ -265,18 +264,23 @@ fn band_offsets(
             };
             let left = neighbour((column > 0).then(|| offsets.len() - 1));
             let above = neighbour((row > first_row).then(|| offsets.len() - columns));
-            let (found, found_cost) = [Some((coarse_across * 2, coarse_down * 2)), left, above]
-                .into_iter()
-                .flatten()
-                .map(|start| fine.best_offset(corner, size, start, FINE_REACH))
-                .min_by(|first, second| first.1.total_cmp(&second.1))
-                .expect("the coarse guess is always there");
-            if fine.cost(corner, size, (0, 0)) <= found_cost {
+            let guess = Some((coarse_across * 2, coarse_down * 2));
+            let (found, found_cost) = [
+                guess,
+                left.filter(|_| left != guess),
+                above.filter(|_| above != guess && above != left),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|start| fine.best_offset::<WINDOW>(corner, start, FINE_REACH))
+            .min_by(|first, second| first.1.total_cmp(&second.1))
+            .expect("the coarse guess is always there");
+            if still_cost <= found_cost {
                 offsets.push((0., 0.));
                 continue;
             }
             let sample = |across: isize, down: isize| {
-                fine.cost(corner, size, (found.0 + across, found.1 + down))
+                fine.cost::<WINDOW>(corner, (found.0 + across, found.1 + down))
             };
             let fine_across = parabola(sample(-1, 0), found_cost, sample(1, 0));
             let fine_down = parabola(sample(0, -1), found_cost, sample(0, 1));
@@ -317,30 +321,18 @@ pub fn estimate(reference: &LumaGrid, current: &LumaGrid, person: &Mask) -> Opti
         current.width.div_ceil(BLOCK),
         current.height.div_ceil(BLOCK),
     );
-    let bands = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(MAX_BANDS);
-    let rows_per_band = rows.div_ceil(bands);
-    let offsets: Vec<(f32, f32)> = std::thread::scope(|scope| {
-        let (fine, coarse) = (&fine, &coarse);
-        let workers: Vec<_> = (0..rows)
-            .step_by(rows_per_band)
-            .map(|first| {
-                scope.spawn(move || {
-                    band_offsets(
-                        fine,
-                        coarse,
-                        columns,
-                        first..(first + rows_per_band).min(rows),
-                    )
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("block matching band"))
-            .collect()
-    });
+    let rows_per_band = rows.div_ceil(BANDS);
+    let offsets: Vec<(f32, f32)> = (0..BANDS)
+        .flat_map(|band| {
+            let first = (band * rows_per_band).min(rows);
+            band_offsets(
+                &fine,
+                &coarse,
+                columns,
+                first..(first + rows_per_band).min(rows),
+            )
+        })
+        .collect();
     let offsets = median_filtered(&offsets, columns, rows);
     Some(Flow {
         columns,
@@ -447,6 +439,19 @@ pub fn propagate_for_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_still_picture_with_camera_noise_has_no_motion() {
+        let grid = |noise: f32| LumaGrid {
+            width: 160,
+            height: 90,
+            values: (0..160 * 90)
+                .map(|cell| (cell * 7919 % 200) as f32 + noise * (cell % 3) as f32)
+                .collect(),
+        };
+        let flow = estimate(&grid(0.), &grid(0.1), &Mask::default()).expect("flow");
+        assert!(flow.is_still());
+    }
 
     const WIDTH: usize = 160;
     const HEIGHT: usize = 90;
