@@ -779,7 +779,7 @@ impl SpanLines<'_> {
                         self.append(&format!(":{name}:"), kind, marks);
                     }
                 }
-                Span::Image { .. } | Span::Quote { .. } => {}
+                Span::Image { .. } | Span::Quote { .. } | Span::ForwardLabel(_) => {}
             }
         }
     }

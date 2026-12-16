@@ -170,7 +170,7 @@ pub use folders::{
 };
 pub use forwarded::{
     FORWARD_LOADING_TEXT, FORWARD_UNAVAILABLE_TEXT, FORWARDED_CONTENT_TYPE, ForwardHeader,
-    ForwardInfo, ForwardState, forwarded_texts, forwards, is_forwarded,
+    ForwardInfo, ForwardLabel, ForwardState, forwarded_texts, forwards, is_forwarded,
 };
 pub use graph::{
     CloudFile, DriveEntry, DriveFolder, FileReference, HostedImage, KeptAttachment, MentionTarget,

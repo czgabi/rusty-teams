@@ -780,6 +780,13 @@ pub(crate) fn push_plain(text: &mut String, spans: &[Span]) {
                 }
             }
             Span::Image { .. } => {}
+            Span::ForwardLabel(label) => {
+                let line = label.text();
+                if !line.is_empty() {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+            }
             Span::CustomEmoji { name, .. } => {
                 text.push(':');
                 text.push_str(name);

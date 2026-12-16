@@ -178,6 +178,9 @@ mod frames {
     use crate::channel_files::DownloadSource;
     use crate::demo;
     use crate::render::{CODE_BLOCK_TAG, CODE_BODY_TAG, CODE_LINE_TAG, CODE_LINES_TAG};
+    use crate::render::{
+        FORWARD_HEADER_TAG, FORWARD_QUOTE_TAG, FORWARD_SENDER_TAG, FORWARD_TIME_TAG,
+    };
     use crate::settings::select_selector;
     use crate::settings::{item_selector, label, label_selector, metrics};
     use crate::settings_section::SettingsSection;
@@ -2983,6 +2986,88 @@ mod frames {
         });
         collect(&mut visual, Some(CODE_LINES_TAG));
         visual
+    }
+
+    /// A forward in Priya's chat of a message in `origin_chat`, with a long sender and a long text.
+    fn open_forward_chat(
+        cx: &mut TestAppContext,
+        origin_chat: &str,
+    ) -> (VisualTestContext, Entity<AppState>) {
+        const CHAT: &str = "demo-chat-priya";
+        let (handle, app) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        let content = serde_json::json!({
+            "originalMessageId": "origin-message",
+            "originalMessageContent": format!("<p>{}</p>", "a long forwarded sentence ".repeat(30)),
+            "originalConversationId": origin_chat,
+            "originalSentDateTime": "2026-10-16T16:53:00.000+00:00",
+            "originalMessageSender": {"user": {"id": "forward-guard-sender", "displayName": "A very long display name | With a department and a company suffix that never ends"}},
+        });
+        let attachments_json = serde_json::json!([{
+            "content_type": "forwardedMessageReference",
+            "id": "origin-message",
+            "content": content.to_string(),
+        }])
+        .to_string();
+        visual.update(|_, cx| {
+            app.update(cx, |state, cx| {
+                let record = store::MessageRecord {
+                    conversation_id: CHAT.to_owned(),
+                    message_id: "forward-guard".to_owned(),
+                    sender_id: Some(demo::DEMO_USER_ID.to_owned()),
+                    sender_name: Some("Me".to_owned()),
+                    created_at: chrono::Utc::now().max(demo::at(0, 10, 48)),
+                    body_html: r#"<p>fyi</p><attachment id="origin-message"></attachment>"#
+                        .to_owned(),
+                    links_json: "[]".to_owned(),
+                    attachments_json,
+                    reactions_json: "[]".to_owned(),
+                    mentions_json: "[]".to_owned(),
+                    ..Default::default()
+                };
+                state
+                    .store
+                    .upsert_messages(&[record])
+                    .expect("store message");
+                state.select(Selection::Chat(CHAT.to_owned()), cx)
+            })
+        });
+        collect(&mut visual, Some(FORWARD_TIME_TAG));
+        (visual, app)
+    }
+
+    #[gpui_kit::test]
+    fn a_forward_header_keeps_the_time_apart_from_name_and_text(cx: &mut TestAppContext) {
+        let (mut visual, _) = open_forward_chat(cx, "demo-chat-mara");
+        for width in [640., 1280.] {
+            visual.simulate_resize(size(px(width), px(800.)));
+            collect(&mut visual, Some(FORWARD_TIME_TAG));
+            let quote = visual
+                .debug_bounds(FORWARD_QUOTE_TAG)
+                .expect("forward quote");
+            let header = visual.debug_bounds(FORWARD_HEADER_TAG).expect("header");
+            let sender = visual.debug_bounds(FORWARD_SENDER_TAG).expect("sender");
+            let time = visual.debug_bounds(FORWARD_TIME_TAG).expect("time");
+            let at = format!("forward@{width}");
+            assert!(
+                time.left() - sender.right() >= px(8. - TOLERANCE),
+                "{at}: time {time:?} touches the sender {sender:?}"
+            );
+            assert!(
+                time.right() <= quote.right() && sender.left() >= quote.left(),
+                "{at}: header {header:?} leaves the quote {quote:?}"
+            );
+            assert!(
+                header.bottom() <= quote.bottom() - px(20.),
+                "{at}: the text does not sit below the header {header:?} in {quote:?}"
+            );
+            assert!(
+                f32::from(sender.size.height - time.size.height).abs() < 8.
+                    && sender.bottom() <= header.bottom() + px(TOLERANCE),
+                "{at}: a long name wraps instead of truncating: {sender:?}"
+            );
+        }
     }
 
     fn wheel_over_code(visual: &mut VisualTestContext, delta: f32) {

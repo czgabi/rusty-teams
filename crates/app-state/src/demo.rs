@@ -2237,15 +2237,18 @@ fn release_messages() -> Vec<MessageRecord> {
             "[]",
             false,
         ),
-        message(
-            chat,
-            "m5e",
-            None,
-            jonas,
-            at(0, 12, 40),
-            "<p>Context from the old planning chat.</p><attachment id=\"1789000000000\"></attachment>",
+        with_attachments(
+            message(
+                chat,
+                "m5e",
+                None,
+                jonas,
+                at(0, 12, 40),
+                "<p>Context from the old planning chat.</p><attachment id=\"1789000000000\"></attachment>",
+                "[]",
+                false,
+            ),
             r#"[{"content_type":"forwardedMessageReference","name":null,"url":null,"text":null,"id":"1789000000000","content":null,"unavailable":true}]"#,
-            false,
         ),
         with_attachments(
             message(

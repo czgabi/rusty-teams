@@ -145,7 +145,7 @@ fn collect(spans: &[Span], parts: &mut BodyParts) {
                 parts.text.push_str(name);
                 parts.text.push(':');
             }
-            Span::Quote { .. } => {}
+            Span::Quote { .. } | Span::ForwardLabel(_) => {}
             Span::Image { hosted_content_url } if is_giphy_url(hosted_content_url) => {
                 parts.gifs += 1
             }

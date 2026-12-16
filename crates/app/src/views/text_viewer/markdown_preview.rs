@@ -109,9 +109,10 @@ fn oversize(block: &Block, bytes: &mut usize) -> bool {
         Block::List { items, .. } => {
             items.len() > MAX_BLOCK_ROWS || items.iter().any(|item| nested(item, bytes))
         }
-        Block::Quote(children) | Block::Reply { children, .. } | Block::Indent { children, .. } => {
-            nested(children, bytes)
-        }
+        Block::Quote(children)
+        | Block::Reply { children, .. }
+        | Block::Forward { children, .. }
+        | Block::Indent { children, .. } => nested(children, bytes),
         Block::Rule | Block::Image { .. } => false,
     };
     over || *bytes > MAX_BLOCK_BYTES
