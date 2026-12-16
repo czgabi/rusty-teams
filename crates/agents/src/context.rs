@@ -175,7 +175,9 @@ mod tests {
             prompt
                 .contains("`schedule_wakeup` of the `teams` MCP server with session_id \"sid-9\"")
         );
-        assert!(prompt.contains("write a short reply to Ada"));
+        assert!(prompt.contains("write a short reply to the sender"));
+        let (_, after_wrapper) = prompt.rsplit_once("</teams_content>").unwrap();
+        assert!(!after_wrapper.contains("Ada"));
         assert!(prompt.contains("User0 (10:00): text 0"));
         let with_extra = build_prompt(
             &AgentAction::build_this("claude"),
