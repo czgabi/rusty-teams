@@ -269,6 +269,25 @@ impl CallLauncher {
             .map_err(|error| error.to_string())
     }
 
+    /// Answers the whole series of the occurrence `wanted`.
+    pub async fn respond_to_series(
+        &self,
+        wanted: &WantedEvent,
+        reply: chatsvc::Reply,
+        send_response: bool,
+        comment: &str,
+    ) -> Result<(), String> {
+        let session = self
+            .ready_engine()
+            .await
+            .ok_or_else(|| not_ready())?
+            .session();
+        chatsvc::Calendar::new(&session)
+            .respond_to_series(wanted, reply, send_response, comment)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn calendar_event_details(
         &self,
         event_id: &str,
