@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -27,16 +28,16 @@ use crate::call::calendar_now::{
     now_scroll_offset_y, offset_differs, shows_hour_grid, work_start_scroll_offset_y,
 };
 use crate::call::event_drag::{
-    DRAG_THRESHOLD, DragPart, EDGE_HEIGHT, EventDrag, Placement, column_at, has_top_edge, part_at,
+    Area, DRAG_THRESHOLD, DragPart, EventDrag, Grips, Placement, column_at, room_around,
 };
 use crate::call::schedule::DEFAULT_LENGTH_MINUTES;
 use crate::call::slot_select::{SlotSelection, minute_at};
 use crate::call::week::CalendarLoadFailure;
 use crate::call::week_grid::{
-    CalendarSpan, EventLook, WeekBlock, WeekDay, WeekLayout, all_day_bars, all_day_lanes,
-    calendar_index, event_look, hour_label, month_shown, week_days,
+    CalendarSpan, EventLook, MINUTES_PER_DAY, WeekBlock, WeekDay, WeekLayout, all_day_bars,
+    all_day_lanes, calendar_index, event_look, hour_label, month_shown, week_days,
 };
-use crate::call::{EventMove, can_drag, clock_range};
+use crate::call::{EventMove, clock_range};
 use crate::i18n::tr;
 use crate::theme;
 use crate::views::widgets::icon;
@@ -104,6 +105,10 @@ const SCROLL_FRAME_LIMIT: Duration = Duration::from_millis(50);
 /// The meeting's own block while its new place is shown elsewhere.
 const MOVED_BLOCK_OPACITY: f32 = 0.4;
 const PREVIEW_FILL_OPACITY: f32 = 0.5;
+const MIN_BLOCK_HEIGHT: f32 = 14.;
+/// The round marks on the edges of the meeting under the pointer.
+const GRIP_MARK_SIZE: f32 = 8.;
+const GRIP_MARK_BORDER: f32 = 2.;
 
 /// A meeting the user pressed on and may be dragging.
 #[derive(Clone)]
@@ -143,6 +148,8 @@ pub struct CalendarView {
     slot_selection: Option<SlotSelection>,
     slot_drag: Option<SlotDrag>,
     held_event: Option<HeldEvent>,
+    /// The draggable block under the pointer: event id and day.
+    hovered_event: Option<(String, NaiveDate)>,
     dropped_event: Option<DroppedEvent>,
     /// The release that ends a drag also clicks the block under it; that click opens nothing.
     swallow_click: bool,
@@ -190,6 +197,7 @@ impl CalendarView {
             slot_selection: None,
             slot_drag: None,
             held_event: None,
+            hovered_event: None,
             dropped_event: None,
             swallow_click: false,
             edge_scrolling: None,
@@ -315,6 +323,10 @@ impl CalendarView {
         self.shown = shown;
         if shown {
             cx.notify();
+        } else {
+            // Hours later nobody remembers the picked time that New meeting would take.
+            self.clear_slot_selection(cx);
+            self.hovered_event = None;
         }
     }
 
@@ -452,27 +464,42 @@ impl CalendarView {
         &mut self,
         event: &CalendarEvent,
         color: Hsla,
-        from: Placement,
-        height: f32,
+        day: NaiveDate,
+        part_at: impl Fn(f32) -> DragPart,
         press: &MouseDownEvent,
     ) {
         if self.dropped_event.is_some() {
             return;
         }
         let grabbed_at = self.exact_minute(press.position);
-        let from_top = (grabbed_at - from.start_minute as f32) / 60. * self.hour_height;
         self.held_event = Some(HeldEvent {
             event: event.clone(),
             color,
             drag: EventDrag {
-                part: part_at(from_top, height),
-                from,
+                part: part_at(grabbed_at),
+                from: Placement::of(event.start, event.end, grid_offset()),
+                grabbed_on: day,
                 grabbed_at,
             },
             pressed_at: press.position,
             target: None,
             moved: false,
         });
+    }
+
+    fn hover_event(&mut self, block: (String, NaiveDate), hovered: bool, cx: &mut Context<Self>) {
+        let now = if hovered {
+            Some(block)
+        } else if self.hovered_event.as_ref() == Some(&block) {
+            None
+        } else {
+            // The pointer is on the next block already.
+            return;
+        };
+        if self.hovered_event != now {
+            self.hovered_event = now;
+            cx.notify();
+        }
     }
 
     fn drag_event_to(
@@ -498,7 +525,7 @@ impl CalendarView {
         }
         let target = Some(
             held.drag
-                .placed(minute, date.unwrap_or(held.drag.from.date)),
+                .placed(minute, date.unwrap_or(held.drag.grabbed_on)),
         );
         if held.target != target {
             held.target = target;
@@ -697,10 +724,9 @@ impl CalendarView {
         })
     }
 
-    fn moved_block(&self, moved: &DroppedEvent) -> Div {
-        let top = moved.place.start_minute as f32 / 60. * self.hour_height;
-        let length = moved.place.end_minute - moved.place.start_minute;
-        let height = (length as f32 / 60. * self.hour_height - BLOCK_GAP).max(14.);
+    /// The part of the moved meeting that lies on one day, from `minutes.0` to `minutes.1`.
+    fn moved_block(&self, moved: &DroppedEvent, minutes: (i64, i64)) -> Div {
+        let (top, height) = self.block_extent(minutes);
         // The column shows the day already.
         let label = clock_range(moved.change.new.0, moved.change.new.1);
         let small = height < SMALL_TITLE_HEIGHT;
@@ -744,6 +770,92 @@ impl CalendarView {
                             ),
                     ),
             )
+    }
+
+    /// Top and height of a block in its day column.
+    fn block_extent(&self, (start, end): (i64, i64)) -> (f32, f32) {
+        let height = (end - start) as f32 / 60. * self.hour_height - BLOCK_GAP;
+        (
+            start as f32 / 60. * self.hour_height,
+            height.max(MIN_BLOCK_HEIGHT),
+        )
+    }
+
+    fn block_area(&self, block: &WeekBlock) -> Area {
+        let (top, height) = self.block_extent((block.start_minute, block.end_minute));
+        let width = 1. / block.lanes as f32;
+        Area {
+            top,
+            bottom: top + height,
+            left: width * block.lane as f32,
+            right: width * (block.lane + 1) as f32,
+        }
+    }
+
+    /// None for a meeting that cannot be dragged.
+    fn grips(
+        &self,
+        blocks: &[WeekBlock],
+        index: usize,
+        event: &CalendarEvent,
+        day: NaiveDate,
+        cx: &App,
+    ) -> Option<Grips> {
+        if self.state.read(cx).event_drag_lock(event).is_some() {
+            return None;
+        }
+        let area = self.block_area(&blocks[index]);
+        let others = blocks
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, block)| self.block_area(block));
+        let place = Placement::of(event.start, event.end, grid_offset());
+        let (mut above, mut below) = room_around(&area, others);
+        // The grid is cut off there, so the grips lie inside the block.
+        if blocks[index].start_minute == 0 {
+            above = 0.;
+        }
+        if blocks[index].end_minute == MINUTES_PER_DAY {
+            below = 0.;
+        }
+        Some(Grips::new(
+            area.bottom - area.top,
+            (above, below),
+            place.date == day,
+            place.on_day(day + chrono::Duration::days(1)).is_none(),
+        ))
+    }
+
+    /// Round marks on the edges of the meeting under the pointer. They lie over all blocks and take
+    /// no presses: the strips of the block itself do.
+    fn grip_marks(&self, block: &WeekBlock, grips: &Grips, color: Hsla) -> Vec<Div> {
+        let area = self.block_area(block);
+        let lowest = 24. * self.hour_height - GRIP_MARK_SIZE;
+        let mark = |edge: f32| {
+            h_flex()
+                .absolute()
+                .top(px((edge - GRIP_MARK_SIZE / 2.).clamp(0., lowest)))
+                .h(px(GRIP_MARK_SIZE))
+                .left(relative(area.left))
+                .w(relative(area.right - area.left))
+                .justify_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(GRIP_MARK_SIZE))
+                        .rounded_full()
+                        .border(px(GRIP_MARK_BORDER))
+                        .border_color(color)
+                        .bg(theme::surface()),
+                )
+        };
+        grips
+            .top
+            .map(|_| mark(area.top))
+            .into_iter()
+            .chain(grips.bottom.map(|_| mark(area.bottom)))
+            .collect()
     }
 
     /// While a block is being picked, follow the pointer outside the grid and over
@@ -1084,6 +1196,7 @@ impl CalendarView {
         events: &[CalendarEvent],
         colors: &[Hsla],
         send_response: bool,
+        cx: &App,
     ) -> Option<Div> {
         // Each all-day event is one bar over the days it covers, as Outlook draws it.
         let bars = all_day_bars(days);
@@ -1119,6 +1232,10 @@ impl CalendarView {
                             let event = events.get(bar.event_index)?.clone();
                             let color = *colors.get(bar.event_index)?;
                             let look = event_look(&event);
+                            let lock =
+                                self.state.read(cx).event_drag_lock(&event).filter(|_| {
+                                    self.held_event.is_none() && self.slot_drag.is_none()
+                                });
                             let open_state = self.state.clone();
                             let (menu_state, menu_event) = (self.state.clone(), event.clone());
                             // Day-qualified id: a multi-day event has one bar per week.
@@ -1144,6 +1261,11 @@ impl CalendarView {
                                             .rounded(theme::radius(6.))
                                             .bg(event_fill(look, color))
                                             .cursor_pointer()
+                                            .when_some(lock, |chip, lock| {
+                                                chip.tooltip(move |window, cx| {
+                                                    Tooltip::new(lock.text()).build(window, cx)
+                                                })
+                                            })
                                             .when(look == EventLook::OutOfOffice, |chip| {
                                                 chip.child(hatched_bar(theme::out_of_office()))
                                             })
@@ -1185,27 +1307,24 @@ impl CalendarView {
         event: &CalendarEvent,
         color: Hsla,
         day: NaiveDate,
+        grips: Option<Grips>,
         send_response: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let app = self.state.read(cx);
-        // Around a daylight saving switch the grid can split a one-day event over two columns.
-        let whole =
-            block.end_minute - block.start_minute == (event.end - event.start).num_minutes();
-        let draggable = whole && !app.mode.read_only && can_drag(event, &app.own_email, &Local);
+        // No hint pops up over a drag that passes by.
+        let lock = self
+            .state
+            .read(cx)
+            .event_drag_lock(event)
+            .filter(|_| self.held_event.is_none() && self.slot_drag.is_none());
         let moved = self
             .moved_event()
             .is_some_and(|moved| moved.event.object_id == event.object_id);
-        let place = Placement {
-            date: day,
-            start_minute: block.start_minute,
-            end_minute: block.end_minute,
-        };
         let (pressed, clicked) = (event.clone(), cx.entity().downgrade());
-        let top = block.start_minute as f32 / 60. * self.hour_height;
-        let height = ((block.end_minute - block.start_minute) as f32 / 60. * self.hour_height
-            - BLOCK_GAP)
-            .max(14.);
+        let hover_key = (event.object_id.clone(), day);
+        let (top, height) = self.block_extent((block.start_minute, block.end_minute));
+        let strips = grips.unwrap_or_default();
+        let (start_minute, hour_height) = (block.start_minute as f32, self.hour_height);
         let width = 1. / block.lanes as f32;
         let compact = height < 36.;
         let small = height < SMALL_TITLE_HEIGHT;
@@ -1239,11 +1358,13 @@ impl CalendarView {
             // Presses on a meeting must not reach the empty-slot layer under it.
             .block_mouse_except_scroll()
             .absolute()
-            .top(px(top))
-            .h(px(height))
+            .top(px(top - strips.above))
+            .h(px(strips.above + height + strips.below))
             .left(relative(width * block.lane as f32))
             .w(relative(width))
             .px(px(BLOCK_GAP))
+            .pt(px(strips.above))
+            .pb(px(strips.below))
             .child(
                 h_flex()
                     .size_full()
@@ -1302,26 +1423,39 @@ impl CalendarView {
                         )
                     }),
             )
-            .when(draggable, |block| {
-                let edge = || {
+            .when_some(lock, |block, lock| {
+                block.tooltip(move |window, cx| Tooltip::new(lock.text()).build(window, cx))
+            })
+            .when_some(grips, |block, grips| {
+                let strip = |height: f32| {
                     div()
                         .absolute()
                         .left_0()
                         .right_0()
-                        .h(px(EDGE_HEIGHT))
+                        .h(px(height))
                         .cursor_ns_resize()
                 };
                 block
-                    .when(has_top_edge(height), |block| block.child(edge().top_0()))
-                    .child(edge().bottom_0())
+                    .children(grips.top.map(|reach| strip(grips.above + reach).top_0()))
+                    .children(
+                        grips
+                            .bottom
+                            .map(|reach| strip(reach + grips.below).bottom_0()),
+                    )
+                    .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+                        view.hover_event(hover_key.clone(), *hovered, cx)
+                    }))
             })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, press: &MouseDownEvent, window, cx| {
                     view.swallow_click = false;
                     // A press on the Join button belongs to the button.
-                    if draggable && !window.default_prevented() {
-                        view.press_event(&pressed, color, place, height, press);
+                    if let Some(grips) = grips.filter(|_| !window.default_prevented()) {
+                        let part_at = |minute: f32| {
+                            grips.part_at((minute - start_minute) / 60. * hour_height, height)
+                        };
+                        view.press_event(&pressed, color, day, part_at, press);
                         cx.notify();
                     }
                 }),
@@ -1427,6 +1561,7 @@ impl CalendarView {
                             })),
                     )
                     .children(days.iter().map(|day| {
+                        let mut marks = Vec::new();
                         let work_day = layout.is_work_day(day.date.weekday());
                         let (work_start, work_end) = work_minutes;
                         let shade = |top: f32, height: f32| {
@@ -1473,22 +1608,37 @@ impl CalendarView {
                                     .filter(|selection| selection.date == day.date)
                                     .map(|selection| self.selection_block(&selection)),
                             )
-                            .children(day.blocks.iter().map(|block| {
+                            .children(day.blocks.iter().enumerate().map(|(index, block)| {
+                                let event = &events[block.event_index];
+                                let color = colors[block.event_index];
+                                let grips = self.grips(&day.blocks, index, event, day.date, cx);
+                                // A press takes the hover away before the drag begins.
+                                let pointed = self
+                                    .held_event
+                                    .as_ref()
+                                    .map(|held| (&held.event.object_id, held.drag.grabbed_on))
+                                    .or(self.hovered_event.as_ref().map(|(id, day)| (id, *day)));
+                                let hovered = !dragging
+                                    && moved.is_none()
+                                    && pointed == Some((&event.object_id, day.date));
+                                if let Some(grips) = grips.filter(|_| hovered) {
+                                    marks = self.grip_marks(block, &grips, color);
+                                }
                                 self.event_block(
                                     block,
-                                    &events[block.event_index],
-                                    colors[block.event_index],
+                                    event,
+                                    color,
                                     day.date,
+                                    grips,
                                     send_response,
                                     cx,
                                 )
                             }))
-                            .children(
-                                moved
-                                    .as_ref()
-                                    .filter(|moved| moved.place.date == day.date)
-                                    .map(|moved| self.moved_block(moved)),
-                            )
+                            .children(marks)
+                            .children(moved.as_ref().and_then(|moved| {
+                                let minutes = moved.place.on_day(day.date)?;
+                                Some(self.moved_block(moved, minutes))
+                            }))
                             .when(today_shown && day.date != today, |column| {
                                 column.child(
                                     div()
@@ -1798,6 +1948,18 @@ impl Render for CalendarView {
         let layout = state.calendar_layout();
         let dates = state.calendar_dates();
         let days = week_days(&events, &dates, offset);
+        // A block that went away never says that the pointer left it.
+        if self.hovered_event.as_ref().is_some_and(|(id, date)| {
+            !days.iter().any(|day| {
+                day.date == *date
+                    && day
+                        .blocks
+                        .iter()
+                        .any(|block| events[block.event_index].object_id == *id)
+            })
+        }) {
+            self.hovered_event = None;
+        }
         // A picked block goes away once its day scrolls out of view or Month shows.
         if self.slot_selection.is_some_and(|picked| {
             span == CalendarSpan::Month || !picked.fits(&dates, self.step_minutes())
@@ -1863,7 +2025,13 @@ impl Render for CalendarView {
                         } else {
                             calendar
                                 .child(self.day_headers(&days, today))
-                                .children(self.all_day_row(&days, &events, &colors, send_response))
+                                .children(self.all_day_row(
+                                    &days,
+                                    &events,
+                                    &colors,
+                                    send_response,
+                                    cx,
+                                ))
                                 .child(self.grid(
                                     &days,
                                     &events,

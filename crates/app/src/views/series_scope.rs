@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use super::new_meeting_dialog::open_edit_meeting;
 use crate::app_state::AppState;
-use crate::call::{EditScope, EditSubject, LoadedEdit, starts_and_ends_on_one_day};
+use crate::call::{EditScope, EditSubject, LoadedEdit};
 use crate::i18n::{tr, tr_with};
 use crate::theme;
 
@@ -107,7 +107,7 @@ pub(super) fn scope_options(
 /// Opens the meeting form, for a series after asking what the edit is for.
 pub fn open_edit(state: Entity<AppState>, loaded: LoadedEdit, window: &mut Window, cx: &mut App) {
     if loaded.series.is_none() {
-        open_form(state, &loaded, EditScope::ThisEvent, window, cx);
+        open_edit_meeting(state, &loaded, EditScope::ThisEvent, window, cx);
         return;
     }
     let scope = cx.new(|_| EditScope::default());
@@ -129,7 +129,7 @@ pub fn open_edit(state: Entity<AppState>, loaded: LoadedEdit, window: &mut Windo
                     .on_click(move |_, window, cx| {
                         let scope = *confirmed.read(cx);
                         window.close_dialog(cx);
-                        open_form(state.clone(), &loaded, scope, window, cx);
+                        open_edit_meeting(state.clone(), &loaded, scope, window, cx);
                     }),
             );
         dialog
@@ -145,26 +145,6 @@ pub fn open_edit(state: Entity<AppState>, loaded: LoadedEdit, window: &mut Windo
             // Enter reaches this before the focused button, so it must not decide anything.
             .on_ok(|_, _, _| false)
     });
-}
-
-fn open_form(
-    state: Entity<AppState>,
-    loaded: &LoadedEdit,
-    scope: EditScope,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let subject = loaded.subject(scope);
-    // The server has confirmed the organizer, but the event may have become a longer one.
-    if starts_and_ends_on_one_day(&subject.event, &Local) {
-        open_edit_meeting(state, loaded, scope, window, cx);
-    } else {
-        let key = match scope {
-            EditScope::ThisEvent => "calls.meeting.err_changed",
-            EditScope::WholeSeries => "calls.meeting.err_series_form",
-        };
-        state.update(cx, |state, cx| state.raise_notice(tr(key), None, cx));
-    }
 }
 
 #[cfg(test)]

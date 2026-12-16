@@ -20,11 +20,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+use crate::call::EditLock;
 use crate::call::week_grid::is_effective_all_day;
 use crate::i18n::{tr, tr_args};
 use crate::theme::{self, ElevatedSurface as _};
 use crate::views::avatar::person_avatar;
-use crate::views::series_scope::open_edit;
+use crate::views::series_scope::{note, open_edit};
 use crate::window_corners::WindowCorners as _;
 
 const CARD_WIDTH: f32 = 440.;
@@ -182,7 +183,14 @@ impl EventPeek {
                     best
                 }
             });
-        if let Some(event) = best {
+        if let Some(mut event) = best {
+            // Only the week's own copy knows what Graph said about the organizer.
+            event.is_organizer = event.is_organizer.or(app
+                .calendar_week
+                .events
+                .iter()
+                .find(|known| known.object_id == key)
+                .and_then(|known| known.is_organizer));
             self.event = event;
         }
         self.refresh_agenda();
@@ -492,18 +500,20 @@ impl EventPeek {
             );
         }
 
-        header.child(
-            h_flex()
-                .w_full()
-                .pt(px(8.))
-                .gap(px(8.))
-                .flex_wrap()
-                .items_center()
-                .children(self.edit_button(cx))
-                .children(self.join_chat_buttons(cx))
-                .children(self.rsvp_menu(cx))
-                .children(self.google_action_buttons()),
-        )
+        header
+            .child(
+                h_flex()
+                    .w_full()
+                    .pt(px(8.))
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .items_center()
+                    .children(self.edit_button(cx))
+                    .children(self.join_chat_buttons(cx))
+                    .children(self.rsvp_menu(cx))
+                    .children(self.google_action_buttons()),
+            )
+            .children(self.edit_lock_note(cx).map(|note| note.w_full().pt(px(8.))))
     }
 
     /// "3 of 5 accepted", as Teams shows under the subject.
@@ -676,10 +686,15 @@ impl EventPeek {
         buttons
     }
 
+    /// Why there is no Edit button. An event's own "cancelled" mark says it already.
+    fn edit_lock_note(&self, cx: &App) -> Option<Div> {
+        let lock = self.state.read(cx).event_edit_lock(&self.event)?;
+        (lock != EditLock::Cancelled).then(|| note(lock.text()))
+    }
+
     fn edit_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let app = self.state.read(cx);
-        if app.mode.read_only || !crate::call::can_edit(&self.event, &app.own_email, &chrono::Local)
-        {
+        if app.event_edit_lock(&self.event).is_some() {
             return None;
         }
         let state = self.state.clone();
@@ -838,7 +853,8 @@ impl EventPeek {
                 self.location_chip()
                     .map(|chip| fact_row(IconName::MapPin, chip)),
             )
-            .children(self.google_meta_rows(cx));
+            .children(self.google_meta_rows(cx))
+            .children(self.edit_lock_note(cx));
         let controls = self.rsvp_message_controls(cx);
         if !controls.is_empty() {
             facts = facts.child(v_flex().gap(px(ROW_GAP)).children(controls));

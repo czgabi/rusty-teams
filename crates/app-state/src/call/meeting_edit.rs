@@ -2,7 +2,7 @@ use chatsvc::{
     CalendarEvent, CalendarSource, EditKind, Repeat, ResponseType, SaveError, SeenEvent,
     WantedEvent, split_event_body,
 };
-use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use gpui_kit::Context;
 use tokio::sync::oneshot;
 
@@ -114,21 +114,48 @@ impl MeetingEdit {
 
     /// Only a single event can start to repeat here.
     pub fn can_repeat(&self) -> bool {
-        self.subject.kind == EditKind::Single
+        self.subject.kind == EditKind::Single && !self.is_all_day()
+    }
+
+    pub fn is_all_day(&self) -> bool {
+        self.subject.event.all_day
+    }
+
+    /// The form asks for the last day only when the event ends on another one than it starts.
+    pub fn shows_end_date(&self) -> bool {
+        !self.is_series() && !self.is_all_day() && self.original.end_date != self.original.date
+    }
+
+    /// The day a series' event ends on. The form shows its times alone, so an event that ran over
+    /// midnight still does when the end is not after the start.
+    pub fn series_end_date(
+        &self,
+        date: NaiveDate,
+        start: NaiveTime,
+        end: NaiveTime,
+    ) -> Option<NaiveDate> {
+        let days = self.original.end_date? - self.original.date?;
+        let length = self.original_end - self.original_start;
+        if days >= Duration::days(1) && length < Duration::days(1) {
+            Some(date + Duration::days(i64::from(end <= start)))
+        } else {
+            Some(date + days)
+        }
     }
 
     /// The meeting as it was, without the form's checks: an untitled meeting is still editable.
-    fn original_draft(&self, time_zone_name: Option<String>) -> MeetingDraft {
+    pub fn original_draft(&self, time_zone_name: Option<String>) -> MeetingDraft {
         let values = &self.original;
         let date = values
             .date
             .unwrap_or_else(|| self.original_start.date_naive());
+        let end_date = values.end_date.unwrap_or(date);
         MeetingDraft {
             subject: values.subject.clone(),
             start: self.original_start,
             end: self.original_end,
             local_start: date.and_time(values.start),
-            local_end: date.and_time(values.end),
+            local_end: end_date.and_time(values.end),
             time_zone_name,
             repeat: values.repeat,
             details: values.details.clone(),
@@ -138,46 +165,89 @@ impl MeetingEdit {
     }
 }
 
-/// An event of the user's own Outlook calendar that has times and is not cancelled.
-///
-/// A personal event can come without an organizer. With nobody invited and no answer to give it
-/// is the user's own; the save still asks the server, which knows the organizer.
-fn is_own(event: &CalendarEvent, own_email: &str) -> bool {
-    let organizes = match event.organizer_address.as_deref() {
-        Some(address) => !own_email.is_empty() && address.eq_ignore_ascii_case(own_email),
-        None => {
-            event.response == ResponseType::NotResponded
-                && event.organizer_name.is_none()
-                && event.attendees.is_empty()
-        }
-    };
-    event.source == CalendarSource::Outlook
-        && !event.cancelled
-        && !event.all_day
-        && (event.response == ResponseType::Organizer || organizes)
+/// Why an event cannot be changed, or not by dragging it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditLock {
+    ReadOnlyMode,
+    /// Not an Outlook event.
+    OtherSource,
+    Cancelled,
+    SomebodyElses,
+    /// Nothing has said yet who organizes it. A guess would offer a change the server refuses.
+    OrganizerUnknown,
+    DragAllDay,
+    DragSeveralDays,
+    /// Other calendars show it too: a drag would only reach the Outlook copy.
+    DragSeveralCalendars,
 }
 
-/// The form shows one day with a start and an end time, so all-day and multi-day meetings stay
-/// read-only here.
-pub fn can_edit(event: &CalendarEvent, own_email: &str, zone: &impl TimeZone) -> bool {
-    is_own(event, own_email) && starts_and_ends_on_one_day(event, zone)
+impl EditLock {
+    pub fn text(self) -> String {
+        app_base::ui_locale::tr(match self {
+            EditLock::ReadOnlyMode => "calls.meeting.err_edit_read_only",
+            EditLock::OtherSource => "calls.meeting.lock_other_source",
+            EditLock::Cancelled => "calls.meeting.lock_cancelled",
+            EditLock::SomebodyElses => "calls.meeting.err_not_own",
+            EditLock::OrganizerUnknown => "calls.meeting.lock_organizer_unknown",
+            EditLock::DragAllDay => "calls.meeting.lock_drag_all_day",
+            EditLock::DragSeveralDays => "calls.meeting.lock_drag_several_days",
+            EditLock::DragSeveralCalendars => "calls.meeting.lock_drag_several_calendars",
+        })
+    }
 }
 
-pub fn starts_and_ends_on_one_day(event: &CalendarEvent, zone: &impl TimeZone) -> bool {
-    event.start.with_timezone(zone).date_naive() == event.end.with_timezone(zone).date_naive()
+/// Whether the user organizes the event: what Graph said, else what the list itself proves. An
+/// address that is not the user's main one can still be an alias, so it proves nothing.
+fn organizes(event: &CalendarEvent, own_email: &str) -> Option<bool> {
+    let own_address = event
+        .organizer_address
+        .as_deref()
+        .is_some_and(|address| !own_email.is_empty() && address.eq_ignore_ascii_case(own_email));
+    event
+        .is_organizer
+        .or((event.response == ResponseType::Organizer || own_address).then_some(true))
 }
 
-/// Whether the event can be moved on the hour grid. One that other calendars show too stays: the
-/// change would only reach the Outlook copy.
-pub fn can_drag(event: &CalendarEvent, own_email: &str, zone: &impl TimeZone) -> bool {
-    let last_moment = event.end - Duration::seconds(1);
-    is_own(event, own_email)
-        && event
+/// Why the event cannot be opened in the meeting form.
+fn edit_lock(event: &CalendarEvent, own_email: &str) -> Option<EditLock> {
+    if event.source != CalendarSource::Outlook {
+        return Some(EditLock::OtherSource);
+    }
+    if event.cancelled {
+        return Some(EditLock::Cancelled);
+    }
+    match organizes(event, own_email) {
+        Some(true) => None,
+        Some(false) => Some(EditLock::SomebodyElses),
+        None => Some(EditLock::OrganizerUnknown),
+    }
+}
+
+/// Why the event cannot be moved on the hour grid.
+fn drag_lock(event: &CalendarEvent, own_email: &str) -> Option<EditLock> {
+    let several_calendars = || {
+        event
             .sources
             .iter()
-            .all(|source| *source == CalendarSource::Outlook)
-        && event.start.with_timezone(zone).date_naive()
-            == last_moment.with_timezone(zone).date_naive()
+            // A group's copy follows the organizer's own event.
+            .any(|source| {
+                !matches!(
+                    source,
+                    CalendarSource::Outlook | CalendarSource::OutlookOther
+                )
+            })
+    };
+    edit_lock(event, own_email).or_else(|| {
+        if event.all_day {
+            Some(EditLock::DragAllDay)
+        } else if event.end - event.start >= Duration::days(1) {
+            Some(EditLock::DragSeveralDays)
+        } else if several_calendars() {
+            Some(EditLock::DragSeveralCalendars)
+        } else {
+            None
+        }
+    })
 }
 
 /// Everyone on the attendee list except the organizer.
@@ -219,6 +289,7 @@ pub fn edit_for(loaded: &LoadedEdit, scope: EditScope, zone: &impl TimeZone) -> 
             subject: event.subject.clone(),
             date: Some(start.date()),
             start: start.time(),
+            end_date: Some(end.date()),
             end: end.time(),
             repeat: Repeat::Never,
             details,
@@ -233,6 +304,20 @@ pub fn edit_for(loaded: &LoadedEdit, scope: EditScope, zone: &impl TimeZone) -> 
 }
 
 impl AppState {
+    pub fn event_edit_lock(&self, event: &CalendarEvent) -> Option<EditLock> {
+        if self.mode.read_only {
+            return Some(EditLock::ReadOnlyMode);
+        }
+        edit_lock(event, &self.own_email)
+    }
+
+    pub fn event_drag_lock(&self, event: &CalendarEvent) -> Option<EditLock> {
+        if self.mode.read_only {
+            return Some(EditLock::ReadOnlyMode);
+        }
+        drag_lock(event, &self.own_email)
+    }
+
     /// The event and its series, read fresh from the server with full body and attendee list, so
     /// an edit never starts from a truncated preview. Fails for an event the user cannot change.
     pub fn load_event_for_edit(
@@ -359,30 +444,97 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_the_organizer_edits_one_day_outlook_meetings() {
-        assert!(can_edit(&own_meeting(), ME, &plus_one()));
-        let invited = CalendarEvent {
-            response: ResponseType::Accepted,
-            organizer_address: Some("mara@example.invalid".into()),
+    /// What the Teams list has for an event, the user's own ones included: a name, no address.
+    fn listed(response: ResponseType) -> CalendarEvent {
+        CalendarEvent {
+            response,
+            organizer_name: Some("Me".into()),
+            organizer_address: None,
+            attendees: Vec::new(),
             ..own_meeting()
+        }
+    }
+
+    #[test]
+    fn an_event_stays_locked_until_it_is_known_who_organizes_it() {
+        for response in [ResponseType::NotResponded, ResponseType::Accepted] {
+            let event = listed(response);
+            assert_eq!(edit_lock(&event, ME), Some(EditLock::OrganizerUnknown));
+            assert_eq!(drag_lock(&event, ME), Some(EditLock::OrganizerUnknown));
+            let own = CalendarEvent {
+                is_organizer: Some(true),
+                ..event.clone()
+            };
+            assert_eq!((edit_lock(&own, ME), drag_lock(&own, ME)), (None, None));
+            let invited = CalendarEvent {
+                is_organizer: Some(false),
+                ..event
+            };
+            assert_eq!(edit_lock(&invited, ME), Some(EditLock::SomebodyElses));
+        }
+    }
+
+    #[test]
+    fn a_series_the_list_itself_calls_own_is_free_without_an_address() {
+        let event = CalendarEvent {
+            series: true,
+            ..listed(ResponseType::Organizer)
         };
-        assert!(!can_edit(&invited, ME, &plus_one()));
+        assert_eq!((edit_lock(&event, ME), drag_lock(&event, ME)), (None, None));
+    }
+
+    #[test]
+    fn the_own_address_counts_until_graph_says_otherwise() {
+        let own = CalendarEvent {
+            organizer_address: Some("Me@Example.invalid".into()),
+            ..listed(ResponseType::NotResponded)
+        };
+        assert_eq!(edit_lock(&own, ME), None);
+        assert_eq!(edit_lock(&own, ""), Some(EditLock::OrganizerUnknown));
+        let alias = CalendarEvent {
+            organizer_address: Some("alias@example.invalid".into()),
+            ..own.clone()
+        };
+        assert_eq!(edit_lock(&alias, ME), Some(EditLock::OrganizerUnknown));
+        let not_own = CalendarEvent {
+            is_organizer: Some(false),
+            ..own
+        };
+        assert_eq!(edit_lock(&not_own, ME), Some(EditLock::SomebodyElses));
+    }
+
+    #[test]
+    fn other_sources_and_cancelled_events_stay_locked() {
         let google = CalendarEvent {
             source: CalendarSource::Google,
             ..own_meeting()
         };
-        assert!(!can_edit(&google, ME, &plus_one()));
-        let all_day = CalendarEvent {
-            all_day: true,
+        assert_eq!(edit_lock(&google, ME), Some(EditLock::OtherSource));
+        let cancelled = CalendarEvent {
+            cancelled: true,
             ..own_meeting()
         };
-        assert!(!can_edit(&all_day, ME, &plus_one()));
-        let overnight = CalendarEvent {
-            end: Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap(),
+        assert_eq!(edit_lock(&cancelled, ME), Some(EditLock::Cancelled));
+    }
+
+    #[test]
+    fn shared_and_group_calendars_stay_locked_even_for_an_organizer() {
+        // There `isOrganizer` speaks about the calendar's owner, and the app only reads them.
+        let shared = CalendarEvent {
+            source: CalendarSource::OutlookOther,
+            sources: vec![CalendarSource::OutlookOther],
+            is_organizer: Some(true),
+            organizer_address: Some(ME.into()),
             ..own_meeting()
         };
-        assert!(!can_edit(&overnight, ME, &plus_one()));
+        assert_eq!(edit_lock(&shared, ME), Some(EditLock::OtherSource));
+        assert_eq!(drag_lock(&shared, ME), Some(EditLock::OtherSource));
+        // The user's own event that a group calendar shows as well.
+        let own_with_group_copy = CalendarEvent {
+            sources: vec![CalendarSource::Outlook, CalendarSource::OutlookOther],
+            ..own_meeting()
+        };
+        assert_eq!(drag_lock(&own_with_group_copy, ME), None);
     }
 
     #[test]
@@ -403,48 +555,72 @@ mod tests {
     }
 
     #[test]
-    fn a_personal_event_without_an_organizer_is_the_users_own() {
-        let reminder = CalendarEvent {
-            response: ResponseType::NotResponded,
-            organizer_name: None,
-            organizer_address: None,
-            attendees: Vec::new(),
-            ..own_meeting()
-        };
-        assert!(can_edit(&reminder, ME, &plus_one()));
-        assert!(can_drag(&reminder, ME, &plus_one()));
-        let from_someone = CalendarEvent {
-            organizer_name: Some("Mara Lindqvist".into()),
-            ..reminder.clone()
-        };
-        assert!(!can_edit(&from_someone, ME, &plus_one()));
-        let own_address = CalendarEvent {
-            organizer_address: Some("Me@Example.invalid".into()),
-            ..from_someone
-        };
-        assert!(can_edit(&own_address, ME, &plus_one()));
-        // Without a known own address no organizer counts as the user.
-        assert!(!can_edit(&own_address, "", &plus_one()));
-    }
-
-    #[test]
-    fn only_events_of_one_calendar_and_day_can_be_dragged() {
-        assert!(can_drag(&own_meeting(), ME, &plus_one()));
+    fn long_and_shared_events_are_edited_but_not_dragged() {
         let merged = CalendarEvent {
             sources: vec![CalendarSource::Outlook, CalendarSource::Google],
             ..own_meeting()
         };
-        assert!(!can_drag(&merged, ME, &plus_one()));
-        let until_midnight = CalendarEvent {
-            end: Utc.with_ymd_and_hms(2026, 12, 14, 23, 0, 0).unwrap(),
+        let all_day = CalendarEvent {
+            all_day: true,
             ..own_meeting()
         };
-        assert!(can_drag(&until_midnight, ME, &plus_one()));
+        let two_days = CalendarEvent {
+            end: own_meeting().start + Duration::days(2),
+            ..own_meeting()
+        };
+        for (event, lock) in [
+            (merged, EditLock::DragSeveralCalendars),
+            (all_day, EditLock::DragAllDay),
+            (two_days, EditLock::DragSeveralDays),
+        ] {
+            assert_eq!(edit_lock(&event, ME), None);
+            assert_eq!(drag_lock(&event, ME), Some(lock));
+        }
         let overnight = CalendarEvent {
-            end: Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap(),
+            end: own_meeting().start + Duration::hours(12),
             ..own_meeting()
         };
-        assert!(!can_drag(&overnight, ME, &plus_one()));
+        assert_eq!(drag_lock(&overnight, ME), None);
+    }
+
+    #[test]
+    fn an_event_that_ends_at_midnight_or_later_shows_its_last_day() {
+        let until = |hour: u32| CalendarEvent {
+            end: Utc.with_ymd_and_hms(2026, 12, 14, hour, 0, 0).unwrap(),
+            ..own_meeting()
+        };
+        let edit = |event| edit_for(&demo_edit(event), EditScope::ThisEvent, &plus_one());
+        assert!(!edit(until(22)).shows_end_date());
+        // 23:00 UTC is midnight in this zone.
+        let midnight = edit(until(23));
+        assert!(midnight.shows_end_date());
+        assert_eq!(
+            midnight.original.end_date.unwrap().to_string(),
+            "2026-12-15"
+        );
+        assert_eq!(
+            midnight.original_draft(None).local_end.to_string(),
+            "2026-12-15 00:00:00"
+        );
+    }
+
+    #[test]
+    fn a_series_over_midnight_keeps_crossing_it_only_while_its_times_say_so() {
+        let time = |hour| NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let ends = |event, start, end| {
+            edit_for(&demo_edit(event), EditScope::ThisEvent, &plus_one())
+                .series_end_date(date, time(start), time(end))
+                .unwrap()
+        };
+        let overnight = CalendarEvent {
+            end: own_meeting().start + Duration::hours(12),
+            ..own_meeting()
+        };
+        assert_eq!(ends(overnight.clone(), 22, 2), date + Duration::days(1));
+        assert_eq!(ends(overnight, 20, 23), date);
+        // A one-day event with its times the wrong way round stays a mistake the form reports.
+        assert_eq!(ends(own_meeting(), 16, 15), date);
     }
 
     #[test]

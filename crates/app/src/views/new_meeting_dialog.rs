@@ -2,8 +2,7 @@ use chatsvc::{Repeat, SaveError, ShowAs};
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::date_picker::DatePicker;
-use gpui_kit::component::date_picker::DatePickerState;
+use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -39,6 +38,8 @@ struct MeetingForm {
     people: Entity<NewChatDraft>,
     date: Entity<DatePickerState>,
     start: Entity<TimeFieldState>,
+    /// Shown only for an event that ends on another day than it starts.
+    end_date: Entity<DatePickerState>,
     end: Entity<TimeFieldState>,
     details: Entity<TextareaState>,
     repeat: Repeat,
@@ -49,6 +50,9 @@ struct MeetingForm {
     /// The event is no longer what the form opened with, or the last save may have arrived:
     /// sending again could overwrite something or write twice.
     stale: bool,
+    /// The day the form starts on, so a new one takes the last day along.
+    start_day: NaiveDate,
+    _date_changes: Subscription,
 }
 
 impl MeetingForm {
@@ -69,6 +73,26 @@ impl MeetingForm {
             picker.set_date(start_moment.date(), window, cx);
             picker
         });
+        let end_date = cx.new(|cx| {
+            let mut picker = DatePickerState::new(window, cx).date_format(DATE_FORMAT);
+            picker.set_date(end_moment.date(), window, cx);
+            picker
+        });
+        let date_changes = cx.subscribe_in(
+            &date,
+            window,
+            |form, date, _: &DatePickerEvent, window, cx| {
+                let Some(day) = date.read(cx).date().start() else {
+                    return;
+                };
+                let moved = day - std::mem::replace(&mut form.start_day, day);
+                form.end_date.update(cx, |picker, cx| {
+                    if let Some(last) = picker.date().start() {
+                        picker.set_date(last + moved, window, cx);
+                    }
+                });
+            },
+        );
         let start = cx.new(|cx| {
             let mut field = TimeFieldState::new(window, cx);
             field.set_time(start_moment.time(), window, cx);
@@ -90,6 +114,7 @@ impl MeetingForm {
             people,
             date,
             start,
+            end_date,
             end,
             details,
             repeat: Repeat::Never,
@@ -98,6 +123,8 @@ impl MeetingForm {
             error: None,
             sending: false,
             stale: false,
+            start_day: start_moment.date(),
+            _date_changes: date_changes,
         }
     }
 
@@ -126,6 +153,34 @@ impl MeetingForm {
         cx.notify();
     }
 
+    fn is_all_day(&self) -> bool {
+        self.edit.as_ref().is_some_and(MeetingEdit::is_all_day)
+    }
+
+    fn shows_end_date(&self) -> bool {
+        self.edit.as_ref().is_some_and(MeetingEdit::shows_end_date)
+    }
+
+    /// The day the meeting ends on. None: the day it starts on.
+    fn last_day(
+        &self,
+        date: Option<NaiveDate>,
+        start: NaiveTime,
+        end: NaiveTime,
+        cx: &App,
+    ) -> Option<NaiveDate> {
+        let edit = self.edit.as_ref()?;
+        if edit.is_all_day() {
+            edit.original.end_date
+        } else if edit.is_series() {
+            edit.series_end_date(date?, start, end)
+        } else if edit.shows_end_date() {
+            self.end_date.read(cx).date().start()
+        } else {
+            None
+        }
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending || self.stale {
             return;
@@ -141,18 +196,22 @@ impl MeetingForm {
                 mail: pick.mail.clone(),
             })
             .collect();
+        let date = self.date.read(cx).date().start();
+        let (start, end) = (self.start.read(cx).time(), self.end.read(cx).time());
         let values = FormValues {
             subject: self.title.read(cx).value().to_string(),
-            date: self.date.read(cx).date().start(),
-            start: self.start.read(cx).time(),
-            end: self.end.read(cx).time(),
+            date,
+            start,
+            end_date: self.last_day(date, start, end, cx),
+            end,
             repeat: self.repeat,
             details: self.details.read(cx).value().to_string(),
             show_as: self.show_as,
             people,
         };
         let time_zone_name = self.state.read(cx).own_time_zone.clone();
-        let draft = match draft_from_form(values, &Local, time_zone_name) {
+        let original = self.edit.as_ref().map(|edit| edit.original_draft(None));
+        let draft = match draft_from_form(values, original.as_ref(), &Local, time_zone_name) {
             Ok(draft) => draft,
             Err(message) => {
                 self.error = Some(message);
@@ -184,6 +243,37 @@ impl MeetingForm {
             .ok();
         })
         .detach();
+    }
+}
+
+impl MeetingForm {
+    /// Day, start and end in one row, or a row each for start and end when they need a day each.
+    fn when_rows(&self) -> Vec<Div> {
+        let row = || h_flex().gap(px(8.)).items_end();
+        let day = |label: &str, picker: &Entity<DatePickerState>| {
+            div().w(px(DATE_FIELD_WIDTH)).child(labeled(
+                &tr(label),
+                DatePicker::new(picker).cleanable(false),
+            ))
+        };
+        let time = |label: &str, field: &Entity<TimeFieldState>| {
+            div()
+                .w(px(TIME_FIELD_WIDTH))
+                .child(labeled(&tr(label), TimeField::new(field)))
+        };
+        let start = row()
+            .debug_selector(|| "new-meeting/when".into())
+            .when(!self.edits_a_series(), |row| {
+                row.child(day("calls.meeting.date", &self.date))
+            })
+            .child(time("calls.meeting.start", &self.start));
+        let end = time("calls.meeting.end", &self.end);
+        if self.shows_end_date() {
+            let end_day = day("calls.meeting.end_date", &self.end_date);
+            vec![start, row().child(end_day).child(end)]
+        } else {
+            vec![start.child(end)]
+        }
     }
 }
 
@@ -276,29 +366,17 @@ impl Render for MeetingForm {
                     .border_color(theme::border())
                     .child(self.people.clone()),
             ))
-            .child(
-                h_flex()
-                    .debug_selector(|| "new-meeting/when".into())
-                    .gap(px(8.))
-                    .items_end()
-                    .when(!self.edits_a_series(), |row| {
-                        row.child(div().w(px(DATE_FIELD_WIDTH)).child(labeled(
-                            &tr("calls.meeting.date"),
-                            DatePicker::new(&self.date).cleanable(false),
-                        )))
-                    })
-                    .child(div().w(px(TIME_FIELD_WIDTH)).child(labeled(
-                        &tr("calls.meeting.start"),
-                        TimeField::new(&self.start),
-                    )))
-                    .child(
-                        div()
-                            .w(px(TIME_FIELD_WIDTH))
-                            .child(labeled(&tr("calls.meeting.end"), TimeField::new(&self.end))),
-                    ),
-            )
+            .map(|form| {
+                if self.is_all_day() {
+                    form.child(note(tr("calls.meeting.all_day_stays")))
+                } else {
+                    form.children(self.when_rows())
+                }
+            })
             .when_some(
-                self.edit.as_ref().filter(|edit| edit.is_series()),
+                self.edit
+                    .as_ref()
+                    .filter(|edit| edit.is_series() && !edit.is_all_day()),
                 |form, edit| {
                     form.child(note(tr("calls.meeting.series_days_stay")))
                         .child(series_warnings(&edit.subject))
@@ -368,7 +446,8 @@ pub fn open_edit_meeting(
     let date = values
         .date
         .unwrap_or_else(|| edit.original_start.with_timezone(&Local).date_naive());
-    let when = (date.and_time(values.start), date.and_time(values.end));
+    let end_date = values.end_date.unwrap_or(date);
+    let when = (date.and_time(values.start), end_date.and_time(values.end));
     let people = values
         .people
         .iter()

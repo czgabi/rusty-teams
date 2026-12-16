@@ -554,34 +554,8 @@ calls:
     details: Szczegóły
     details_placeholder: Dodaj szczegóły
     teams_link_added: Dodano link do spotkania w Teams
-    edit_title: "Edytuj spotkanie"
-    send_update: "Wyślij aktualizację"
-    err_edit_read_only: "W trybie tylko do odczytu nie można edytować spotkań."
-    scope_title: "Edytuj wydarzenie cykliczne"
-    scope_event: "Tylko to wydarzenie"
-    scope_series: "Wszystkie wydarzenia z serii"
-    time_title: "Zmienić godzinę?"
-    time_before: "Było"
-    time_after: "Będzie"
-    saving: "Zapisywanie..."
-    checking: "Sprawdzanie wydarzenia..."
-    update_goes_out: "Wszyscy zaproszeni otrzymają aktualizację."
-    series_days_stay: "Dni serii pozostają bez zmian."
-    series_reset: "Nowa godzina może cofnąć osobne zmiany i usunięcia wydarzeń."
-    series_reset_days: "Nowa godzina może cofnąć osobne zmiany i usunięcia w tych dniach: %{dates}"
-    series_in_utc: "Ta seria jest zapisana w UTC. Jej godzina przesuwa się o godzinę przy zmianie czasu."
-    err_series_form: "Tę serię można edytować tylko w programie Outlook."
-    err_changed: "To wydarzenie zmieniło się od czasu wczytania kalendarza. Nic nie zapisano. Spróbuj ponownie z aktualną wersją."
-    err_not_own: "Tylko organizator może zmienić to wydarzenie."
-    err_time_zone: "Strefy czasowej tego wydarzenia nie można tu bezpiecznie zmienić. Nic nie zapisano. Zmień je w programie Outlook."
-    err_other_day: "Seria powtarza się w stałe dni. Na inny dzień można przenieść tylko to wydarzenie."
-    err_clock_change: "Między tymi godzinami następuje zmiana czasu, dlatego można przenieść tylko to wydarzenie."
-    err_neighbour: "Outlook nie pozwala przenieść wydarzenia na dzień innego wydarzenia z serii ani dalej. Nic nie zapisano."
-    err_not_saved: "Nic nie zapisano: %{reason}"
-    err_unclear: "Nie wiadomo, czy zmiana została zapisana. Sprawdź wydarzenie w kalendarzu, zanim zmienisz je ponownie."
 calendar:
   peek:
-    edit: Edytuj
     all_day: Cały dzień
     teams_meeting: Spotkanie w aplikacji Microsoft Teams
     google_meet: Google Meet

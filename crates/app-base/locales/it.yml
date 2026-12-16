@@ -554,34 +554,8 @@ calls:
     details: Dettagli
     details_placeholder: Aggiungi dettagli
     teams_link_added: Il collegamento alla riunione di Teams è stato aggiunto
-    edit_title: "Modifica riunione"
-    send_update: "Invia aggiornamento"
-    err_edit_read_only: "Non è possibile modificare le riunioni in modalità di sola lettura."
-    scope_title: "Modifica un evento ricorrente"
-    scope_event: "Solo questo evento"
-    scope_series: "Tutti gli eventi della serie"
-    time_title: "Modificare l'orario?"
-    time_before: "Prima"
-    time_after: "Dopo"
-    saving: "Salvataggio..."
-    checking: "Verifica dell'evento..."
-    update_goes_out: "Tutte le persone invitate ricevono un aggiornamento."
-    series_days_stay: "I giorni della serie restano gli stessi."
-    series_reset: "Un nuovo orario può reimpostare gli eventi modificati o eliminati singolarmente."
-    series_reset_days: "Un nuovo orario può reimpostare i giorni modificati o eliminati singolarmente: %{dates}"
-    series_in_utc: "Questa serie è salvata in UTC. Il suo orario si sposta di un'ora con il cambio dell'ora."
-    err_series_form: "Questa serie può essere modificata solo in Outlook."
-    err_changed: "Questo evento è cambiato da quando il calendario è stato caricato. Non è stato salvato nulla. Riprova con la versione attuale."
-    err_not_own: "Solo l'organizzatore può modificare questo evento."
-    err_time_zone: "Il fuso orario di questo evento non può essere modificato qui in modo sicuro. Non è stato salvato nulla. Modificalo in Outlook."
-    err_other_day: "La serie si ripete in giorni fissi. Solo questo evento può essere spostato a un altro giorno."
-    err_clock_change: "Tra questi orari c'è il cambio dell'ora, quindi si può spostare solo questo evento."
-    err_neighbour: "Outlook non consente di spostare un evento nel giorno di un altro evento della serie o oltre. Non è stato salvato nulla."
-    err_not_saved: "Non è stato salvato nulla: %{reason}"
-    err_unclear: "Non è chiaro se la modifica sia stata salvata. Controlla l'evento nel calendario prima di modificarlo di nuovo."
 calendar:
   peek:
-    edit: Modifica
     all_day: Tutto il giorno
     teams_meeting: Riunione di Microsoft Teams
     google_meet: Google Meet

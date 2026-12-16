@@ -1,6 +1,9 @@
+use std::sync::Arc;
 use std::time::Instant;
 
-use chatsvc::{Calendar, CalendarEvent, CalendarSource, EventAttendee, ResponseType, ShowAs};
+use chatsvc::{
+    Calendar, CalendarEvent, CalendarSource, EventAttendee, KnownOrganizer, ResponseType, ShowAs,
+};
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, Offset, Utc, Weekday};
 use gpui_kit::Context;
 
@@ -38,6 +41,8 @@ pub struct CalendarWeek {
     pending: bool,
     request: u64,
     range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// What Graph said about the events of `range`.
+    organizers: Vec<KnownOrganizer>,
     pub(crate) from_cache: bool,
 }
 
@@ -241,6 +246,9 @@ impl AppState {
             ));
             events.extend(self.demo_meetings.iter().cloned());
             crate::demo::add_organizer_addresses(&mut events);
+            for event in &mut events {
+                event.is_organizer = Some(event.response == ResponseType::Organizer);
+            }
             super::event_change::apply_all(&self.demo_edits, &mut events);
             events.retain(|event| event.end > from && event.start < to);
             events.sort_by_key(|event| (event.start, event.end));
@@ -250,6 +258,7 @@ impl AppState {
         }
         if self.calendar_week.range != Some((from, to)) {
             self.calendar_week.range = Some((from, to));
+            self.calendar_week.organizers.clear();
             self.calendar_week.events = cached_events(&self.store, from, to);
             self.calendar_week.from_cache = true;
             self.calendar_week.failures.clear();
@@ -264,6 +273,7 @@ impl AppState {
         let request = self.calendar_week.request;
         self.calendar_week.loading = true;
         self.calendar_changed(cx);
+        self.ask_organizers(engine.clone(), (from, to), cx);
         let teams_account = self.account.clone();
         let store = self.store.clone();
         let receiver = crate::runtime::spawn(async move {
@@ -421,11 +431,63 @@ impl AppState {
                 let previous = std::mem::take(&mut state.calendar_week.events);
                 let mut events = keep_failed_sources(&previous, events, &failures);
                 retain_peek_details(&previous, &mut events);
+                chatsvc::mark_organizers(&mut events, &state.calendar_week.organizers);
                 state.calendar_week.events = events;
                 state.calendar_week.failures = failures;
                 state.calendar_week.from_cache = false;
                 state.save_calendar_cache();
                 // The header date changes even when the events do not.
+                state.calendar_changed(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+impl AppState {
+    /// Asks Graph which events of `range` are the user's own. The grid does not wait for it: until
+    /// the answer is there, events the list does not know about stay locked.
+    fn ask_organizers(
+        &self,
+        engine: Arc<crate::backend::Engine>,
+        range: (DateTime<Utc>, DateTime<Utc>),
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.store.clone();
+        let request = self.calendar_week.request;
+        let asked = crate::runtime::spawn(async move {
+            if !store::load_calendar_accounts(&store).outlook_selected {
+                return None;
+            }
+            match Calendar::new(engine.remote().session())
+                .organizers(range.0, range.1)
+                .await
+            {
+                Ok(known) => Some(known),
+                Err(error) => {
+                    crate::diagnostics::record(format!(
+                        "calendar grid: organizers not read: {error}"
+                    ));
+                    None
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(known)) = asked.await else {
+                return;
+            };
+            this.update(cx, |state, cx| {
+                let week = &mut state.calendar_week;
+                if week.request != request || week.range != Some(range) {
+                    return;
+                }
+                chatsvc::mark_organizers(&mut week.events, &known);
+                week.organizers = known;
+                // A running load saves what it ends up with.
+                if !state.calendar_week.loading {
+                    state.save_calendar_cache();
+                }
                 state.calendar_changed(cx);
             })
             .ok();
@@ -528,6 +590,15 @@ pub(crate) fn keep_failed_sources(
     failures: &[CalendarLoadFailure],
 ) -> Vec<CalendarEvent> {
     for failure in failures {
+        // A meeting two calendars show still says so, else it looks free to drag.
+        for event in &mut events {
+            let shown_there = previous.iter().any(|old| {
+                old.object_id == event.object_id && old.sources.contains(&failure.source)
+            });
+            if shown_there && !event.sources.contains(&failure.source) {
+                event.sources.push(failure.source);
+            }
+        }
         if events.iter().any(|event| event.source == failure.source) {
             continue;
         }
@@ -623,6 +694,13 @@ fn retain_peek_details(previous: &[CalendarEvent], events: &mut [CalendarEvent])
         else {
             continue;
         };
+        // The organizer of an event never changes, and the question can fail once.
+        if event.is_organizer.is_none() {
+            event.is_organizer = old.is_organizer;
+            if old.is_organizer == Some(true) {
+                event.response = ResponseType::Organizer;
+            }
+        }
         if event.body_preview.is_none() {
             event.body_preview = old.body_preview.clone();
         }
@@ -831,7 +909,21 @@ fn demo_week(monday: NaiveDate, offset: FixedOffset) -> Vec<CalendarEvent> {
         })
         .chain(demo_all_day(monday, offset))
         .chain(demo_reminders(monday, offset))
+        .chain([demo_overnight(monday, offset)])
         .collect()
+}
+
+/// An own event over midnight.
+fn demo_overnight(monday: NaiveDate, offset: FixedOffset) -> CalendarEvent {
+    let start = local_midnight(monday + Duration::days(2), offset) + Duration::hours(22);
+    CalendarEvent {
+        object_id: "demo-overnight".to_owned(),
+        subject: "Server maintenance".to_owned(),
+        start,
+        end: start + Duration::hours(4),
+        response: ResponseType::Organizer,
+        ..Default::default()
+    }
 }
 
 /// An own event on every work day with nobody invited, for editing one day or the whole series.
@@ -1081,6 +1173,22 @@ mod tests {
             .map(|event| event.object_id)
             .collect();
         assert_eq!(ids, ["google-new"]);
+    }
+
+    #[test]
+    fn a_failed_source_still_counts_for_a_merged_event() {
+        let mut merged = event("outlook", CalendarSource::Outlook, 9);
+        merged.sources = vec![CalendarSource::Outlook, CalendarSource::Google];
+        let mut fresh = event("outlook", CalendarSource::Outlook, 9);
+        fresh.sources = vec![CalendarSource::Outlook];
+        let failures = [CalendarLoadFailure {
+            source: CalendarSource::Google,
+            message: "timeout".into(),
+            sign_in: false,
+        }];
+        let kept = keep_failed_sources(&[merged.clone()], vec![fresh], &failures);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].sources, merged.sources);
     }
 
     #[test]

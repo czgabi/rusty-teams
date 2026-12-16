@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use serde_json::{Value, json};
-use session::{Request, Scope};
+use session::{GRAPH, Request, Scope};
 
 use super::schedule::{
     CALENDARS_SCOPE, GRAPH_TIME_FORMAT, NOT_FOUND, NewEvent, Repeat, api_error, event_item_url,
@@ -56,8 +56,10 @@ pub struct SeenEvent {
     pub series_master_id: Option<String>,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
-    /// The signed-in user organizes it, it is not cancelled and has times (not all-day).
+    /// The signed-in user organizes it and it is not cancelled.
     pub editable: bool,
+    /// Its days stay as they are: all-day times are midnights in a zone Graph does not name.
+    pub all_day: bool,
     /// People or rooms besides the organizer, who get an update when it changes.
     pub invites: bool,
     /// Days of a series whose event was changed or deleted on its own, as far as known. A new
@@ -72,6 +74,8 @@ pub enum SaveError {
     /// The event is no longer what the user saw.
     Changed,
     NotOwn,
+    /// The days of an all-day event cannot be changed here.
+    AllDay,
     /// The series has no time zone the new time can be written in.
     TimeZone,
     /// The new time is on another day in the series' time zone.
@@ -93,7 +97,7 @@ fn graph_moment(entry: &Value, key: &str) -> Option<(NaiveDateTime, String)> {
     Some((time, moment.get("timeZone")?.as_str()?.to_owned()))
 }
 
-fn utc_moment(entry: &Value, key: &str) -> Option<DateTime<Utc>> {
+pub(super) fn utc_moment(entry: &Value, key: &str) -> Option<DateTime<Utc>> {
     let (time, zone) = graph_moment(entry, key)?;
     zone.eq_ignore_ascii_case(UTC_ZONE).then(|| time.and_utc())
 }
@@ -145,9 +149,8 @@ impl SeenEvent {
             series_master_id: super::text(&entry, "seriesMasterId"),
             start: utc_moment(&entry, "start")?,
             end: utc_moment(&entry, "end")?,
-            editable: flag("isOrganizer") == Some(true)
-                && flag("isCancelled") == Some(false)
-                && flag("isAllDay") == Some(false),
+            editable: flag("isOrganizer") == Some(true) && flag("isCancelled") == Some(false),
+            all_day: flag("isAllDay")?,
             invites: !attendee_keys(&entry).is_empty(),
             own_changes: None,
             entry,
@@ -160,6 +163,7 @@ impl SeenEvent {
         event.subject = super::text(&self.entry, "subject").unwrap_or_default();
         event.start = self.start;
         event.end = self.end;
+        event.all_day = self.all_day;
         event.show_as = match self.entry.get("showAs").and_then(Value::as_str) {
             Some("free") => ShowAs::Free,
             Some("tentative") => ShowAs::Tentative,
@@ -178,7 +182,7 @@ impl SeenEvent {
         let same = |key: &str| self.entry.get(key) == other.entry.get(key);
         self.id == other.id
             && self.kind == other.kind
-            && (self.start, self.end) == (other.start, other.end)
+            && (self.start, self.end, self.all_day) == (other.start, other.end, other.all_day)
             && ["subject", "seriesMasterId", "recurrence"]
                 .into_iter()
                 .all(same)
@@ -311,7 +315,7 @@ fn refused(error: Error) -> SaveError {
 }
 
 impl<T: CardTransport> Calendar<T> {
-    async fn get_graph(&self, url: String, prefer_zone: Option<&str>) -> Result<Value> {
+    pub(super) async fn get_graph(&self, url: String, prefer_zone: Option<&str>) -> Result<Value> {
         let mut request = Request::get(&url);
         if let Some(zone) = prefer_zone {
             request
@@ -373,24 +377,56 @@ impl<T: CardTransport> Calendar<T> {
     /// The event `wanted` means, when Graph does not know the id the calendar has for it.
     async fn looked_up(&self, wanted: &WantedEvent) -> Result<SeenEvent> {
         if let (Some(start), Some(master)) = (wanted.occurrence_start, &wanted.series_master_id) {
-            match self.occurrence_id(master, start).await {
-                Ok(id) => return self.seen_event(&id).await,
-                // The series id comes from the same list, so Graph may not know it either.
-                Err(Error::Session(session::Error::Api {
-                    status: NOT_FOUND, ..
-                })) if wanted.ical_uid.is_some() => {}
-                Err(error) => return Err(error),
+            match self.own_occurrence(master, start).await {
+                // The series id can be one Graph does not know, or one of another calendar.
+                Err(_) if wanted.ical_uid.is_some() => {}
+                found => return found,
             }
         }
         let uid = wanted.ical_uid.as_deref().ok_or_else(|| {
             Error::UnexpectedAnswer("the event is not in the Outlook calendar".to_owned())
         })?;
         let found = self.graph_event_id(uid).await?;
-        let id = match wanted.occurrence_start {
-            Some(start) => self.occurrence_id(&found, start).await?,
-            None => found,
-        };
-        self.seen_event(&id).await
+        match wanted.occurrence_start {
+            Some(start) => self.own_occurrence(&found, start).await,
+            None => self.own_event(&found).await,
+        }
+    }
+
+    async fn own_occurrence(&self, master: &str, start: DateTime<Utc>) -> Result<SeenEvent> {
+        let id = self.occurrence_id(master, start).await?;
+        self.own_event(&id).await
+    }
+
+    async fn own_event(&self, event_id: &str) -> Result<SeenEvent> {
+        let event = self.seen_event(event_id).await?;
+        self.in_default_calendar(&event).await?;
+        Ok(event)
+    }
+
+    /// Fails for an event of another calendar, where the organizer flag speaks about its owner. A
+    /// lookup by id or uid can reach a copy there.
+    async fn in_default_calendar(&self, event: &SeenEvent) -> Result<()> {
+        let moment = |time: DateTime<Utc>| encode(&time.format(INSTANCE_TIME_FORMAT).to_string());
+        let url = format!(
+            "{GRAPH}/v1.0/me/calendarView?startDateTime={}&endDateTime={}&$select=id&$top=100",
+            moment(event.start),
+            moment(event.start + Duration::minutes(1)),
+        );
+        let listed = self.get_graph(url, None).await?;
+        let found = listed
+            .get("value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|entry| entry.get("id").and_then(Value::as_str) == Some(&event.id));
+        if found {
+            Ok(())
+        } else {
+            Err(Error::UnexpectedAnswer(
+                "the event is not in the user's own calendar".to_owned(),
+            ))
+        }
     }
 
     async fn own_changes(&self, master_id: &str) -> Result<Option<Vec<NaiveDate>>> {
@@ -445,18 +481,21 @@ impl<T: CardTransport> Calendar<T> {
         Ok((event, master))
     }
 
-    /// The event's start on the wall clock of `zone`, as Graph converts it.
-    async fn start_in(
+    /// The event's start and end on the wall clock of `zone`, as Graph converts them.
+    async fn clock_in(
         &self,
         event_id: &str,
         zone: &str,
-    ) -> std::result::Result<NaiveDateTime, SaveError> {
+    ) -> std::result::Result<(NaiveDateTime, NaiveDateTime), SaveError> {
         let url = format!("{}?$select=id,start,end", event_item_url(event_id));
         let entry = self.get_graph(url, Some(zone)).await.map_err(refused)?;
-        match graph_moment(&entry, "start") {
-            Some((time, answered)) if answered.eq_ignore_ascii_case(zone) => Ok(time),
-            _ => Err(SaveError::TimeZone),
-        }
+        let clock = |key: &str| {
+            graph_moment(&entry, key)
+                .filter(|(_, answered)| answered.eq_ignore_ascii_case(zone))
+                .map(|(time, _)| time)
+                .ok_or(SaveError::TimeZone)
+        };
+        Ok((clock("start")?, clock("end")?))
     }
 
     async fn unchanged(&self, seen: &SeenEvent) -> std::result::Result<SeenEvent, SaveError> {
@@ -481,6 +520,10 @@ impl<T: CardTransport> Calendar<T> {
 
     /// Sends the change once, for the version of the event that `current` was read as.
     async fn write(&self, current: &SeenEvent, patch: Value) -> std::result::Result<(), SaveError> {
+        let timed = ["start", "end", "recurrence"];
+        if current.all_day && timed.into_iter().any(|key| patch.get(key).is_some()) {
+            return Err(SaveError::AllDay);
+        }
         self.update_event(
             &current.id,
             super::text(&current.entry, "@odata.etag"),
@@ -544,15 +587,19 @@ impl<T: CardTransport> Calendar<T> {
     ) -> std::result::Result<Value, SaveError> {
         let zone = master.time_zone().ok_or(SaveError::TimeZone)?;
         let range_start = master.range_start().ok_or(SaveError::TimeZone)?;
-        let master_start = self.start_in(&master.id, &zone).await?;
-        let reference_start = if reference.id == master.id {
-            master_start
+        let master_clock = self.clock_in(&master.id, &zone).await?;
+        let reference_clock = if reference.id == master.id {
+            master_clock
         } else {
-            self.start_in(&reference.id, &zone).await?
+            self.clock_in(&reference.id, &zone).await?
         };
+        // The clocks change during this one, so its length is not that of the others.
+        if reference_clock.1 - reference_clock.0 != reference.end - reference.start {
+            return Err(SaveError::ClockChange);
+        }
         let (new_start, new_end) = series_times(
-            (reference.start, reference_start),
-            master_start,
+            (reference.start, reference_clock.0),
+            master_clock.0,
             range_start,
             start,
             end,
@@ -623,8 +670,8 @@ impl<T: CardTransport> Calendar<T> {
         let own = current.time_zone().filter(|zone| zone != UTC_ZONE);
         let mut problem = SaveError::TimeZone;
         for zone in edited.time_zone_name.clone().into_iter().chain(own) {
-            match self.start_in(&current.id, &zone).await {
-                Ok(start) if start == original.local_start => return Ok(zone),
+            match self.clock_in(&current.id, &zone).await {
+                Ok((start, _)) if start == original.local_start => return Ok(zone),
                 Ok(_) => {}
                 Err(error) => problem = error,
             }
@@ -639,11 +686,13 @@ fn remove(patch: &mut Value, key: &str) {
     }
 }
 
-/// Whether the clock moved as far as the moment did. It does not across a daylight saving switch,
-/// where "an hour later" would mean another time on every other day.
+/// Whether the clock moved as far as the moment did, and the event is as long as its clock times
+/// say. Neither holds across a daylight saving switch, where "an hour later" or "nine hours long"
+/// would mean another time on every other day.
 fn same_clock_shift(original: &NewEvent, edited: &NewEvent) -> bool {
     edited.local_start - original.local_start == edited.start - original.start
         && edited.local_end - original.local_end == edited.end - original.end
+        && edited.local_end - edited.local_start == edited.end - edited.start
 }
 
 #[cfg(test)]

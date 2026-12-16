@@ -720,31 +720,6 @@ calls:
     details: Détails
     details_placeholder: Ajouter des détails
     teams_link_added: Le lien de réunion Teams est ajouté
-    edit_title: "Modifier la réunion"
-    send_update: "Envoyer la mise à jour"
-    err_edit_read_only: "Les réunions ne peuvent pas être modifiées en mode lecture seule."
-    scope_title: "Modifier un événement récurrent"
-    scope_event: "Cet événement uniquement"
-    scope_series: "Tous les événements de la série"
-    time_title: "Modifier l'horaire ?"
-    time_before: "Avant"
-    time_after: "Après"
-    saving: "Enregistrement..."
-    checking: "Vérification de l'événement..."
-    update_goes_out: "Toutes les personnes invitées reçoivent une mise à jour."
-    series_days_stay: "Les jours de la série ne changent pas."
-    series_reset: "Un nouvel horaire peut réinitialiser les événements modifiés ou supprimés individuellement."
-    series_reset_days: "Un nouvel horaire peut réinitialiser les jours modifiés ou supprimés individuellement : %{dates}"
-    series_in_utc: "Cette série est enregistrée en UTC. Son horaire se décale d'une heure au changement d'heure."
-    err_series_form: "Cette série ne peut être modifiée que dans Outlook."
-    err_changed: "Cet événement a été modifié depuis le chargement du calendrier. Rien n'a été enregistré. Réessayez avec la version actuelle."
-    err_not_own: "Seul l'organisateur peut modifier cet événement."
-    err_time_zone: "Le fuseau horaire de cet événement ne peut pas être modifié ici sans risque. Rien n'a été enregistré. Modifiez-le dans Outlook."
-    err_other_day: "La série se répète à des jours fixes. Seul cet événement peut être déplacé à un autre jour."
-    err_clock_change: "Le changement d'heure a lieu entre ces horaires. Seul cet événement peut donc être déplacé."
-    err_neighbour: "Outlook ne permet pas de déplacer un événement au jour d'un autre événement de la série, ni au-delà. Rien n'a été enregistré."
-    err_not_saved: "Rien n'a été enregistré : %{reason}"
-    err_unclear: "Impossible de savoir si la modification a été enregistrée. Vérifiez l'événement dans le calendrier avant de le modifier à nouveau."
     err_read_only: "Les réunions ne peuvent pas être planifiées en mode lecture seule."
     err_title: "Ajoutez un titre."
     err_date: "Choisissez une date."
@@ -1017,7 +992,6 @@ calls:
     only_while_sharing: "Uniquement pendant un partage"
 calendar:
   peek:
-    edit: Modifier
     all_day: Toute la journée
     teams_meeting: Réunion Microsoft Teams
     google_meet: Google Meet
