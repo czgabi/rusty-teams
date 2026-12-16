@@ -947,7 +947,7 @@ pub fn activity_snapshot() -> ActivitySnapshot {
             ..item(
                 "demo-activity-2",
                 "reactionInChat",
-                "laugh",
+                CUSTOM_REACTIONS[1],
                 RELEASE_CHAT,
                 "chat",
                 "m3",
@@ -1229,6 +1229,12 @@ fn photo(palette: &Palette) -> AvatarState {
     crate::data::avatar_state_from("image/png", encode_png(palette), false)
 }
 
+pub const CUSTOM_REACTIONS: [&str; 3] = [
+    "team-coffee;demo-coffee",
+    "team-party;demo-party",
+    "team-wave;demo-wave",
+];
+
 pub fn seed_directory(state: &mut AppState) {
     state.own_status = crate::own_status::demo_status();
     state.own_email = DEMO_USER_EMAIL.to_owned();
@@ -1340,6 +1346,14 @@ pub fn seed_directory(state: &mut AppState) {
             }
         }
         let _ = SEARCHABLE_GIFS.set(demo_gifs::generate(&directory_path));
+        for key in CUSTOM_REACTIONS {
+            let emoji = chatsvc::custom_emoji(key).unwrap();
+            let name = emoji.object_id.trim_start_matches("demo-");
+            state.directory.set_image(
+                &emoji.image_url(),
+                &directory_path.join(demo_gifs::file_name(name)),
+            );
+        }
         state.directory.set_image(
             demo_gifs::RECEIVED_GIF_KEY,
             &directory_path.join(demo_gifs::file_name(demo_gifs::RECEIVED_GIF_NAME)),
@@ -2059,8 +2073,8 @@ fn release_messages() -> Vec<MessageRecord> {
             (JONAS_ID, jonas_name, at(0, 10, 33)),
         ],
     )]);
-    let laughs = reactions_json(vec![reaction(
-        "laugh",
+    let party = reactions_json(vec![reaction(
+        CUSTOM_REACTIONS[1],
         &[
             (MARA_ID, mara_name, at(0, 9, 10)),
             (PRIYA_ID, priya_name, at(0, 13, 20)),
@@ -2155,7 +2169,7 @@ fn release_messages() -> Vec<MessageRecord> {
             me,
             at(0, 9, 2),
             "<p>I'll take the changelog.</p>",
-            &laughs,
+            &party,
             false,
         ),
         message(

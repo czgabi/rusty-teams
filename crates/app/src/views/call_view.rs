@@ -379,6 +379,18 @@ fn name_plate(size: TileSize, name: &str) -> Div {
         .child(name.to_owned())
 }
 
+/// Wider than any tile.
+const PICTURE_SHAPE: f32 = 100.;
+
+/// An image element takes the shape of its picture, also against a given size: a tall picture then
+/// runs out of the bottom of a wide tile, and only its top shows. Only a shape narrower than the
+/// tile makes it grow, so a wide one keeps it at the tile's size.
+pub(super) fn picture_filling(image: Arc<RenderImage>) -> Img {
+    img(ImageSource::Render(image))
+        .size_full()
+        .aspect_ratio(PICTURE_SHAPE)
+}
+
 fn video_tile(
     size: TileSize,
     image: Arc<RenderImage>,
@@ -402,8 +414,8 @@ fn video_tile(
             transparent_black()
         })
         .child(
-            img(ImageSource::Render(image))
-                .size_full()
+            picture_filling(image)
+                .debug_selector(|| "call-tile-picture".into())
                 .object_fit(if extras.fitted {
                     ObjectFit::Contain
                 } else {
@@ -1976,6 +1988,30 @@ mod tests {
         share_switch_items, timer_box_width,
     };
     use crate::app_state::{AppState, Mode};
+
+    /// The element took the picture's shape before, so a tall one ran out of the tile.
+    #[gpui_kit::test]
+    fn a_picture_of_any_shape_stays_inside_its_tile(cx: &mut TestAppContext) {
+        use gpui_kit::{IntoElement as _, point, px, size};
+        let window = cx.add_empty_window();
+        for (width, height) in [(36, 64), (64, 36), (48, 48)] {
+            for tile in [480., 160.] {
+                let picture = image::RgbaImage::new(width, height);
+                let image = Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(picture)]));
+                let tile = TileSize::sixteen_by_nine(tile);
+                window.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, _| {
+                    super::video_tile(tile, image, "", false, false, &Default::default())
+                        .into_any_element()
+                });
+                let bounds = window.debug_bounds("call-tile-picture").unwrap();
+                assert_eq!(
+                    bounds.size,
+                    size(px(tile.width - 4.), px(tile.height - 4.)),
+                    "{width}x{height}"
+                );
+            }
+        }
+    }
 
     /// The share menu's switches toggle in place: the menu stays open so the
     /// user can set several options before picking what to share.

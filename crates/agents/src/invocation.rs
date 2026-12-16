@@ -1064,9 +1064,15 @@ mod tests {
     mod unix_kill {
         use super::super::*;
 
+        // `; true` keeps the shell alive. Bash, unlike dash, execs a lone simple command
+        // in place, so `/proc/<pid>/cmdline` would read `sleep 30` and lose the arguments
+        // the stop scripts match on. The `sleep` outlives a killed shell, so it must not
+        // hold the test's output open.
+        const SLEEPER: &str = "sleep 30 </dev/null >/dev/null 2>&1; true";
+
         fn spawn_agent_like(arguments: &[&str]) -> std::process::Child {
             std::process::Command::new("sh")
-                .args(["-c", "sleep 30", "claude"])
+                .args(["-c", SLEEPER, "claude"])
                 .args(arguments)
                 .spawn()
                 .unwrap()
@@ -1124,7 +1130,9 @@ mod tests {
             let mut lookalike = std::process::Command::new("sh")
                 .args([
                     "-c",
-                    &format!("sleep 30 # {APP_STOP_SCRIPT}"),
+                    // Only the marker: the whole script also holds `--fork-session`,
+                    // which skips the kill on its own.
+                    &format!("{SLEEPER} # app-stop-marker"),
                     "sh",
                     "-p",
                     "--output-format",
@@ -1142,7 +1150,7 @@ mod tests {
 
         fn spawn_sleeper(label: &str) -> std::process::Child {
             std::process::Command::new("sh")
-                .args(["-c", "sleep 30", label])
+                .args(["-c", SLEEPER, label])
                 .spawn()
                 .unwrap()
         }
