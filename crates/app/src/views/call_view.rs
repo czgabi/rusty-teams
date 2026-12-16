@@ -453,6 +453,7 @@ fn mic_action(button: Stateful<Div>, app: &Entity<AppState>, model: &CallModel) 
     }
     let hint = model.unheard().map(|status| match status {
         MicStatus::Failed => tr("calls.notice.mic_start_failed"),
+        MicStatus::Denied => tr("calls.notice.mic_denied"),
         MicStatus::FailedWhileSharing => tr("calls.notice.mic_unavailable_sharing"),
         _ => tr("calls.notice.mic_starting"),
     });

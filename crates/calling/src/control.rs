@@ -139,6 +139,8 @@ pub enum MicStatus {
     Ready,
     Starting,
     Failed,
+    /// The system refused the access, which a retry does not change.
+    Denied,
     /// Computer sound is shared without a microphone. Another device helps, an unmute does not.
     FailedWhileSharing,
 }

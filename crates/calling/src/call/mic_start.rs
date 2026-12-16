@@ -4,7 +4,7 @@ use super::setup::DriveState;
 use super::*;
 use crate::control::MicStatus;
 use crate::mic_warm::WarmMicrophone;
-use crate::notices::{MIC_START_FAILED_NOTICE, MIC_STARTING_NOTICE};
+use crate::notices::{MIC_DENIED_NOTICE, MIC_START_FAILED_NOTICE, MIC_STARTING_NOTICE};
 
 enum Phase {
     /// Records, or there is nothing to start (no microphone, synthetic audio, audio off).
@@ -58,6 +58,8 @@ pub(super) struct MicStart {
     retried: bool,
     failed_at: Instant,
     retries_left: u8,
+    /// The last failure was the system refusing the access. Kept until the microphone records.
+    denied: bool,
     opens_by_itself: u8,
     last_by_itself: Instant,
     /// This open is an automatic retry: the user still sees the failure until it records.
@@ -91,6 +93,7 @@ impl MicStart {
             retried: false,
             failed_at: Instant::now(),
             retries_left: RETRIES,
+            denied: false,
             opens_by_itself: 0,
             last_by_itself: Instant::now(),
             quiet: false,
@@ -210,7 +213,12 @@ impl MicStart {
 
     /// Nothing to start any more: the user switched the call's audio off.
     pub(super) fn cancel(&mut self) {
+        self.settle();
+    }
+
+    fn settle(&mut self) {
         self.phase = Phase::Settled;
+        self.denied = false;
     }
 
     /// Resolves once when the endpoint answered or took too long; never while nothing opens.
@@ -243,10 +251,8 @@ impl MicStart {
             }
             (Phase::Opening(warm), Err(error)) => {
                 self.last_open = warm.running();
-                self.fail(match error {
-                    Error::MicrophoneDenied => 0,
-                    _ => self.retries_left,
-                });
+                self.denied = matches!(error, Error::MicrophoneDenied);
+                self.fail(if self.denied { 0 } else { self.retries_left });
             }
             (other, _) => self.phase = other,
         }
@@ -268,10 +274,15 @@ impl MicStart {
     }
 
     fn status(&self) -> MicStatus {
+        let failed = if self.denied {
+            MicStatus::Denied
+        } else {
+            MicStatus::Failed
+        };
         match self.phase {
             Phase::Settled => MicStatus::Ready,
-            Phase::Failed => MicStatus::Failed,
-            Phase::Opening(_) | Phase::Opened(_) if self.quiet => MicStatus::Failed,
+            Phase::Failed => failed,
+            Phase::Opening(_) | Phase::Opened(_) if self.quiet => failed,
             Phase::Opening(_) | Phase::Opened(_) | Phase::Released => MicStatus::Starting,
         }
     }
@@ -293,8 +304,13 @@ impl MicStart {
         if status != self.reported {
             self.reported = status;
             control.send(CallUpdate::Microphone(status));
-            if status == MicStatus::Failed && !silent {
-                control.send(CallUpdate::Notice(MIC_START_FAILED_NOTICE.into()));
+            let notice = match status {
+                MicStatus::Failed => Some(MIC_START_FAILED_NOTICE),
+                MicStatus::Denied => Some(MIC_DENIED_NOTICE),
+                _ => None,
+            };
+            if let Some(notice) = notice.filter(|_| !silent) {
+                control.send(CallUpdate::Notice(notice.into()));
             }
         }
         if status == MicStatus::Starting
@@ -364,7 +380,7 @@ pub(super) fn settle_microphone(
         && s.factory.recording_is_initialized()
     {
         // Another call, or the end of shared computer sound, started the recording.
-        s.mic.phase = Phase::Settled;
+        s.mic.settle();
         timeline.record("microphone ready", "already recording");
     }
     let connected = matches!(state, CallState::Connected { .. });
@@ -382,7 +398,7 @@ pub(super) fn settle_microphone(
             s.mic.open(&s.input);
         }
         Step::TakenOver => {
-            s.mic.phase = Phase::Settled;
+            s.mic.settle();
             timeline.record("microphone ready", "recorded by our own capture");
         }
         // Our own capture starts over when the remote voice arrives, so it waits for it.
@@ -407,7 +423,7 @@ pub(super) fn settle_microphone(
             };
             // Replacing the phase lets the held endpoint go, after WebRTC has its own stream.
             if records {
-                s.mic.phase = Phase::Settled;
+                s.mic.settle();
                 s.mic.retried = false;
                 s.applied_input = devices::applied_device(
                     &s.device_lists.inputs,
@@ -425,6 +441,7 @@ pub(super) fn settle_microphone(
                 s.factory.stop_recording();
                 s.factory.set_adm_recording_enabled(false);
                 // This open blocks WebRTC's worker thread and so the remote voice: no retry.
+                s.mic.denied = false;
                 s.mic.fail(0);
                 timeline.record(
                     "microphone failed",
@@ -661,6 +678,34 @@ mod tests {
         assert!(!mic.retry_due(true, None, true));
         assert!(!mic.retry_due(false, None, false));
         assert!(!failed(Error::MicrophoneDenied).retry_due(false, None, true));
+    }
+
+    #[test]
+    fn a_refused_microphone_gets_its_own_notice_until_another_open_ends_differently() {
+        let (mut handle, control) = call_channel();
+        let mut mic = failed(Error::MicrophoneDenied);
+        mic.report(false, None, true, &control);
+        mic.report(false, None, true, &control);
+        let sent: Vec<_> = std::iter::from_fn(|| handle.updates.try_recv().ok()).collect();
+        assert_eq!(
+            sent,
+            [
+                CallUpdate::Microphone(MicStatus::Denied),
+                CallUpdate::Notice(MIC_DENIED_NOTICE.into())
+            ]
+        );
+        mic.retry_failed(&DeviceChoice::SystemDefault);
+        mic.note_opened(&Ok(Duration::ZERO), &Timeline::new(false));
+        assert!(matches!(mic.phase, Phase::Opened(_)));
+        assert_eq!(mic.status(), MicStatus::Denied, "it does not record yet");
+        mic.open(&DeviceChoice::SystemDefault);
+        assert_eq!(mic.status(), MicStatus::Starting);
+        mic.note_opened(&Err(Error::Audio("busy".into())), &Timeline::new(false));
+        assert_eq!(mic.status(), MicStatus::Failed);
+        let mut mic = failed(Error::MicrophoneDenied);
+        mic.settle();
+        mic.note_switch(false);
+        assert_eq!(mic.status(), MicStatus::Failed, "it recorded since then");
     }
 
     #[test]

@@ -622,6 +622,7 @@ calls:
     computer_sound_failed: "Computer sound could not start, sharing without it"
     mic_processing_failed: "Microphone processing could not start, using the standard microphone"
     mic_starting: "Your microphone is still starting, others cannot hear you yet"
+    mic_denied: "Your system blocks the microphone, others cannot hear you. Allow access in its privacy settings, then mute and unmute."
     mic_start_failed: "Your microphone could not start, others cannot hear you. Mute and unmute to try again, or pick another microphone."
     device_disconnected: "%{detail} disconnected."
     device_disconnected_using: "%{detail} disconnected. Using %{detail2}."
