@@ -56,9 +56,39 @@ const CELL_SIZE: f32 = 32.;
 const GRID_COLUMNS: usize = 8;
 const GRID_LIMIT: usize = 32;
 const ROW_HEIGHT: f32 = CELL_SIZE + 2.;
+const VISIBLE_ROWS: usize = 7;
+const TAB_SIZE: f32 = 24.;
 
 pub type PickHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type DoneHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A titled part of the grid; each one has a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Recent,
+    Custom,
+    Category(emoji::Category),
+}
+
+impl Section {
+    fn label(self) -> String {
+        match self {
+            Section::Recent => tr("fun_picker.recent"),
+            Section::Custom => tr("fun_picker.custom"),
+            Section::Category(category) => tr(category.label_key()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GridRow {
+    Header(Section),
+    /// `first` is the index of the row's first cell across the whole grid.
+    Cells {
+        first: usize,
+        glyphs: Vec<String>,
+    },
+}
 
 #[derive(Clone)]
 struct PickTarget {
@@ -71,8 +101,7 @@ pub struct ReactionPicker {
     app: Entity<AppState>,
     input: Entity<InputState>,
     query: String,
-    custom_tab: bool,
-    results: Vec<String>,
+    rows: Vec<GridRow>,
     scroll: UniformListScrollHandle,
     recent: Entity<emoji::Recent>,
     selected: HashSet<String>,
@@ -95,10 +124,7 @@ impl ReactionPicker {
         let images = cx.subscribe(&app, |this, _, event: &AppEvent, cx| {
             if this.target.is_some() && !this.customizing {
                 match event {
-                    AppEvent::CustomEmoji => {
-                        this.custom_tab &= !this.custom(cx).is_empty();
-                        this.refresh_results(cx);
-                    }
+                    AppEvent::CustomEmoji => this.refresh_in_place(cx),
                     AppEvent::Images(_) if !this.custom(cx).is_empty() => cx.notify(),
                     _ => {}
                 }
@@ -108,8 +134,7 @@ impl ReactionPicker {
             app,
             input,
             query: String::new(),
-            custom_tab: false,
-            results: Vec::new(),
+            rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             recent,
             selected: HashSet::new(),
@@ -153,7 +178,6 @@ impl ReactionPicker {
             cx.notify();
         });
         self.query.clear();
-        self.custom_tab = false;
         if !self.customizing {
             self.app.update(cx, AppState::load_custom_emoji);
         }
@@ -186,7 +210,7 @@ impl ReactionPicker {
                 self.refresh_results(cx);
             }
             InputEvent::PressEnter { .. } => {
-                if let Some(first) = self.results.first().cloned() {
+                if let Some(first) = first_glyph(&self.rows).map(str::to_owned) {
                     self.pick(&first, false, window, cx);
                 }
             }
@@ -195,30 +219,59 @@ impl ReactionPicker {
     }
 
     fn refresh_results(&mut self, cx: &mut Context<Self>) {
-        self.results = self.results(cx);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.rows = self.grid(cx);
+        self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         cx.notify();
     }
 
-    fn results(&self, cx: &App) -> Vec<String> {
+    /// Rebuild after the custom emoji load without moving the user back to the top.
+    fn refresh_in_place(&mut self, cx: &mut Context<Self>) {
+        let section = self.current_section();
+        self.refresh_results(cx);
+        if self.query.is_empty()
+            && let Some(section) = section.filter(|section| *section != Section::Recent)
+        {
+            self.jump_to(section, cx);
+        }
+    }
+
+    fn grid(&self, cx: &App) -> Vec<GridRow> {
         let custom = self.custom(cx);
         let recent = self.recent.read(cx).reaction_glyphs(custom);
         if self.query.is_empty() {
-            if self.custom_tab {
-                return custom.to_vec();
-            }
             let fill = FALLBACK_RECENT
                 .iter()
                 .map(|glyph| (*glyph).to_owned())
                 .filter(|glyph| !recent.contains(glyph));
-            return recent
+            let recent: Vec<String> = recent
                 .iter()
                 .cloned()
                 .chain(fill)
                 .take(GRID_LIMIT)
                 .collect();
+            return browse_rows(&recent, custom, &reaction_categories());
         }
-        search_reactions(&self.query, &recent, custom)
+        result_rows(search_reactions(&self.query, &recent, custom))
+    }
+
+    /// Section of the row nearest the top edge; a pending tab jump counts as done.
+    fn current_section(&self) -> Option<Section> {
+        let state = self.scroll.0.borrow();
+        let top = match &state.deferred_scroll_to_item {
+            Some(deferred) => deferred.item_index,
+            None => {
+                let scrolled = f32::from(-state.base_handle.offset().y).max(0.);
+                (scrolled / ROW_HEIGHT + 0.5) as usize
+            }
+        };
+        section_at(&self.rows, top)
+    }
+
+    fn jump_to(&mut self, section: Section, cx: &mut Context<Self>) {
+        if let Some(row) = header_row(&self.rows, section) {
+            self.scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
+            cx.notify();
+        }
     }
 
     fn pick(&mut self, glyph: &str, keep_open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,7 +369,7 @@ impl ReactionPicker {
     fn cell(
         &self,
         glyph: String,
-        index: usize,
+        id: (&'static str, usize),
         toned: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -331,8 +384,9 @@ impl ReactionPicker {
             .selected
             .contains(&emoticons::without_tone(&reaction_glyph(&glyph)));
         div()
-            .id(("reaction-picker-cell", index))
+            .id(id)
             .relative()
+            .flex_none()
             .size(px(CELL_SIZE))
             .flex()
             .items_center()
@@ -387,19 +441,32 @@ impl ReactionPicker {
     fn grid_rows(&self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<Div> {
         let mut images = Vec::new();
         let rows = range
-            .map(|row| {
-                let start = row * GRID_COLUMNS;
-                let end = (start + GRID_COLUMNS).min(self.results.len());
-                let cells = (start..end).map(|index| {
-                    let glyph = &self.results[index];
-                    if let Some(image) = custom_emoji_image(glyph)
-                        && self.app.read(cx).directory.image(&image.url).is_none()
-                    {
-                        images.push(image);
-                    }
-                    self.cell(glyph.clone(), index, true, cx)
-                });
-                h_flex().h(px(ROW_HEIGHT)).gap(px(2.)).children(cells)
+            .map(|row| match &self.rows[row] {
+                GridRow::Header(section) => div()
+                    .h(px(ROW_HEIGHT))
+                    .flex_none()
+                    .flex()
+                    .items_end()
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .text_color(theme::text_muted())
+                    .child(section.label()),
+                GridRow::Cells { first, glyphs } => {
+                    let cells = glyphs.iter().enumerate().map(|(column, glyph)| {
+                        if let Some(image) = custom_emoji_image(glyph)
+                            && self.app.read(cx).directory.image(&image.url).is_none()
+                        {
+                            images.push(image);
+                        }
+                        let id = ("reaction-picker-cell", first + column);
+                        self.cell(glyph.clone(), id, true, cx)
+                    });
+                    h_flex()
+                        .h(px(ROW_HEIGHT))
+                        .flex_none()
+                        .gap(px(2.))
+                        .children(cells)
+                }
             })
             .collect();
         if !images.is_empty() {
@@ -409,28 +476,140 @@ impl ReactionPicker {
         rows
     }
 
-    fn category(&self, custom: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id(if custom {
-                "custom-reactions"
-            } else {
-                "recent-reactions"
+    fn tab(&self, section: Section, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = section.label();
+        let tab = div()
+            .id(match section {
+                Section::Recent => ElementId::from("reaction-tab-recent"),
+                Section::Custom => ElementId::from("reaction-tab-custom"),
+                Section::Category(category) => ("reaction-tab", category as usize).into(),
             })
+            .size(px(TAB_SIZE))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
             .cursor_pointer()
-            .when(self.custom_tab == custom, |tab| {
-                tab.text_color(theme::accent_text())
-            })
-            .hover(|tab| tab.text_color(theme::text()))
-            .child(tr(if custom {
-                "fun_picker.custom"
-            } else {
-                "fun_picker.recent"
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.custom_tab = custom;
-                this.refresh_results(cx);
-            }))
+            .when(active, |tab| tab.bg(theme::popup_hover()))
+            .hover(|tab| tab.bg(theme::popup_hover()))
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.jump_to(section, cx)));
+        let color = if active {
+            theme::accent_text()
+        } else {
+            theme::text_soft()
+        };
+        match section {
+            Section::Recent => tab.child(icon(IconName::Clock, 15., color)),
+            Section::Custom => tab.child(icon(IconName::Building2, 15., color)),
+            Section::Category(category) => tab
+                .text_size(px(15.))
+                .font_family(theme::EMOJI_FONT_FAMILY)
+                .child(emoticons::emoji_presentation(category.icon())),
+        }
     }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.current_section();
+        let tabs = sections(&self.rows)
+            .into_iter()
+            .map(|section| self.tab(section, current == Some(section), cx))
+            .collect::<Vec<_>>();
+        h_flex().gap(px(1.)).children(tabs)
+    }
+}
+
+fn chunk_rows<T: AsRef<str>>(rows: &mut Vec<GridRow>, glyphs: &[T], next: &mut usize) {
+    for chunk in glyphs.chunks(GRID_COLUMNS) {
+        rows.push(GridRow::Cells {
+            first: *next,
+            glyphs: chunk
+                .iter()
+                .map(|glyph| glyph.as_ref().to_owned())
+                .collect(),
+        });
+        *next += chunk.len();
+    }
+}
+
+/// Recently used, the organization's own emoji, then the built-in emoji by category.
+/// An empty section gets no header and so no tab.
+fn browse_rows(
+    recent: &[String],
+    custom: &[String],
+    categories: &[(emoji::Category, Vec<&str>)],
+) -> Vec<GridRow> {
+    let mut rows = Vec::new();
+    let mut next = 0;
+    let mut section = |section: Section, glyphs: &[&str]| {
+        if !glyphs.is_empty() {
+            rows.push(GridRow::Header(section));
+            chunk_rows(&mut rows, glyphs, &mut next);
+        }
+    };
+    section(
+        Section::Recent,
+        &recent.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    section(
+        Section::Custom,
+        &custom.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    for (category, glyphs) in categories {
+        section(Section::Category(*category), glyphs);
+    }
+    rows
+}
+
+/// Only emoji Teams has a reaction for: the others cannot be sent as a reaction
+/// in a chat, nor saved as a default reaction. This leaves out the flags.
+fn reaction_categories() -> Vec<(emoji::Category, Vec<&'static str>)> {
+    emoji::category::grouped()
+        .into_iter()
+        .map(|(category, glyphs)| {
+            let glyphs = glyphs
+                .into_iter()
+                .filter(|glyph| chatsvc::reaction_key(glyph).is_some())
+                .collect();
+            (category, glyphs)
+        })
+        .collect()
+}
+
+fn result_rows(results: Vec<String>) -> Vec<GridRow> {
+    let mut rows = Vec::new();
+    chunk_rows(&mut rows, &results, &mut 0);
+    rows
+}
+
+fn first_glyph(rows: &[GridRow]) -> Option<&str> {
+    rows.iter().find_map(|row| match row {
+        GridRow::Cells { glyphs, .. } => glyphs.first().map(String::as_str),
+        GridRow::Header(_) => None,
+    })
+}
+
+fn sections(rows: &[GridRow]) -> Vec<Section> {
+    rows.iter()
+        .filter_map(|row| match row {
+            GridRow::Header(section) => Some(*section),
+            GridRow::Cells { .. } => None,
+        })
+        .collect()
+}
+
+fn header_row(rows: &[GridRow], section: Section) -> Option<usize> {
+    rows.iter().position(|row| *row == GridRow::Header(section))
+}
+
+/// The section the given row belongs to: the last header at or above it.
+fn section_at(rows: &[GridRow], row: usize) -> Option<Section> {
+    let row = row.min(rows.len().checked_sub(1)?);
+    rows[..=row].iter().rev().find_map(|row| match row {
+        GridRow::Header(section) => Some(*section),
+        GridRow::Cells { .. } => None,
+    })
 }
 
 fn search_reactions(query: &str, recent: &[String], custom: &[String]) -> Vec<String> {
@@ -438,7 +617,7 @@ fn search_reactions(query: &str, recent: &[String], custom: &[String]) -> Vec<St
         query.trim_matches(':'),
         recent,
         custom,
-        GRID_LIMIT,
+        GRID_COLUMNS * VISIBLE_ROWS,
         GRID_COLUMNS,
     )
     .into_iter()
@@ -451,36 +630,38 @@ fn search_reactions(query: &str, recent: &[String], custom: &[String]) -> Vec<St
 
 impl Render for ReactionPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = h_flex()
-            .gap(px(12.))
-            .text_size(px(11.))
-            .text_color(theme::text_muted());
-        let header = if self.query.is_empty() && !self.custom(cx).is_empty() {
-            header
-                .child(self.category(false, cx))
-                .child(self.category(true, cx))
+        let header = if self.query.is_empty() {
+            self.tabs(cx)
         } else {
-            header.child(if self.query.is_empty() {
-                tr("fun_picker.recent")
-            } else if self.results.is_empty()
-                && !self.customizing
-                && self.app.read(cx).custom_emoji_loading()
-            {
-                tr("new_chat.searching")
-            } else if self.results.is_empty() {
-                tr("fun_picker.no_emoji_found")
-            } else {
-                tr("fun_picker.results")
-            })
+            let empty = self.rows.is_empty();
+            h_flex()
+                .h(px(TAB_SIZE))
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(theme::text_muted())
+                .child(
+                    if empty && !self.customizing && self.app.read(cx).custom_emoji_loading() {
+                        tr("new_chat.searching")
+                    } else if empty {
+                        tr("fun_picker.no_emoji_found")
+                    } else {
+                        tr("fun_picker.results")
+                    },
+                )
         };
         let quick = PICKER_QUICK
             .iter()
             .enumerate()
             .map(|(index, glyph)| {
-                self.cell((*glyph).to_owned(), self.results.len() + index, false, cx)
+                self.cell(
+                    (*glyph).to_owned(),
+                    ("reaction-picker-quick", index),
+                    false,
+                    cx,
+                )
             })
             .collect::<Vec<_>>();
-        let row_count = self.results.len().div_ceil(GRID_COLUMNS);
+        let row_count = self.rows.len();
         v_flex()
             .w(px(PICKER_WIDTH))
             .gap(px(8.))
@@ -504,27 +685,144 @@ impl Render for ReactionPicker {
                     .children(self.customize_button(cx)),
             )
             .child(header)
-            .when(row_count > 0, |picker| {
-                picker.child(
-                    uniform_list(
-                        "reaction-grid",
-                        row_count,
-                        cx.processor(|this, range, _, cx| this.grid_rows(range, cx)),
-                    )
-                    .track_scroll(&self.scroll)
+            .child(
+                div()
                     .w_full()
-                    .h(px(
-                        ROW_HEIGHT * row_count.min(GRID_LIMIT / GRID_COLUMNS) as f32
-                    )),
-                )
-            })
+                    .h(px(ROW_HEIGHT * VISIBLE_ROWS as f32))
+                    .flex_none()
+                    .when(row_count > 0, |area| {
+                        area.child(
+                            uniform_list(
+                                "reaction-grid",
+                                row_count,
+                                cx.processor(|this, range, _, cx| this.grid_rows(range, cx)),
+                            )
+                            .track_scroll(&self.scroll)
+                            .size_full(),
+                        )
+                    }),
+            )
             .children(self.tone_menu(cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GRID_COLUMNS, search_reactions};
+    use super::{
+        GRID_COLUMNS, GridRow, Section, browse_rows, first_glyph, header_row, result_rows,
+        search_reactions, section_at, sections,
+    };
+    use crate::emoji::Category;
+
+    fn owned(glyphs: &[&str]) -> Vec<String> {
+        glyphs.iter().map(|glyph| (*glyph).to_owned()).collect()
+    }
+
+    fn cell_count(rows: &[GridRow]) -> usize {
+        rows.iter()
+            .map(|row| match row {
+                GridRow::Cells { glyphs, .. } => glyphs.len(),
+                GridRow::Header(_) => 0,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn browsing_shows_recent_custom_then_every_category_with_a_header() {
+        let recent = owned(&["👍", "❤️"]);
+        let custom = owned(&["party;0-demo-abc"]);
+        let smileys: Vec<&str> = vec!["😀"; GRID_COLUMNS + 1];
+        let categories = [
+            (Category::Smileys, smileys),
+            (Category::Animals, vec!["🐶"]),
+        ];
+        let rows = browse_rows(&recent, &custom, &categories);
+        assert_eq!(
+            sections(&rows),
+            [
+                Section::Recent,
+                Section::Custom,
+                Section::Category(Category::Smileys),
+                Section::Category(Category::Animals),
+            ]
+        );
+        assert_eq!(rows[0], GridRow::Header(Section::Recent));
+        assert_eq!(
+            rows[1],
+            GridRow::Cells {
+                first: 0,
+                glyphs: recent.clone()
+            }
+        );
+        let smileys = header_row(&rows, Section::Category(Category::Smileys)).unwrap();
+        assert!(
+            matches!(&rows[smileys + 1], GridRow::Cells { first: 3, glyphs } if glyphs.len() == GRID_COLUMNS)
+        );
+        assert!(
+            matches!(&rows[smileys + 2], GridRow::Cells { first, glyphs } if *first == 3 + GRID_COLUMNS && glyphs.len() == 1)
+        );
+        assert_eq!(cell_count(&rows), 2 + 1 + GRID_COLUMNS + 1 + 1);
+    }
+
+    #[test]
+    fn empty_sections_get_no_header_or_tab() {
+        let rows = browse_rows(
+            &[],
+            &[],
+            &[(Category::Food, vec!["🍇"]), (Category::Flags, vec![])],
+        );
+        assert_eq!(sections(&rows), [Section::Category(Category::Food)]);
+        assert_eq!(header_row(&rows, Section::Custom), None);
+    }
+
+    #[test]
+    fn the_top_row_names_its_section() {
+        let recent = owned(&["👍"; GRID_COLUMNS * 2]);
+        let rows = browse_rows(&recent, &[], &[(Category::People, vec!["👋"])]);
+        assert_eq!(section_at(&rows, 0), Some(Section::Recent));
+        assert_eq!(section_at(&rows, 2), Some(Section::Recent));
+        assert_eq!(
+            section_at(&rows, 3),
+            Some(Section::Category(Category::People))
+        );
+        assert_eq!(
+            section_at(&rows, 99),
+            Some(Section::Category(Category::People))
+        );
+        assert_eq!(section_at(&[], 0), None);
+    }
+
+    #[test]
+    fn search_results_have_no_headers_and_enter_takes_the_first() {
+        let rows = result_rows(owned(&["😂", "🤣"]));
+        assert!(sections(&rows).is_empty());
+        assert_eq!(first_glyph(&rows), Some("😂"));
+        assert_eq!(first_glyph(&result_rows(Vec::new())), None);
+        let browse = browse_rows(&[], &[], &[(Category::Smileys, vec!["😀"])]);
+        assert_eq!(first_glyph(&browse), Some("😀"));
+    }
+
+    #[test]
+    fn browsing_offers_only_emoji_teams_can_send_as_a_reaction() {
+        let rows = browse_rows(&[], &[], &super::reaction_categories());
+        let glyphs: Vec<&str> = rows
+            .iter()
+            .flat_map(|row| match row {
+                GridRow::Cells { glyphs, .. } => glyphs.iter().map(String::as_str).collect(),
+                GridRow::Header(_) => Vec::new(),
+            })
+            .collect();
+        assert!(glyphs.len() > 1000, "{}", glyphs.len());
+        assert!(
+            glyphs
+                .iter()
+                .all(|glyph| chatsvc::reaction_key(glyph).is_some())
+        );
+        assert!(glyphs.contains(&"👍") && glyphs.contains(&"😂"));
+        let shown = sections(&rows);
+        assert!(!shown.contains(&Section::Category(Category::Flags)));
+        assert_eq!(shown.len(), Category::ALL.len() - 1);
+    }
 
     #[test]
     fn search_by_name_returns_the_full_key_for_enter_and_never_matches_the_object_id() {
