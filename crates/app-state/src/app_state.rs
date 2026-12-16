@@ -385,6 +385,26 @@ pub fn selection_for_or_store(
     None
 }
 
+/// Where a click on a forward's header goes: the message it was forwarded from. `None` when that
+/// chat or channel is not one of the user's, in the sidebar or the local store; the click then
+/// says the original is not available, as Teams does when the user has no access.
+pub fn forward_origin_jump(
+    sidebar: &Sidebar,
+    store: &store::Store,
+    origin: &teams_core::ForwardOrigin,
+) -> Option<MessageJump> {
+    let selection = selection_for_or_store(sidebar, store, &origin.conversation_id)?;
+    let root_message_id = match selection {
+        Selection::Channel(_) => origin.root_message_id.clone(),
+        Selection::Chat(_) => None,
+    };
+    Some(MessageJump {
+        selection,
+        message_id: origin.message_id.clone(),
+        root_message_id,
+    })
+}
+
 pub fn chat_title(chat: &ChatRecord) -> String {
     if chat.title.trim().is_empty() && chat.member_summary.trim().is_empty() {
         return app_base::ui_locale::tr("common.chat");
@@ -2578,7 +2598,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
-    use super::{AppEvent, AppState, Mode, Selection, chat_title, selection_for, selection_title};
+    use super::{
+        AppEvent, AppState, MessageJump, Mode, Selection, chat_title, forward_origin_jump,
+        selection_for, selection_title,
+    };
     use crate::backend::BackendEvent;
     use crate::data::Person;
     use store::Sidebar;
@@ -2622,6 +2645,49 @@ mod tests {
             unread,
             ..Default::default()
         }
+    }
+
+    fn origin(conversation_id: &str, root: Option<&str>) -> teams_core::ForwardOrigin {
+        teams_core::ForwardOrigin {
+            conversation_id: conversation_id.into(),
+            root_message_id: root.map(str::to_owned),
+            message_id: "m1".into(),
+        }
+    }
+
+    #[test]
+    fn a_forward_opens_its_origin_only_in_a_conversation_the_user_has() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(
+            forward_origin_jump(&sidebar(), &store, &origin("c1", None)),
+            Some(MessageJump {
+                selection: Selection::Chat("c1".into()),
+                message_id: "m1".into(),
+                root_message_id: None,
+            })
+        );
+        assert_eq!(
+            forward_origin_jump(&sidebar(), &store, &origin("ch", Some("root"))),
+            Some(MessageJump {
+                selection: Selection::Channel("ch".into()),
+                message_id: "m1".into(),
+                root_message_id: Some("root".into()),
+            })
+        );
+        assert_eq!(
+            forward_origin_jump(&sidebar(), &store, &origin("not-mine", None)),
+            None
+        );
+
+        // A chat not in the sidebar yet but already in the local store still opens.
+        store
+            .upsert_chats(&[chat("stored", "Stored", false)])
+            .unwrap();
+        assert_eq!(
+            forward_origin_jump(&sidebar(), &store, &origin("stored", Some("ignored")))
+                .map(|jump| (jump.selection, jump.root_message_id)),
+            Some((Selection::Chat("stored".into()), None))
+        );
     }
 
     #[test]

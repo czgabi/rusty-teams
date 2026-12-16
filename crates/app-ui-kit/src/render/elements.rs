@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use super::blocks::{Block, Inline, StyleFlags, TableCell};
 use super::flow_text::{FlowSegment, FlowText};
-use super::hooks::jump_to_quoted;
+use super::hooks::{jump_to_quoted, open_forward_origin};
 use super::selectable::{Pill, SelectableRichText};
 use super::syntax::{self, Token};
 use crate::widgets::symbol;
@@ -129,7 +129,8 @@ fn render_block(block: &Block, id: String, own: bool, depth: usize, cx: &App) ->
     }
 }
 
-/// The quoted original of a forward: sender and time on their own row, the message below.
+/// The quoted original of a forward: sender and time on their own row, the message below. With a
+/// known origin the row opens the message it was forwarded from, as the timestamp does in Teams.
 fn render_forward(
     label: &ForwardLabel,
     children: &[Block],
@@ -138,9 +139,17 @@ fn render_forward(
     depth: usize,
     cx: &App,
 ) -> AnyElement {
+    let group = SharedString::from(format!("{id}-forward"));
+    let link = if own {
+        theme::accent_soft()
+    } else {
+        theme::accent_text()
+    };
     let header = (label.sender.is_some() || label.time.is_some()).then(|| {
         h_flex()
+            .id(SharedString::from(format!("{id}-forward-origin")))
             .debug_selector(|| FORWARD_HEADER_TAG.into())
+            .group(group.clone())
             .w_full()
             .min_w_0()
             .items_baseline()
@@ -164,8 +173,19 @@ fn render_forward(
                         .whitespace_nowrap()
                         .text_size(px(FORWARD_TIME_SIZE))
                         .text_color(code_meta(own))
+                        .when(label.origin.is_some(), |time| {
+                            time.group_hover(group.clone(), |time| {
+                                time.text_color(link).underline()
+                            })
+                        })
                         .child(time),
                 )
+            })
+            .when_some(label.origin.clone(), |row, origin| {
+                row.cursor_pointer().on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    open_forward_origin(origin.clone(), cx);
+                })
             })
     });
     v_flex()

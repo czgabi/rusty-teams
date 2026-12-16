@@ -62,5 +62,6 @@ Statuses: `proposed`, `accepted`, `superseded`.
 | [0045](0045-call-video-is-requested-at-the-drawn-tile-size.md) | Call video is requested at the size of the drawn tile |
 | [0046](0046-dragging-and-series-edits-ask-first.md) | Dragging an event and editing a series ask first |
 | [0047](0047-editing-a-meeting-sends-only-the-changes.md) | Editing a meeting sends only the changes |
+| [0048](0048-forward-header-opens-its-origin.md) | A forward's header opens the message it was forwarded from |
 
 Records `0001` to `0021` are the decisions already shipped. `0024` to `0031`, `0033` and `0043` to `0047` are proposed. `0027` supersedes `0006`. `0041` is proposed to supersede `0017`. `0032` replaces the "no rename" line of `0013`. `0042` extends `0022` to macOS. `0046` extends `0047`. `0001` follows Daniel's call-window note in `GUARDRAILS.md`. `0025` and `0031` are proposed for [#169](https://github.com/danieldaeschle/rusty-teams/issues/169).

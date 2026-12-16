@@ -465,8 +465,12 @@ impl AppState {
         let Some(chat) = self.sidebar.chats.iter().find(|chat| &chat.id == chat_id) else {
             return;
         };
+        let originals = self
+            .store
+            .messages_by_id(&source.conversation_id, &source.message_ids())
+            .unwrap_or_default();
         let (chat, record) =
-            crate::demo::forwarded_message(chat, source, comment, chrono::Utc::now());
+            crate::demo::forwarded_message(chat, source, &originals, comment, chrono::Utc::now());
         let _ = self.store.upsert_chats(&[chat]);
         let _ = self.store.upsert_messages(&[record]);
         self.reload_sidebar(cx);

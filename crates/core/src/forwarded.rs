@@ -14,6 +14,8 @@ pub(crate) const FORWARD_ITEMTYPE: &str = "schema.skype.com/Forward";
 pub const FORWARD_LOADING_TEXT: &str = "Loading forwarded message";
 pub const FORWARD_UNAVAILABLE_TEXT: &str = "Original message not available";
 pub(crate) const FORWARD_LABEL_ELEMENT: &str = "forwardlabel";
+/// Chat service thread ids of channel replies end in the id of the post they answer.
+const THREAD_MESSAGE_SUFFIX: &str = ";messageid=";
 
 static MENTION_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<at\b[^>]*>").expect("mention tag pattern"));
@@ -22,7 +24,7 @@ static FORWARD_LABEL_TAG: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Message text may hold a label of its own; only the ones `ForwardInfo::html` adds may name a
-/// sender.
+/// sender and open a conversation.
 fn without_labels(html: &str) -> String {
     FORWARD_LABEL_TAG.replace_all(html, "").into_owned()
 }
@@ -35,10 +37,20 @@ pub enum ForwardState {
     Unavailable,
 }
 
+/// The message a forward was made from: in a chain of forwards, the step before, not the first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardOrigin {
+    pub conversation_id: String,
+    /// The channel post a forwarded channel reply belongs to.
+    pub root_message_id: Option<String>,
+    pub message_id: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ForwardLabel {
     pub sender: Option<String>,
     pub time: Option<String>,
+    pub origin: Option<ForwardOrigin>,
 }
 
 impl ForwardLabel {
@@ -127,6 +139,28 @@ impl ForwardInfo {
         text.trim().to_owned()
     }
 
+    /// Where this forward was made from. Only this forward's own reference counts: a forward
+    /// quoted inside its content belongs to an earlier step of the chain.
+    pub fn origin(&self) -> Option<ForwardOrigin> {
+        if self.state != ForwardState::Ready {
+            return None;
+        }
+        let thread = self.conversation_id.as_deref()?.trim();
+        let message_id = self.message_id.trim();
+        if message_id.is_empty() {
+            return None;
+        }
+        let (conversation_id, root_message_id) = match thread.split_once(THREAD_MESSAGE_SUFFIX) {
+            Some((channel, root)) => (channel, Some(root.trim()).filter(|root| !root.is_empty())),
+            None => (thread, None),
+        };
+        (!conversation_id.is_empty()).then(|| ForwardOrigin {
+            conversation_id: conversation_id.to_owned(),
+            root_message_id: root_message_id.map(str::to_owned),
+            message_id: message_id.to_owned(),
+        })
+    }
+
     pub fn html(&self, header: &ForwardHeader) -> String {
         let mut label = format!("<{FORWARD_LABEL_ELEMENT}");
         let mut attribute = |name: &str, value: Option<&str>| {
@@ -139,6 +173,23 @@ impl ForwardInfo {
             header.sender.as_deref().or(self.sender_name.as_deref()),
         );
         attribute("time", header.time.as_deref());
+        let origin = self.origin();
+        attribute(
+            "conversation",
+            origin
+                .as_ref()
+                .map(|origin| origin.conversation_id.as_str()),
+        );
+        attribute(
+            "root",
+            origin
+                .as_ref()
+                .and_then(|origin| origin.root_message_id.as_deref()),
+        );
+        attribute(
+            "message",
+            origin.as_ref().map(|origin| origin.message_id.as_str()),
+        );
         label.push_str(&format!("></{FORWARD_LABEL_ELEMENT}>"));
         let content = match self.state {
             ForwardState::Ready => MENTION_ID
@@ -433,6 +484,9 @@ mod tests {
         }));
     }
 
+    const PREVIOUS_CHAT: &str = "19:66666666666646668666666666666666@thread.v2";
+    const FIRST_MESSAGE_ID: &str = "1792000000000";
+
     fn label_of(record: &MessageRecord) -> ForwardLabel {
         let spans = linked_message_spans_with(record, &|_| None, &|_| ForwardHeader {
             sender: Some("Ada Original".to_owned()),
@@ -449,10 +503,95 @@ mod tests {
     }
 
     #[test]
-    fn the_forward_quote_starts_with_its_label() {
-        let label = label_of(&forwarded_record());
+    fn a_forward_points_at_the_message_it_was_forwarded_from() {
+        let record = forwarded_record();
+        let expected = ForwardOrigin {
+            conversation_id: "19:5555555555554555a5555555555555aa@thread.v2".to_owned(),
+            root_message_id: None,
+            message_id: "1792149081221".to_owned(),
+        };
+        assert_eq!(forwards(&record)[0].origin(), Some(expected.clone()));
+        let label = label_of(&record);
+        assert_eq!(label.origin, Some(expected));
         assert_eq!(label.sender.as_deref(), Some("Ada Original"));
         assert_eq!(label.time.as_deref(), Some("13:11"));
+    }
+
+    #[test]
+    fn a_forward_of_a_forward_points_one_step_back_not_to_the_first_message() {
+        let mut record = forwarded_record();
+        let content = serde_json::json!({
+            "originalMessageId": "1792149081221",
+            "originalMessageContent": format!(
+                r#"<p>see below</p><blockquote itemscope="" itemtype="http://schema.skype.com/Forward" itemid="{FIRST_MESSAGE_ID}"><p>{ORIGINAL_TEXT}</p></blockquote>"#
+            ),
+            "originalConversationId": PREVIOUS_CHAT,
+        });
+        record.attachments_json = serde_json::json!([{
+            "content_type": FORWARDED_CONTENT_TYPE,
+            "id": "1792149081221",
+            "content": content.to_string(),
+        }])
+        .to_string();
+        let found = forwards(&record);
+        assert_eq!(found.len(), 1);
+        let origin = found[0].origin().unwrap();
+        assert_eq!(origin.conversation_id, PREVIOUS_CHAT);
+        assert_eq!(origin.message_id, "1792149081221");
+        assert_eq!(label_of(&record).origin, Some(origin));
+
+        let spans = linked_message_spans_with(&record, &|_| None, &no_forward_header);
+        let [Span::BlockQuote(children)] = spans.as_slice() else {
+            panic!("expected one forward blockquote, got {spans:?}");
+        };
+        let nested: Vec<&Vec<Span>> = children
+            .iter()
+            .filter_map(|span| match span {
+                Span::BlockQuote(inner) => Some(inner),
+                _ => None,
+            })
+            .collect();
+        let [inner] = nested.as_slice() else {
+            panic!("expected the earlier forward quoted inside, got {children:?}");
+        };
+        assert!(
+            !inner
+                .iter()
+                .any(|span| matches!(span, Span::ForwardLabel(_))),
+            "the earlier step must not be openable: {inner:?}"
+        );
+    }
+
+    #[test]
+    fn a_forwarded_channel_reply_names_its_post() {
+        let mut record = forwarded_record();
+        record.attachments_json = record.attachments_json.replace(
+            "19:5555555555554555a5555555555555aa@thread.v2",
+            "19:5555555555554555a5555555555555aa@thread.tacv2;messageid=1791000000000",
+        );
+        assert_eq!(
+            forwards(&record)[0].origin(),
+            Some(ForwardOrigin {
+                conversation_id: "19:5555555555554555a5555555555555aa@thread.tacv2".to_owned(),
+                root_message_id: Some("1791000000000".to_owned()),
+                message_id: "1792149081221".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_forward_without_its_conversation_cannot_be_opened() {
+        let mut record = forwarded_record();
+        record.attachments_json = record.attachments_json.replace(
+            r#",\"originalConversationId\":\"19:5555555555554555a5555555555555aa@thread.v2\""#,
+            "",
+        );
+        assert_eq!(forwards(&record)[0].conversation_id, None);
+        assert_eq!(forwards(&record)[0].origin(), None);
+        assert_eq!(label_of(&record).origin, None);
+
+        record.attachments_json = r#"[{"content_type":"forwardedMessageReference","name":null,"url":null,"text":null,"size":null,"quote":null,"id":"1792149081221","content":null}]"#.to_owned();
+        assert_eq!(forwards(&record)[0].origin(), None);
     }
 
     #[test]

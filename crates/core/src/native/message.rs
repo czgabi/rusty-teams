@@ -464,6 +464,28 @@ mod tests {
     }
 
     #[test]
+    fn a_forward_of_a_forward_keeps_only_the_nearest_step_as_its_origin() {
+        let message = native(
+            "RichText/Html",
+            r#"<blockquote itemtype="http://schema.skype.com/Forward"><p>see below</p><blockquote itemtype="http://schema.skype.com/Forward" itemid="1793000000000"><p>first</p></blockquote></blockquote>"#,
+            json!({"originalMessageContext": {"messageId": 1793274845211i64, "originalSender": "8:orgid:bob", "originalSentTime": "2026-10-29T11:54:05.211Z", "originalThreadId": "19:previous@thread.v2"}}),
+        );
+        let graph = graph_message(CHAT, &message).unwrap();
+        assert_eq!(graph.attachments.len(), 1);
+        let content: Value =
+            serde_json::from_str(graph.attachments[0].content.as_deref().unwrap()).unwrap();
+        assert_eq!(content["originalConversationId"], "19:previous@thread.v2");
+        assert_eq!(content["originalMessageId"], "1793274845211");
+        assert!(
+            content["originalMessageContent"]
+                .as_str()
+                .unwrap()
+                .contains("itemid=\"1793000000000\""),
+            "the earlier step stays quoted inside: {content}"
+        );
+    }
+
+    #[test]
     fn a_deleted_message_is_deleted() {
         let graph = graph_message(
             CHAT,

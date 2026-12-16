@@ -3070,6 +3070,36 @@ mod frames {
         }
     }
 
+    #[gpui_kit::test]
+    fn a_click_on_a_forward_header_opens_the_message_it_came_from(cx: &mut TestAppContext) {
+        let (mut visual, app) = open_forward_chat(cx, "demo-chat-mara");
+        let header = visual.debug_bounds(FORWARD_HEADER_TAG).expect("header");
+        visual.simulate_click(header.center(), Default::default());
+        collect(&mut visual, None);
+        app.read_with(&visual, |state, _| {
+            assert_eq!(
+                state.selection,
+                Some(Selection::Chat("demo-chat-mara".to_owned()))
+            );
+            assert!(state.notice.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_forward_from_a_foreign_chat_only_says_so(cx: &mut TestAppContext) {
+        let (mut visual, app) = open_forward_chat(cx, "19:not-a-member@thread.v2");
+        let header = visual.debug_bounds(FORWARD_HEADER_TAG).expect("header");
+        visual.simulate_click(header.center(), Default::default());
+        collect(&mut visual, None);
+        app.read_with(&visual, |state, _| {
+            assert_eq!(
+                state.selection,
+                Some(Selection::Chat("demo-chat-priya".to_owned()))
+            );
+            assert!(state.notice.is_some());
+        });
+    }
+
     fn wheel_over_code(visual: &mut VisualTestContext, delta: f32) {
         let body = visual.debug_bounds(CODE_BODY_TAG).expect("code body");
         visual.simulate_event(ScrollWheelEvent {
