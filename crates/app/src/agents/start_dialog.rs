@@ -385,12 +385,14 @@ impl StartDialog {
                     working_dir: session.working_dir.clone(),
                     inbox: session.inbox.clone(),
                 }),
+                retry_of: self.request.retry_of,
             },
             None => StartOptions {
                 working_dir: (self.working_dir != self.default_working_dir)
                     .then(|| self.working_dir.clone()),
                 remember_working_dir: true,
                 session: None,
+                retry_of: self.request.retry_of,
             },
         }
     }
@@ -422,9 +424,6 @@ impl StartDialog {
                 options,
                 cx,
             );
-        }
-        if let (Some(run_id), Some(runs)) = (self.request.retry_of, runs_handle(cx)) {
-            runs.update(cx, |runs, cx| runs.dismiss(run_id, cx));
         }
         cx.emit(StartDialogEvent::Close);
     }

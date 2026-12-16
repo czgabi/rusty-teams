@@ -90,8 +90,14 @@ pub fn start_run(
     let Some(runs) = runs_handle(cx) else {
         return;
     };
+    let retry_of = options.retry_of;
     let started = runs.update(cx, |runs, cx| {
-        runs.start_with(action_id, conversation_id, message_id, extra, options, cx)
+        let started =
+            runs.start_with(action_id, conversation_id, message_id, extra, options, cx)?;
+        if let Some(failed) = retry_of {
+            runs.dismiss(failed, cx);
+        }
+        Ok::<u64, String>(started)
     });
     if let Err(error) = started {
         raise_notice(

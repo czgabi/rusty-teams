@@ -1898,7 +1898,7 @@ impl NotificationCenter {
         self.finish_ring_card(ring_id, cx);
     }
 
-    fn raise_main_window(&mut self, cx: &mut Context<Self>) {
+    pub fn raise_main_window(&mut self, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if crate::main_window::is_hidden(cx) {
             crate::main_window::show(cx);

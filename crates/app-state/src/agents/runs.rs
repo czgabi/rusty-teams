@@ -261,6 +261,8 @@ pub struct StartOptions {
     pub working_dir: Option<String>,
     pub remember_working_dir: bool,
     pub session: Option<SessionTarget>,
+    /// The failed run that goes away once the new one has started.
+    pub retry_of: Option<u64>,
 }
 
 fn plan_for(
@@ -1537,7 +1539,10 @@ impl AgentRuns {
             conversation_id: run.conversation_id.clone(),
             message_id: run.message_id.clone(),
             extra: run.extra.clone(),
-            working_dir: agents::windows_path(&run.working_dir).filter(|_| !other_folder),
+            // A folder inside Linux stays visible, like in `retry`.
+            working_dir: (!other_folder).then(|| {
+                agents::windows_path(&run.working_dir).unwrap_or_else(|| run.working_dir.clone())
+            }),
             retry_of: Some(run_id),
         })
     }
@@ -1569,6 +1574,8 @@ impl AgentRuns {
                 session_id: run.session_id.clone(),
                 ..target
             }),
+            // Dismissed below.
+            retry_of: None,
         };
         let started = self.start_with(
             &run.action_id,
@@ -1716,6 +1723,7 @@ pub(super) mod tests {
                     working_dir: std::env::temp_dir().to_string_lossy().into_owned(),
                     inbox: None,
                 }),
+                retry_of: None,
             }
         }
 
@@ -2142,6 +2150,7 @@ pub(super) mod tests {
                             working_dir: Some("/srv/chosen".to_owned()),
                             remember_working_dir: false,
                             session: None,
+                            retry_of: None,
                         },
                         cx,
                     )
@@ -2284,6 +2293,7 @@ pub(super) mod tests {
                                 working_dir: Some("/srv/other".to_owned()),
                                 remember_working_dir: true,
                                 session: None,
+                                retry_of: None,
                             },
                             cx,
                         )

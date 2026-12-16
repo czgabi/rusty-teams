@@ -431,7 +431,10 @@ impl AppShell {
                     AgentRunsEvent::StartRequested(request) => {
                         // A retry can come from a notification card, with the settings open.
                         this.settings_dialog = None;
-                        window.activate_window();
+                        let notifications = this.notifications.clone();
+                        cx.defer(move |cx| {
+                            notifications.update(cx, |center, cx| center.raise_main_window(cx));
+                        });
                         this.open_agent_dialog(request.clone(), window, cx)
                     }
                     AgentRunsEvent::OpenSettings => {
