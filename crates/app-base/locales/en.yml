@@ -1358,6 +1358,7 @@ agents:
     command: "Command"
     command_empty: "The command is empty"
     command_hint: "The prompt goes to stdin unless the command has {prompt}."
+    command_unrestricted: "Rusty Teams can only limit what Claude Code may do. Runs of this command, also on messages from other people, may do whatever its own settings allow."
     distro_name: "Distro name"
     extra_args: "Extra args"
     extra_args_hint: "Added after the agent command."

@@ -76,6 +76,22 @@ fn hint(text: String) -> AnyElement {
         .into_any_element()
 }
 
+/// Also says when the command is no Claude Code the app can read: the app cannot limit its runs.
+fn command_hint(command: &str) -> AnyElement {
+    v_flex()
+        .gap(px(4.))
+        .child(hint(tr("agents.settings.command_hint")))
+        .when(!agents::runs_claude_code(command), |hints| {
+            hints.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme::amber())
+                    .child(tr("agents.settings.command_unrestricted")),
+            )
+        })
+        .into_any_element()
+}
+
 fn raised_button(id: &'static str, label: String) -> Stateful<Div> {
     h_flex()
         .id(id)
@@ -393,7 +409,7 @@ impl AgentsSettings {
                         slot.child(field(
                             tr("agents.settings.command"),
                             text_field(&form_state.command, true, command_problem.is_some(), cx),
-                            Some(hint(tr("agents.settings.command_hint"))),
+                            Some(command_hint(&profile.command)),
                             command_problem,
                         ))
                     })
