@@ -1210,6 +1210,40 @@ calendar:
     m10: Oktober
     m11: November
     m12: Dezember
+  month_title:
+    m01: ""
+    m02: ""
+    m03: ""
+    m04: ""
+    m05: ""
+    m06: ""
+    m07: ""
+    m08: ""
+    m09: ""
+    m10: ""
+    m11: ""
+    m12: ""
+  month_short:
+    m01: ""
+    m02: ""
+    m03: ""
+    m04: ""
+    m05: ""
+    m06: ""
+    m07: ""
+    m08: ""
+    m09: ""
+    m10: ""
+    m11: ""
+    m12: ""
+  weekday_letter:
+    mon: ""
+    tue: ""
+    wed: ""
+    thu: ""
+    fri: ""
+    sat: ""
+    sun: ""
   dialog:
     request_cancelled: "Die Anfrage wurde abgebrochen."
 agents:

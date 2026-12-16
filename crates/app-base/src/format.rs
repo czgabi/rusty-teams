@@ -151,9 +151,35 @@ pub fn month_name(date: NaiveDate) -> String {
     crate::ui_locale::tr(&format!("calendar.month.m{:02}", date.month()))
 }
 
-/// "November 2026" / "November 2026" — month title of the month grid.
+/// Text of `key`, or `fallback` where the language leaves it empty: English and most
+/// languages use one form, Czech needs another for titles, abbreviations and letters.
+fn own_form(key: String, fallback: impl FnOnce() -> String) -> String {
+    let text = crate::ui_locale::tr(&key);
+    if text.is_empty() || text == key {
+        fallback()
+    } else {
+        text
+    }
+}
+
+/// Month name standing alone, as in a title ("listopad 2026"), where `month_name` is the
+/// form inside a date ("16. listopadu").
+pub fn month_title_name(date: NaiveDate) -> String {
+    own_form(format!("calendar.month_title.m{:02}", date.month()), || {
+        month_name(date)
+    })
+}
+
+/// Short month name for the first day in the month grid ("Nov", "čvn").
+pub fn month_short_name(date: NaiveDate) -> String {
+    own_form(format!("calendar.month_short.m{:02}", date.month()), || {
+        month_title_name(date).chars().take(3).collect()
+    })
+}
+
+/// "November 2026" / "listopad 2026" — month title of the month grid.
 pub fn month_year_label(date: NaiveDate) -> String {
-    format!("{} {}", month_name(date), date.year())
+    format!("{} {}", month_title_name(date), date.year())
 }
 
 const WEEKDAY_KEYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -174,11 +200,13 @@ pub fn weekday_name(day: Weekday, width: WeekdayWidth) -> String {
     match width {
         WeekdayWidth::Full => crate::ui_locale::tr(&format!("calendar.weekday.{key}")),
         WeekdayWidth::Short => crate::ui_locale::tr(&format!("calendar.weekday_short.{key}")),
-        WeekdayWidth::Letter => crate::ui_locale::tr(&format!("calendar.weekday_short.{key}"))
-            .chars()
-            .next()
-            .map(String::from)
-            .unwrap_or_default(),
+        WeekdayWidth::Letter => own_form(format!("calendar.weekday_letter.{key}"), || {
+            crate::ui_locale::tr(&format!("calendar.weekday_short.{key}"))
+                .chars()
+                .next()
+                .map(String::from)
+                .unwrap_or_default()
+        }),
     }
 }
 
@@ -507,9 +535,20 @@ mod tests {
             month_name(NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()),
             "März"
         );
+        assert_eq!(month_short_name(date), "Nov");
+        crate::ui_locale::apply_locale("cs");
+        assert_eq!(month_year_label(date), "listopad 2026");
+        assert_eq!(month_name(date), "listopadu");
+        assert_eq!(
+            month_short_name(NaiveDate::from_ymd_opt(2026, 6, 1).unwrap()),
+            "čvn"
+        );
+        assert_eq!(weekday_name(Weekday::Mon, WeekdayWidth::Letter), "po");
         crate::ui_locale::apply_locale("en");
         assert_eq!(weekday_name(Weekday::Mon, WeekdayWidth::Full), "Monday");
         assert_eq!(weekday_name(Weekday::Thu, WeekdayWidth::Letter), "T");
+        assert_eq!(month_year_label(date), "November 2026");
+        assert_eq!(month_short_name(date), "Nov");
     }
 
     #[test]
