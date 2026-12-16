@@ -117,10 +117,7 @@ fn day_cell(
     let number = if date.day() == 1 {
         format!(
             "{} {}",
-            app_base::format::month_name(date)
-                .chars()
-                .take(3)
-                .collect::<String>(),
+            app_base::format::month_short_name(date),
             date.day()
         )
     } else {
