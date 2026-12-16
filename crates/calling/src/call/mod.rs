@@ -1649,6 +1649,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_hold_and_a_resume_that_fail_say_which_one_it_was() {
+        let (mut handle, control) = crate::control::call_channel();
+        let factory = crate::devices::shared_factory();
+        let mut video = LocalVideo::new(
+            &factory,
+            crate::video_send::VideoMode::Pattern,
+            handle.video.clone(),
+            control.updates(),
+        );
+        for (change, notice) in [
+            (Change::hold(), HOLD_CHANGE_FAILED_NOTICE),
+            (Change::Resume, RESUME_FAILED_NOTICE),
+        ] {
+            undo_change(change, &mut video, &control);
+            assert_eq!(
+                handle.updates.try_recv().ok(),
+                Some(CallUpdate::Notice(notice.into()))
+            );
+        }
+    }
+
     #[test]
     fn leg_switch_keeps_mixer_control_links_when_renegotiation_omits_them() {
         let mut media_links = BTreeMap::from([
