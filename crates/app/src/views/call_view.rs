@@ -67,6 +67,7 @@ const TILE_RADIUS: f32 = 12.;
 const NAME_PLATE_BACKGROUND: f32 = 0.6;
 const COMPACT_PLATE_BELOW: f32 = 200.;
 const TILE_MUTED_TAG: &str = "call-tile/muted";
+const MUTE_MARK_PADDING: f32 = 6.;
 pub const CHAT_PANEL_TAG: &str = "shell/islands/main/call-chat-panel";
 pub(super) const BANNER_HEIGHT: f32 = 40.;
 const SHARE_MENU_MAX_HEIGHT: f32 = 460.;
@@ -235,11 +236,18 @@ fn speaking_ring(avatar: AnyElement, speaking: bool) -> Div {
 
 /// The muted mark sits beside the name, as on the focused stage, so the
 /// top-right corner stays free for the tile's "..." button.
-fn mute_mark(size: f32) -> Div {
+/// A white glyph on a red disc reads on any video and in either theme.
+fn mute_mark(glyph: f32) -> Div {
     div()
         .flex_none()
+        .size(px(glyph + MUTE_MARK_PADDING))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme::red())
         .debug_selector(|| TILE_MUTED_TAG.into())
-        .child(icon(IconName::MicOff, size, theme::red()))
+        .child(icon(IconName::MicOff, glyph, theme::white()))
 }
 
 struct NamePlate {
@@ -292,7 +300,7 @@ fn name_plate(size: TileSize, name: &str, muted: bool) -> Div {
         .text_color(theme::white())
         .child(div().min_w_0().truncate().child(name.to_owned()))
         .when(muted, |plate_row| {
-            plate_row.child(mute_mark(plate.text_size + 2.))
+            plate_row.child(mute_mark(plate.text_size))
         })
 }
 
@@ -375,7 +383,7 @@ fn tile(
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(div().min_w_0().truncate().child(name.to_owned()))
-                        .when(muted, |row| row.child(mute_mark(16.))),
+                        .when(muted, |row| row.child(mute_mark(14.))),
                 )
                 .children(caption),
         )
