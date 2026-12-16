@@ -355,6 +355,7 @@ fn main() {
             })
             .detach();
             theme::load_fonts(cx);
+            app_ui_kit::render::elements::use_emoji_font(cx);
             active_appearance::install(&store, cx);
             #[cfg(target_os = "linux")]
             if !mode.demo {

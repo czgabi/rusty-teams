@@ -663,12 +663,7 @@ pub fn reply_excerpt(record: &MessageRecord) -> String {
             |card| card.name,
         ),
     };
-    if excerpt.chars().count() > REPLY_EXCERPT_CHARS {
-        let cut: String = excerpt.chars().take(REPLY_EXCERPT_CHARS).collect();
-        format!("{}...", cut.trim_end())
-    } else {
-        excerpt
-    }
+    crate::notice::truncated(&excerpt, REPLY_EXCERPT_CHARS)
 }
 
 pub struct RowContext {

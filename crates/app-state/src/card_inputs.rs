@@ -263,7 +263,7 @@ impl AppState {
                             if let Some(max_length) = max_length
                                 && text.chars().count() > max_length
                             {
-                                text = text.chars().take(max_length).collect();
+                                text = teams_core::first_chars(&text, max_length).to_owned();
                                 state.update(cx, |area, cx| {
                                     area.set_value(text.clone(), window, cx)
                                 });

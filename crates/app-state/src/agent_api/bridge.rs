@@ -530,10 +530,8 @@ pub fn spawn_message_bridge(engine: Arc<Engine>, hub: Arc<AgentHub>, source: Arc
                         continue;
                     }
                     let sender_is_me = my_id.is_some() && message.sender_id == my_id;
-                    let preview: String = store::plain_text(&message.body_html)
-                        .chars()
-                        .take(PREVIEW_CHARACTERS)
-                        .collect();
+                    let text = store::plain_text(&message.body_html);
+                    let preview = teams_core::first_chars(&text, PREVIEW_CHARACTERS).to_owned();
                     hub.message_arrived(
                         &conversation_id,
                         &message.message_id,

@@ -46,7 +46,6 @@ use crate::sidebar_model::{
     team_name_style, visible_channel_ids, wants_older_chats,
 };
 use crate::theme;
-use app_ui_kit::render::elements::emoji_label;
 use gpui_kit::component::input::InputState;
 
 pub(crate) mod channel_filter_bar;
@@ -930,11 +929,7 @@ impl SidebarView {
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_soft())
-                    .child(emoji_label(
-                        section.name.clone().into(),
-                        FontWeight::SEMIBOLD,
-                        theme::text_soft(),
-                    )),
+                    .child(SharedString::from(section.name.clone())),
             )
             .when(section.collapsed && section.unread_chats > 0, |header| {
                 header.child(count_badge(section.unread_chats, false))
@@ -1128,11 +1123,7 @@ impl SidebarView {
             .text_size(px(14.))
             .font_weight(name_weight(name_style))
             .text_color(name_color(name_style))
-            .child(emoji_label(
-                item.title.clone().into(),
-                name_weight(name_style),
-                name_color(name_style),
-            ));
+            .child(SharedString::from(item.title.clone()));
         let row_group = SharedString::from(format!("chat-row-{}", item.id));
         let time = h_flex()
             .flex_none()
@@ -1561,11 +1552,7 @@ impl SidebarView {
                                     .text_size(px(13.5))
                                     .font_weight(name_weight(name_style))
                                     .text_color(name_color(name_style))
-                                    .child(emoji_label(
-                                        channel.name.clone().into(),
-                                        name_weight(name_style),
-                                        name_color(name_style),
-                                    )),
+                                    .child(SharedString::from(channel.name.clone())),
                             )
                             .children(notification_badge(notifications.level))
                             .child(
@@ -1683,11 +1670,7 @@ impl SidebarView {
                         .text_size(px(13.5))
                         .font_weight(name_weight(name_style))
                         .text_color(name_color(name_style))
-                        .child(emoji_label(
-                            entry.team.name.clone().into(),
-                            name_weight(name_style),
-                            name_color(name_style),
-                        )),
+                        .child(SharedString::from(entry.team.name.clone())),
                 )
                 .children(badge.map(mention_badge))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1867,11 +1850,7 @@ impl SidebarView {
                             .text_size(px(13.5))
                             .font_weight(name_weight(name_style))
                             .text_color(name_color(name_style))
-                            .child(emoji_label(
-                                channel.name.clone().into(),
-                                name_weight(name_style),
-                                name_color(name_style),
-                            )),
+                            .child(SharedString::from(channel.name.clone())),
                     )
                     .when(is_private_channel(channel), |name| {
                         name.child(div().flex_none().child(symbol(

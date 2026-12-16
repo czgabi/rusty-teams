@@ -145,7 +145,7 @@ pub fn reacted_excerpt(store: &Store, conversation_id: &str, message_id: &str) -
         .ok()?;
     let record = records.get(message_id)?;
     let text = single_line(&preview_label(&preview_of(record)));
-    Some(text.chars().take(EXCERPT_CHARACTERS).collect())
+    Some(teams_core::first_chars(&text, EXCERPT_CHARACTERS).to_owned())
 }
 
 pub fn decode_seen(saved: Option<String>) -> HashSet<String> {
