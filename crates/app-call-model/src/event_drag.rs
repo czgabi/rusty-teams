@@ -134,9 +134,15 @@ impl Placement {
         end: DateTime<Utc>,
     ) -> (DateTime<Utc>, DateTime<Utc>) {
         let days = target.date - self.date;
+        let start_shift = target.start_minute - self.start_minute;
+        let mut end_shift = target.end_minute - self.end_minute;
+        // An event without a length is drawn a minute long; its dragged end starts at the real one.
+        if start == end && start_shift == 0 && end_shift != 0 {
+            end_shift += 1;
+        }
         (
-            start + days + Duration::minutes(target.start_minute - self.start_minute),
-            end + days + Duration::minutes(target.end_minute - self.end_minute),
+            start + days + Duration::minutes(start_shift),
+            end + days + Duration::minutes(end_shift),
         )
     }
 }
@@ -411,6 +417,26 @@ mod tests {
         let beside = area(90., 130., 0.5, 1.);
         let room = room_around(&block, [above, overlapping, beside].into_iter());
         assert_eq!(room, (1., 0.));
+    }
+
+    #[test]
+    fn an_event_without_a_length_gets_the_shown_end() {
+        let offset = FixedOffset::east_opt(0).unwrap();
+        let start = Utc.with_ymd_and_hms(2026, 12, 15, 10, 0, 0).unwrap();
+        let from = Placement::of(start, start, offset);
+        let longer = Placement {
+            end_minute: 10 * 60 + 15,
+            ..from
+        };
+        let end = start + Duration::minutes(15);
+        assert_eq!(from.times_at(&longer, start, start), (start, end));
+        let later = Placement {
+            start_minute: from.start_minute + 30,
+            end_minute: from.end_minute + 30,
+            ..from
+        };
+        let moved = start + Duration::minutes(30);
+        assert_eq!(from.times_at(&later, start, start), (moved, moved));
     }
 
     #[test]

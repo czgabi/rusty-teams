@@ -1317,9 +1317,13 @@ impl CalendarView {
             .read(cx)
             .event_drag_lock(event)
             .filter(|_| self.held_event.is_none() && self.slot_drag.is_none());
-        let moved = self
-            .moved_event()
-            .is_some_and(|moved| moved.event.object_id == event.object_id);
+        let dragged = || {
+            let held = self.held_event.as_ref()?;
+            held.target.map(|_| &held.event)
+        };
+        let moved = (self.dropped_event.as_ref().map(|dropped| &dropped.event))
+            .or_else(dragged)
+            .is_some_and(|moved| moved.object_id == event.object_id);
         let (pressed, clicked) = (event.clone(), cx.entity().downgrade());
         let hover_key = (event.object_id.clone(), day);
         let (top, height) = self.block_extent((block.start_minute, block.end_minute));

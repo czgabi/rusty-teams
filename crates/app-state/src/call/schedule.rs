@@ -372,7 +372,8 @@ impl AppState {
             return;
         };
         let snapshot = event.clone();
-        let (event_id, ical_uid) = (event.object_id.clone(), event.ical_uid.clone());
+        let event_id = event.object_id.clone();
+        let wanted = super::meeting_edit::wanted_event(&event);
         let source = event.source;
         let account_id = event.account_id.clone();
         let calendar_id = event.calendar_id.clone();
@@ -393,9 +394,7 @@ impl AppState {
             async move {
                 match source {
                     chatsvc::CalendarSource::Outlook => {
-                        launcher
-                            .delete_calendar_event(&event_id, ical_uid.as_deref())
-                            .await
+                        launcher.delete_calendar_event(&wanted).await
                     }
                     chatsvc::CalendarSource::Google => {
                         let mut accounts = store::load_calendar_accounts(&store);
@@ -630,7 +629,8 @@ impl AppState {
             return;
         };
         let previous = event.response;
-        let (event_id, ical_uid) = (event.object_id.clone(), event.ical_uid.clone());
+        let event_id = event.object_id.clone();
+        let wanted = super::meeting_edit::wanted_event(event);
         let source = event.source;
         let account_id = event.account_id.clone();
         let calendar_id = event.calendar_id.clone();
@@ -651,13 +651,7 @@ impl AppState {
                 match source {
                     chatsvc::CalendarSource::Outlook => {
                         launcher
-                            .respond_to_event(
-                                &event_id,
-                                ical_uid.as_deref(),
-                                reply,
-                                send_response,
-                                &comment,
-                            )
+                            .respond_to_event(&wanted, reply, send_response, &comment)
                             .await
                     }
                     chatsvc::CalendarSource::Google => {

@@ -232,7 +232,14 @@ impl MeetingForm {
                 .await
                 .unwrap_or_else(|_| Err(SaveError::Unclear("task lost".into()).into()));
             this.update_in(cx, |form, window, cx| match outcome {
-                Ok(()) => window.close_dialog(cx),
+                Ok(()) => {
+                    // Another dialog on top closes instead; this one can be closed by hand then,
+                    // but not sent again.
+                    form.sending = false;
+                    form.stale = true;
+                    cx.notify();
+                    window.close_dialog(cx);
+                }
                 Err(SaveFailure { message, retry }) => {
                     form.sending = false;
                     form.stale = !retry;

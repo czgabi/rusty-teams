@@ -375,7 +375,7 @@ impl<T: CardTransport> Calendar<T> {
     }
 
     /// The event `wanted` means, when Graph does not know the id the calendar has for it.
-    async fn looked_up(&self, wanted: &WantedEvent) -> Result<SeenEvent> {
+    pub(super) async fn looked_up(&self, wanted: &WantedEvent) -> Result<SeenEvent> {
         if let (Some(start), Some(master)) = (wanted.occurrence_start, &wanted.series_master_id) {
             match self.own_occurrence(master, start).await {
                 // The series id can be one Graph does not know, or one of another calendar.

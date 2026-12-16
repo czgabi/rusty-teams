@@ -2,6 +2,7 @@ use chrono::{DateTime, Datelike, NaiveDateTime, Utc, Weekday};
 use serde_json::{Value, json};
 use session::{GRAPH, Method, Request, Scope};
 
+use super::edit::WantedEvent;
 use super::{Calendar, ShowAs};
 use crate::cards::CardTransport;
 use crate::error::{Error, Result};
@@ -500,22 +501,21 @@ impl<T: CardTransport> Calendar<T> {
 
     pub async fn respond(
         &self,
-        event_id: &str,
-        ical_uid: Option<&str>,
+        wanted: &WantedEvent,
         reply: Reply,
         send_response: bool,
         comment: &str,
     ) -> Result<()> {
         let answer = self
-            .send_reply(event_id, reply, send_response, comment)
+            .send_reply(&wanted.id, reply, send_response, comment)
             .await?;
         if answer.is_success() {
             return Ok(());
         }
-        let Some(ical_uid) = ical_uid.filter(|_| answer.status == NOT_FOUND) else {
-            return Err(api_error(answer, &reply_url(event_id, reply)));
-        };
-        let graph_id = self.graph_event_id(ical_uid).await?;
+        if answer.status != NOT_FOUND {
+            return Err(api_error(answer, &reply_url(&wanted.id, reply)));
+        }
+        let graph_id = self.looked_up(wanted).await?.id;
         let retried = self
             .send_reply(&graph_id, reply, send_response, comment)
             .await?;
@@ -563,15 +563,17 @@ impl<T: CardTransport> Calendar<T> {
             .await
     }
 
-    pub async fn delete_event(&self, event_id: &str, ical_uid: Option<&str>) -> Result<()> {
-        let answer = self.send_delete(event_id).await?;
+    /// The uid of an occurrence finds its whole series, so an id Graph does not know is looked up
+    /// as for an edit: only this occurrence, only in the user's own calendar.
+    pub async fn delete_event(&self, wanted: &WantedEvent) -> Result<()> {
+        let answer = self.send_delete(&wanted.id).await?;
         if answer.is_success() {
             return Ok(());
         }
-        let Some(ical_uid) = ical_uid.filter(|_| answer.status == NOT_FOUND) else {
-            return Err(api_error(answer, &event_item_url(event_id)));
-        };
-        let graph_id = self.graph_event_id(ical_uid).await?;
+        if answer.status != NOT_FOUND {
+            return Err(api_error(answer, &event_item_url(&wanted.id)));
+        }
+        let graph_id = self.looked_up(wanted).await?.id;
         let retried = self.send_delete(&graph_id).await?;
         if retried.is_success() {
             return Ok(());
@@ -680,6 +682,13 @@ mod tests {
     struct Scripted {
         answers: Mutex<Vec<(u16, Value)>>,
         sent: Mutex<Vec<(Method, String, Option<Value>)>>,
+    }
+
+    fn known(id: &str) -> WantedEvent {
+        WantedEvent {
+            id: id.into(),
+            ..Default::default()
+        }
     }
 
     impl Scripted {
@@ -931,7 +940,7 @@ mod tests {
     async fn respond_posts_the_reply_with_the_send_flag() {
         let calendar = Calendar::with_transport(Scripted::new(vec![(202, Value::Null)]), "emea");
         calendar
-            .respond("AAMk=", None, Reply::Tentative, false, "ignored")
+            .respond(&known("AAMk="), Reply::Tentative, false, "ignored")
             .await
             .unwrap();
         let sent = calendar.transport.sent.lock().unwrap();
@@ -949,7 +958,7 @@ mod tests {
     async fn respond_includes_comment_when_sending() {
         let calendar = Calendar::with_transport(Scripted::new(vec![(202, Value::Null)]), "emea");
         calendar
-            .respond("AAMk=", None, Reply::Accept, true, "See you there")
+            .respond(&known("AAMk="), Reply::Accept, true, "See you there")
             .await
             .unwrap();
         let sent = calendar.transport.sent.lock().unwrap();
@@ -1129,32 +1138,13 @@ mod tests {
     #[tokio::test]
     async fn delete_event_sends_graph_delete() {
         let calendar = Calendar::with_transport(Scripted::new(vec![(204, Value::Null)]), "emea");
-        calendar.delete_event("AAMk=", None).await.unwrap();
+        calendar.delete_event(&known("AAMk=")).await.unwrap();
         let sent = calendar.transport.sent.lock().unwrap();
         assert_eq!(sent[0].0, Method::Delete);
         assert_eq!(
             sent[0].1,
             "https://graph.microsoft.com/v1.0/me/events/AAMk%3D"
         );
-    }
-
-    #[tokio::test]
-    async fn an_unknown_id_is_looked_up_by_its_ical_uid_once() {
-        let calendar = Calendar::with_transport(
-            Scripted::new(vec![
-                (404, json!({"error": {"message": "not found"}})),
-                (200, json!({"value": [{"id": "graph-id"}]})),
-                (202, Value::Null),
-            ]),
-            "emea",
-        );
-        calendar
-            .respond("mt-id", Some("uid-1"), Reply::Decline, true, "")
-            .await
-            .unwrap();
-        let sent = calendar.transport.sent.lock().unwrap();
-        assert!(sent[1].1.contains("iCalUId%20eq%20'uid-1'"));
-        assert!(sent[2].1.ends_with("/graph-id/decline"));
     }
 
     #[tokio::test]
@@ -1165,7 +1155,7 @@ mod tests {
         );
         assert!(
             calendar
-                .respond("mt-id", None, Reply::Accept, true, "")
+                .respond(&known("mt-id"), Reply::Accept, true, "")
                 .await
                 .is_err()
         );

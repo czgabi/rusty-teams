@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use chrono::{Duration, TimeZone};
 use session::Method;
 
-use super::super::schedule::Attendee;
+use super::super::schedule::{Attendee, Reply};
 use super::*;
 
 const BERLIN: &str = "W. Europe Standard Time";
@@ -855,4 +855,57 @@ fn a_night_with_a_clock_change_is_no_model_for_its_series() {
         &usual,
         &form(at(10, 20, 21, 0), 9 * 60, 2)
     ));
+}
+
+#[tokio::test]
+async fn a_reply_to_an_unknown_id_goes_to_the_own_event_of_its_uid() {
+    let calendar = calendar(vec![
+        (404, json!({})),
+        (200, json!({"value": [{"id": "graph-id"}]})),
+        (
+            200,
+            event("graph-id", "singleInstance", utc(12, 15, 7, 30), 15),
+        ),
+        (200, json!({"value": [{"id": "graph-id"}]})),
+        (202, Value::Null),
+    ]);
+    calendar
+        .respond(&wanted("list-id", Some("uid-1")), Reply::Decline, true, "")
+        .await
+        .unwrap();
+    let sent = calendar.transport.sent.lock().unwrap();
+    assert!(sent[1].url.contains("iCalUId%20eq%20'uid-1'"));
+    assert!(sent[4].url.ends_with("/graph-id/decline"));
+}
+
+/// The uid of an occurrence finds the series, and a DELETE there removes every event.
+#[tokio::test]
+async fn deleting_one_occurrence_never_reaches_its_series() {
+    let one_day = WantedEvent {
+        occurrence_start: Some(utc(12, 15, 7, 30)),
+        ..wanted("list-id", Some("uid-1"))
+    };
+    let gone = calendar(vec![
+        (404, json!({})),
+        (200, json!({"value": [{"id": "master"}]})),
+        (200, json!({"value": []})),
+    ]);
+    assert!(gone.delete_event(&one_day).await.is_err());
+    assert_eq!(gone.transport.sent.lock().unwrap().len(), 3);
+
+    let found = calendar(vec![
+        (404, json!({})),
+        (200, json!({"value": [{"id": "master"}]})),
+        (
+            200,
+            json!({"value": [{"id": "occurrence", "start": occurrence()["start"]}]}),
+        ),
+        (200, occurrence()),
+        (200, json!({"value": [{"id": "occurrence"}]})),
+        (204, Value::Null),
+    ]);
+    found.delete_event(&one_day).await.unwrap();
+    let sent = found.transport.sent.lock().unwrap();
+    assert_eq!(sent[5].method, Method::Delete);
+    assert!(sent[5].url.ends_with("/occurrence"));
 }

@@ -253,8 +253,7 @@ impl CallLauncher {
 
     pub async fn respond_to_event(
         &self,
-        event_id: &str,
-        ical_uid: Option<&str>,
+        wanted: &WantedEvent,
         reply: chatsvc::Reply,
         send_response: bool,
         comment: &str,
@@ -265,7 +264,7 @@ impl CallLauncher {
             .ok_or_else(|| not_ready())?
             .session();
         chatsvc::Calendar::new(&session)
-            .respond(event_id, ical_uid, reply, send_response, comment)
+            .respond(wanted, reply, send_response, comment)
             .await
             .map_err(|error| error.to_string())
     }
@@ -346,18 +345,14 @@ impl CallLauncher {
         }
     }
 
-    pub async fn delete_calendar_event(
-        &self,
-        event_id: &str,
-        ical_uid: Option<&str>,
-    ) -> Result<(), String> {
+    pub async fn delete_calendar_event(&self, wanted: &WantedEvent) -> Result<(), String> {
         let session = self
             .ready_engine()
             .await
             .ok_or_else(|| not_ready())?
             .session();
         chatsvc::Calendar::new(&session)
-            .delete_event(event_id, ical_uid)
+            .delete_event(wanted)
             .await
             .map_err(|error| error.to_string())
     }

@@ -140,6 +140,9 @@ impl EventTimeForm {
             this.update_in(cx, |form, window, cx| match outcome {
                 Ok(Ok(())) => {
                     form.end(cx);
+                    // Another dialog on top closes instead; this one can be closed by hand then.
+                    form.phase = Phase::Checking;
+                    cx.notify();
                     window.close_dialog(cx);
                 }
                 Ok(Err(failure)) => form.fail(failure.message, cx),

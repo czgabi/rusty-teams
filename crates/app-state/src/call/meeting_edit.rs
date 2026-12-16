@@ -165,6 +165,16 @@ impl MeetingEdit {
     }
 }
 
+/// What Graph needs to find an event of the calendar list, also when it does not know the list's id.
+pub(super) fn wanted_event(event: &CalendarEvent) -> WantedEvent {
+    WantedEvent {
+        id: event.object_id.clone(),
+        ical_uid: event.ical_uid.clone(),
+        series_master_id: event.series_master_id.clone(),
+        occurrence_start: event.series.then_some(event.start),
+    }
+}
+
 /// Why an event cannot be changed, or not by dragging it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditLock {
@@ -335,12 +345,7 @@ impl AppState {
             return receiver;
         };
         let loaded = runtime::spawn(async move {
-            let wanted = WantedEvent {
-                id: event.object_id.clone(),
-                ical_uid: event.ical_uid.clone(),
-                series_master_id: event.series_master_id.clone(),
-                occurrence_start: event.series.then_some(event.start),
-            };
+            let wanted = wanted_event(&event);
             let (seen, series) = launcher.event_for_edit(&wanted).await?;
             if !seen.editable || series.as_ref().is_some_and(|series| !series.editable) {
                 return Err(problem_text(&SaveError::NotOwn));
