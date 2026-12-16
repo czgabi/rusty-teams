@@ -2180,9 +2180,9 @@ mod tests {
         }
     }
 
-    /// The open share menu takes the list that opening it asked for, once.
+    /// A new list counts as a change once; the same list again does not.
     #[test]
-    fn an_open_share_menu_takes_each_new_window_list_once() {
+    fn a_new_share_list_counts_as_a_change_once() {
         use calling::{ShareKind, ShareSource};
         let source = |id: u64, kind: ShareKind, title: &str| ShareSource {
             id,

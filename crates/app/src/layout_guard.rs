@@ -5412,6 +5412,53 @@ mod frames {
         );
     }
 
+    /// Opening the menu lists the windows again, and that list arrives after
+    /// the menu was built: a window opened since the last listing shows up in
+    /// the open menu (#868).
+    #[gpui_kit::test]
+    fn an_open_share_menu_shows_windows_listed_after_it_opened(cx: &mut TestAppContext) {
+        let source = |id: u64, kind: calling::ShareKind, title: &str| calling::ShareSource {
+            id,
+            kind,
+            title: title.into(),
+        };
+        let listed = vec![
+            source(1, calling::ShareKind::Screen, ""),
+            source(2, calling::ShareKind::Window, "Notes"),
+        ];
+        let (handle, app) = mount(cx);
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        visual.update(|_, cx| {
+            app.update(cx, |state, cx| {
+                let mut call = gallery_call();
+                call.model.apply(CallUpdate::ShareSources(listed.clone()));
+                state.call = Some(call);
+                cx.notify();
+            })
+        });
+        let mut call_window = call_window_context(&mut visual);
+        call_window.update(|_, cx| app.update(cx, |state, cx| state.set_call_share_menu(true, cx)));
+        // Three switches, a separator, the screen, a separator, the
+        // "Share a window" label, then one row per window.
+        const FIRST_WINDOW_ROW: &str = "popup-menu/item-7";
+        const SECOND_WINDOW_ROW: &str = "popup-menu/item-8";
+        collect(&mut call_window, Some(FIRST_WINDOW_ROW));
+        assert!(call_window.debug_bounds(SECOND_WINDOW_ROW).is_none());
+        let mut relisted = listed;
+        relisted.push(source(3, calling::ShareKind::Window, "Sheet"));
+        call_window.update(|_, cx| {
+            app.update(cx, |state, cx| {
+                if let Some(call) = state.call.as_mut() {
+                    call.model.apply(CallUpdate::ShareSources(relisted));
+                }
+                cx.notify();
+            })
+        });
+        collect(&mut call_window, Some(SECOND_WINDOW_ROW));
+        assert!(call_window.debug_bounds(SHARE_SOUND_ROW).is_some());
+    }
+
     /// The standout row reads the camera live: when the camera comes on
     /// while the menu is open, the row toggles and the menu stays open.
     #[gpui_kit::test]
