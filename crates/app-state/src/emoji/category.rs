@@ -45,7 +45,7 @@ impl Category {
     /// Glyph shown on the category's tab.
     pub fn icon(self) -> &'static str {
         match self {
-            Category::Smileys => "😀",
+            Category::Smileys => "😂",
             Category::People => "👋",
             Category::Animals => "🐶",
             Category::Food => "🍔",

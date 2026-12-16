@@ -54,6 +54,7 @@ const PICKER_WIDTH: f32 = 296.;
 const CELL_SIZE: f32 = 32.;
 const GRID_COLUMNS: usize = 8;
 const GRID_LIMIT: usize = 32;
+/// Header and emoji rows share this height: the active tab is worked out from it.
 const ROW_HEIGHT: f32 = CELL_SIZE + 2.;
 const VISIBLE_ROWS: usize = 7;
 const TAB_SIZE: f32 = 24.;
@@ -223,15 +224,39 @@ impl ReactionPicker {
         cx.notify();
     }
 
-    /// Rebuild after the custom emoji load without moving the user back to the top.
+    /// Rebuild after the custom emoji load. The grid keeps its place: unchanged
+    /// rows leave the scroll alone, and rows added above the top shift it.
     fn refresh_in_place(&mut self, cx: &mut Context<Self>) {
-        let section = self.current_section();
-        self.refresh_results(cx);
-        if self.query.is_empty()
-            && let Some(section) = section.filter(|section| *section != Section::Recent)
-        {
-            self.jump_to(section, cx);
+        if !self.query.is_empty() {
+            self.refresh_results(cx);
+            return;
         }
+        let rows = self.grid(cx);
+        if rows == self.rows {
+            return;
+        }
+        if self.scroll.0.borrow().deferred_scroll_to_item.is_some() {
+            // A tab was just clicked: land on its header in the new rows.
+            let header = self
+                .current_section()
+                .and_then(|section| header_row(&rows, section));
+            self.rows = rows;
+            match header {
+                Some(row) => self.scroll.scroll_to_item_strict(row, ScrollStrategy::Top),
+                None => self.scroll.0.borrow_mut().deferred_scroll_to_item = None,
+            }
+            cx.notify();
+            return;
+        }
+        let offset = self.scroll.0.borrow().base_handle.offset();
+        let top = (f32::from(-offset.y).max(0.) / ROW_HEIGHT) as usize;
+        let shift = rows_added_above(&self.rows, &rows, top);
+        self.rows = rows;
+        if shift != 0 {
+            let handle = self.scroll.0.borrow().base_handle.clone();
+            handle.set_offset(point(offset.x, offset.y - px(shift as f32 * ROW_HEIGHT)));
+        }
+        cx.notify();
     }
 
     fn grid(&self, cx: &App) -> Vec<GridRow> {
@@ -565,7 +590,7 @@ fn reaction_categories() -> Vec<(emoji::Category, Vec<&'static str>)> {
         .map(|(category, glyphs)| {
             let glyphs = glyphs
                 .into_iter()
-                .filter(|glyph| chatsvc::reaction_key(glyph).is_some())
+                .filter(|glyph| chatsvc::emotion_key(glyph).is_some())
                 .collect();
             (category, glyphs)
         })
@@ -596,6 +621,15 @@ fn sections(rows: &[GridRow]) -> Vec<Section> {
 
 fn header_row(rows: &[GridRow], section: Section) -> Option<usize> {
     rows.iter().position(|row| *row == GridRow::Header(section))
+}
+
+/// How far the section at row `top` moved down from `old` to `new`, in rows.
+fn rows_added_above(old: &[GridRow], new: &[GridRow], top: usize) -> isize {
+    section_at(old, top)
+        .and_then(|section| {
+            Some(header_row(new, section)? as isize - header_row(old, section)? as isize)
+        })
+        .unwrap_or(0)
 }
 
 /// The section the given row belongs to: the last header at or above it.
@@ -705,7 +739,7 @@ impl Render for ReactionPicker {
 mod tests {
     use super::{
         GRID_COLUMNS, GridRow, Section, browse_rows, first_glyph, header_row, result_rows,
-        search_reactions, section_at, sections,
+        rows_added_above, search_reactions, section_at, sections,
     };
     use crate::emoji::Category;
 
@@ -817,6 +851,32 @@ mod tests {
         let shown = sections(&rows);
         assert!(!shown.contains(&Section::Category(Category::Flags)));
         assert_eq!(shown.len(), Category::ALL.len() - 1);
+    }
+
+    #[test]
+    fn custom_emoji_loading_keeps_the_place_of_the_section_in_view() {
+        let categories = [
+            (Category::Smileys, vec!["😂"; GRID_COLUMNS * 3]),
+            (Category::People, vec!["👋"; GRID_COLUMNS * 3]),
+        ];
+        let before = browse_rows(&owned(&["👍"]), &[], &categories);
+        let custom = owned(&["party;0-demo-a"; GRID_COLUMNS + 1]);
+        let after = browse_rows(&owned(&["👍"]), &custom, &categories);
+        let people = header_row(&before, Section::Category(Category::People)).unwrap();
+        assert_eq!(rows_added_above(&before, &before, people + 1), 0);
+        assert_eq!(rows_added_above(&before, &after, 0), 0);
+        assert_eq!(rows_added_above(&before, &after, people + 1), 3);
+        assert_eq!(rows_added_above(&after, &before, people + 4), -3);
+        assert_eq!(rows_added_above(&[], &after, 5), 0);
+    }
+
+    #[test]
+    fn every_tab_icon_is_offered_in_its_section() {
+        for (category, glyphs) in super::reaction_categories() {
+            if !glyphs.is_empty() {
+                assert!(glyphs.contains(&category.icon()), "{category:?}");
+            }
+        }
     }
 
     #[test]
