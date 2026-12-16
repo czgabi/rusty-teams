@@ -113,6 +113,7 @@ pub fn install_globals(state: &Entity<AppState>, user_input: Arc<UserInput>, cx:
     cx.set_global(RenderHooks {
         open_profile_link: super::profile_card::open_profile_link,
         jump_to_quoted,
+        open_forward_origin,
         inline_image,
         open_link,
         copy_link,
@@ -171,6 +172,23 @@ fn jump_to_quoted(message_id: String, cx: &mut App) {
             state.jump_to_message(selection, message_id, cx);
         }
     });
+}
+
+fn open_forward_origin(origin: teams_core::ForwardOrigin, cx: &mut App) {
+    let Some(handle) = cx.try_global::<crate::app_state::AppHandle>() else {
+        return;
+    };
+    handle
+        .0
+        .clone()
+        .update(cx, |state, cx| match crate::app_state::forward_origin_jump(
+            &state.sidebar,
+            &state.store,
+            &origin,
+        ) {
+            Some(jump) => state.jump_to(jump, cx),
+            None => state.raise_notice(tr("message_row.forward_origin_unavailable"), None, cx),
+        });
 }
 
 #[cfg(windows)]

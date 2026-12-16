@@ -2376,6 +2376,7 @@ message_menu:
   unsave: "Unsave this message"
 message_row:
   edited: "Edited"
+  forward_origin_unavailable: "You don't have access to the original message."
   forwarded: "Forwarded"
   new: "New"
   scheduled_change_failed: "Couldn't change the scheduled message."

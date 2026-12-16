@@ -1415,6 +1415,11 @@ mod tests {
         let label = ForwardLabel {
             sender: Some("Ada".into()),
             time: Some("16:53".into()),
+            origin: Some(teams_core::ForwardOrigin {
+                conversation_id: "c".into(),
+                root_message_id: None,
+                message_id: "m".into(),
+            }),
         };
         let blocks = layout_blocks(&[Span::BlockQuote(vec![
             Span::ForwardLabel(Box::new(label.clone())),

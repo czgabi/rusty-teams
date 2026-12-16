@@ -4,6 +4,7 @@ use gpui_kit::*;
 pub struct RenderHooks {
     pub open_profile_link: fn(&str, Point<Pixels>, &mut App) -> bool,
     pub jump_to_quoted: fn(String, &mut App),
+    pub open_forward_origin: fn(teams_core::ForwardOrigin, &mut App),
     pub inline_image: fn(&str, &App) -> Option<std::path::PathBuf>,
     pub open_link: fn(&str, &mut App),
     pub copy_link: fn(&str, &mut App),
@@ -43,6 +44,12 @@ pub fn copy_link(url: &str, cx: &mut App) {
 pub fn jump_to_quoted(message_id: String, cx: &mut App) {
     if let Some(hooks) = cx.try_global::<RenderHooks>().copied() {
         (hooks.jump_to_quoted)(message_id, cx);
+    }
+}
+
+pub fn open_forward_origin(origin: teams_core::ForwardOrigin, cx: &mut App) {
+    if let Some(hooks) = cx.try_global::<RenderHooks>().copied() {
+        (hooks.open_forward_origin)(origin, cx);
     }
 }
 

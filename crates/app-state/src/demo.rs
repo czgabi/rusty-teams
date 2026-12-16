@@ -187,6 +187,15 @@ const DEMO_CHANNEL_NOTIFICATIONS: [(&str, ChannelNotificationLevel, bool); 4] = 
 ];
 
 const UNREAD_CHAT: &str = "demo-chat-atlas";
+const TOBIAS_CHAT: &str = "demo-chat-tobias";
+/// Tobias' forward in his chat, which the release chat forwards again: a chain of two steps.
+const TOBIAS_FORWARD_ID: &str = "1790000000000";
+/// A chat the demo user is not in: its forward cannot be opened.
+const CUSTOMER_CALL_CHAT: &str = "19:demo-customer-call@thread.v2";
+const CUSTOMER_CALL_MESSAGE_ID: &str = "1789900000000";
+const CUSTOMER_QUESTION: &str =
+    "Can we move the freeze to Thursday? The customer demo is on Friday morning.";
+const TOBIAS_REPLY: &str = "Thanks, I'll bring it to the release chat.";
 const RELEASE_CHAT: &str = "demo-chat-release";
 const PINNED_MESSAGE: &str = "m5b";
 // Messages the demo Activity feed points at.
@@ -385,13 +394,13 @@ fn demo_chats() -> Vec<DemoChat> {
             deleted: false,
         },
         DemoChat {
-            id: "demo-chat-tobias",
+            id: TOBIAS_CHAT,
             kind: "oneOnOne",
             title: "Tobias Klein",
             members: people(&[(TOBIAS_ID, "Tobias Klein")]),
             time: at(2, 9, 30),
             unread: false,
-            preview: Some((DEMO_USER_ID, DEMO_USER_NAME, "Forwarded a message")),
+            preview: Some((DEMO_USER_ID, DEMO_USER_NAME, TOBIAS_REPLY)),
             deleted: false,
         },
         DemoChat {
@@ -1055,6 +1064,7 @@ pub fn seed_personal(store: &Store) {
     let _ = store.set_meta("me_user_id", DEMO_USER_ID);
     let _ = store.set_meta("me_display_name", DEMO_USER_NAME);
     let _ = store.upsert_messages(&release_messages());
+    let _ = store.upsert_messages(&tobias_messages());
     let _ = store.upsert_messages(&unread_messages());
     let _ = store.upsert_messages(&allhands_messages());
     let _ = store.upsert_messages(&priority_messages());
@@ -1105,6 +1115,7 @@ pub fn seed(store: &Store) {
     let _ = store.set_meta("me_display_name", DEMO_USER_NAME);
     crate::call::week::seed_demo_outlook_calendars(store);
     let _ = store.upsert_messages(&release_messages());
+    let _ = store.upsert_messages(&tobias_messages());
     let _ = store.upsert_messages(&unread_messages());
     let _ = store.upsert_messages(&allhands_messages());
     let _ = store.upsert_messages(&channel_messages());
@@ -1391,9 +1402,12 @@ fn seed_message_actions(state: &mut AppState) {
     state.saved.replace(saved);
 }
 
+/// The forward Teams would send back: one Graph forward reference per message, after the comment.
+/// `originals` are the forwarded messages as stored, by id.
 pub fn forwarded_message(
     chat: &ChatRecord,
     source: &ForwardSource,
+    originals: &HashMap<String, MessageRecord>,
     comment: &str,
     now: DateTime<Utc>,
 ) -> (ChatRecord, MessageRecord) {
@@ -1402,24 +1416,46 @@ pub fn forwarded_message(
     } else {
         format!("<p>{}</p>", teams_core::escape_html(comment))
     };
-    let quotes: String = source
-        .messages
-        .iter()
-        .map(|item| {
-            format!(
-                "<blockquote itemscope=\"\" itemtype=\"{FORWARD_ITEMTYPE}\" itemid=\"{}\"><strong>{}</strong><p>{}</p></blockquote>",
-                teams_core::escape_html(&item.message_id),
-                teams_core::escape_html(&item.author),
-                teams_core::escape_html(&item.text),
-            )
-        })
-        .collect();
+    let mut markers = String::new();
+    let mut references = Vec::new();
+    for item in &source.messages {
+        let original = originals.get(&item.message_id);
+        let content = serde_json::json!({
+            "originalMessageId": item.message_id,
+            "originalMessageContent": original.map_or_else(
+                || format!("<p>{}</p>", teams_core::escape_html(&item.text)),
+                |record| record.body_html.clone(),
+            ),
+            "originalConversationId": original
+                .and_then(|record| record.reply_to_id.as_deref())
+                .map_or_else(
+                    || source.conversation_id.clone(),
+                    |root| format!("{};messageid={root}", source.conversation_id),
+                ),
+            "originalSentDateTime": original.map(|record| record.created_at.to_rfc3339()),
+            "originalMessageSender": {"user": {
+                "id": original.and_then(|record| record.sender_id.clone()),
+                "displayName": item.author,
+            }},
+        });
+        markers.push_str(&format!(
+            "<attachment id=\"{}\"></attachment>",
+            teams_core::escape_html(&item.message_id)
+        ));
+        references.push(serde_json::json!({
+            "content_type": "forwardedMessageReference",
+            "id": item.message_id,
+            "content": content.to_string(),
+        }));
+    }
     let preview = source
         .messages
         .first()
         .map(|item| item.text.as_str())
         .unwrap_or_default();
-    send_in_chat(chat, preview, &format!("{comment_html}{quotes}"), now)
+    let (chat, record) = send_in_chat(chat, preview, &format!("{comment_html}{markers}"), now);
+    let attachments_json = serde_json::Value::Array(references).to_string();
+    (chat, with_attachments(record, &attachments_json))
 }
 
 /// A 38 line config with one very long line, to try a code block that scrolls both ways.
@@ -1583,6 +1619,72 @@ fn mentioning_me(mut record: MessageRecord) -> MessageRecord {
         serde_json::json!([{ "user_id": DEMO_USER_ID, "name": DEMO_USER_NAME, "id": 0 }])
             .to_string();
     record
+}
+
+fn forward_attachments(
+    conversation_id: &str,
+    message_id: &str,
+    sender_id: &str,
+    sent_at: DateTime<Utc>,
+    content_html: &str,
+) -> String {
+    let content = serde_json::json!({
+        "originalMessageId": message_id,
+        "originalMessageContent": content_html,
+        "originalConversationId": conversation_id,
+        "originalSentDateTime": sent_at.to_rfc3339(),
+        "originalMessageSender": {"user": {"id": sender_id, "displayName": null}},
+    });
+    serde_json::json!([{
+        "content_type": "forwardedMessageReference",
+        "id": message_id,
+        "content": content.to_string(),
+    }])
+    .to_string()
+}
+
+/// Tobias' forward as its content travels on: his comment and the quote of the message he forwarded.
+fn tobias_forward_content() -> String {
+    format!(
+        "<p>From the customer call:</p><blockquote itemscope=\"\" itemtype=\"{FORWARD_ITEMTYPE}\" itemid=\"{CUSTOMER_CALL_MESSAGE_ID}\"><p>{CUSTOMER_QUESTION}</p></blockquote>"
+    )
+}
+
+fn tobias_messages() -> Vec<MessageRecord> {
+    let tobias = (TOBIAS_ID, "Tobias Klein");
+    vec![
+        with_attachments(
+            message(
+                TOBIAS_CHAT,
+                TOBIAS_FORWARD_ID,
+                None,
+                tobias,
+                at(2, 9, 20),
+                &format!(
+                    "<p>From the customer call:</p><attachment id=\"{CUSTOMER_CALL_MESSAGE_ID}\"></attachment>"
+                ),
+                "[]",
+                false,
+            ),
+            &forward_attachments(
+                CUSTOMER_CALL_CHAT,
+                CUSTOMER_CALL_MESSAGE_ID,
+                LEA_ID,
+                at(2, 9, 5),
+                &format!("<p>{CUSTOMER_QUESTION}</p>"),
+            ),
+        ),
+        message(
+            TOBIAS_CHAT,
+            "demo-tobias-2",
+            None,
+            (DEMO_USER_ID, DEMO_USER_NAME),
+            at(2, 9, 30),
+            &format!("<p>{TOBIAS_REPLY}</p>"),
+            "[]",
+            false,
+        ),
+    ]
 }
 
 /// A Graph forward of a Teams video clip, as Teams sends a forwarded phone recording.
@@ -2202,17 +2304,26 @@ fn release_messages() -> Vec<MessageRecord> {
             "[]",
             false,
         ),
-        message(
-            chat,
-            "m5d",
-            None,
-            (PRIYA_ID, priya_name),
-            at(0, 12, 20),
-            &format!(
-                "<p>FYI, the customer asked for this.</p><blockquote itemscope=\"\" itemtype=\"{FORWARD_ITEMTYPE}\" itemid=\"1790000000000\"><strong>Tobias Klein</strong><p>Can we move the freeze to Thursday? The customer demo is on Friday morning.</p></blockquote>"
+        with_attachments(
+            message(
+                chat,
+                "m5d",
+                None,
+                me,
+                at(0, 12, 20),
+                &format!(
+                    "<p>FYI, the customer asked for this.</p><attachment id=\"{TOBIAS_FORWARD_ID}\"></attachment>"
+                ),
+                "[]",
+                false,
             ),
-            "[]",
-            false,
+            &forward_attachments(
+                TOBIAS_CHAT,
+                TOBIAS_FORWARD_ID,
+                TOBIAS_ID,
+                at(2, 9, 20),
+                &tobias_forward_content(),
+            ),
         ),
         with_attachments(
             message(
@@ -3307,11 +3418,16 @@ mod tests {
             conversation_id: PRIORITY_CHAT.to_owned(),
             messages: vec![item("m1", "first"), item("m2", "second")],
         };
-        let (_, record) = forwarded_message(&chat, &source, "fyi", Utc::now());
-        let html = &record.body_html;
-        assert!(html.starts_with("<p>fyi</p>"));
-        assert_eq!(html.matches(FORWARD_ITEMTYPE).count(), 2);
-        assert!(html.find("first").unwrap() < html.find("second").unwrap());
+        let (_, record) = forwarded_message(&chat, &source, &HashMap::new(), "fyi", Utc::now());
+        assert!(record.body_html.starts_with("<p>fyi</p>"));
+        let found = teams_core::forwards(&record);
+        let texts: Vec<String> = found.iter().map(|forward| forward.text()).collect();
+        assert_eq!(texts, ["first", "second"]);
+        let origins: Vec<_> = found
+            .iter()
+            .map(|forward| forward.origin().map(|origin| origin.message_id))
+            .collect();
+        assert_eq!(origins, [Some("m1".to_owned()), Some("m2".to_owned())]);
     }
 
     #[test]

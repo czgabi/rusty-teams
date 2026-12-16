@@ -1565,6 +1565,8 @@ mod tests {
         };
         assert_eq!(label.sender.as_deref(), Some("Priya Nair"));
         assert_eq!(label.time.as_deref(), Some("Yesterday 07:00"));
+        // Without the original conversation the header is not a link.
+        assert_eq!(label.origin, None);
         let lines: Vec<String> = children.iter().filter_map(Block::markdown).collect();
         assert_eq!(lines, ["original words"], "the time stays out of the text");
         assert_eq!(reply_excerpt(&forwarded), "original words");

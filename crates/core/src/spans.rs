@@ -1,7 +1,7 @@
 use scraper::{ElementRef, Html, Node};
 
 use crate::ams_video::video_thumbnail_url;
-use crate::forwarded::{FORWARD_ITEMTYPE, FORWARD_LABEL_ELEMENT, ForwardLabel};
+use crate::forwarded::{FORWARD_ITEMTYPE, FORWARD_LABEL_ELEMENT, ForwardLabel, ForwardOrigin};
 use crate::jumbo::without_repeated_skin_tone;
 use crate::stored::quote_time;
 
@@ -436,9 +436,18 @@ fn forward_label(element: ElementRef<'_>) -> ForwardLabel {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
+    let origin = match (attribute("conversation"), attribute("message")) {
+        (Some(conversation_id), Some(message_id)) => Some(ForwardOrigin {
+            conversation_id,
+            root_message_id: attribute("root"),
+            message_id,
+        }),
+        _ => None,
+    };
     ForwardLabel {
         sender: attribute("sender"),
         time: attribute("time"),
+        origin,
     }
 }
 
