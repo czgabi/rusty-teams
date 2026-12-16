@@ -393,7 +393,20 @@ async fn call(
         .and_then(|content| content.as_text())
         .map(|text| text.text.clone())
         .unwrap_or_default();
-    (result.is_error == Some(true), text)
+    let is_error = result.is_error == Some(true);
+    let text = if is_error {
+        text
+    } else {
+        teams_content(&text).to_owned()
+    };
+    (is_error, text)
+}
+
+/// Every successful result is Teams content between the wrapper tags.
+fn teams_content(text: &str) -> &str {
+    text.strip_prefix("<teams_content>\n")
+        .and_then(|inner| inner.strip_suffix("\n</teams_content>"))
+        .unwrap_or_else(|| panic!("not wrapped: {text}"))
 }
 
 async fn call_raw(
@@ -956,7 +969,7 @@ async fn get_image_returns_an_image_block_and_a_description() {
     let image = result.content[0].as_image().unwrap();
     assert_eq!(image.mime_type, "image/png");
     assert_eq!(STANDARD.decode(&image.data).unwrap(), PIXEL_PNG);
-    let description = json_of(&result.content[1].as_text().unwrap().text);
+    let description = json_of(teams_content(&result.content[1].as_text().unwrap().text));
     assert_eq!(description["kind"], "gif");
     assert_eq!(description["alt"], "dancing cat");
     assert_eq!(description["width"], 1);

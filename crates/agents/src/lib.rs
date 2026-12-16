@@ -12,6 +12,7 @@ mod runner;
 mod sessions;
 mod settings;
 mod template;
+pub mod untrusted;
 
 pub use action::{ANSWER_WORKING_DIR, AgentAction, BUILD_WORKING_DIR};
 pub use catalog::{CliHit, already_installed, resolve_program, scan_clis};
