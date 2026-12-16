@@ -525,6 +525,24 @@ impl<T: CardTransport> Calendar<T> {
         Err(api_error(retried, &reply_url(&graph_id, reply)))
     }
 
+    /// Answers the whole series of the occurrence `wanted`.
+    pub async fn respond_to_series(
+        &self,
+        wanted: &WantedEvent,
+        reply: Reply,
+        send_response: bool,
+        comment: &str,
+    ) -> Result<()> {
+        let series_id = self.own_series_id(wanted).await?;
+        let answer = self
+            .send_reply(&series_id, reply, send_response, comment)
+            .await?;
+        if answer.is_success() {
+            return Ok(());
+        }
+        Err(api_error(answer, &reply_url(&series_id, reply)))
+    }
+
     pub async fn event_details(&self, event_id: &str, ical_uid: Option<&str>) -> Result<Value> {
         let answer = self.fetch_event(event_id).await?;
         if answer.is_success() {

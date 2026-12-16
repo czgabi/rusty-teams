@@ -909,3 +909,122 @@ async fn deleting_one_occurrence_never_reaches_its_series() {
     assert_eq!(sent[5].method, Method::Delete);
     assert!(sent[5].url.ends_with("/occurrence"));
 }
+
+/// Where the replies went that were sent.
+fn replies(calendar: &Calendar<Scripted>) -> Vec<String> {
+    let sent = calendar.transport.sent.lock().unwrap();
+    sent.iter()
+        .filter(|request| request.method != Method::Get)
+        .map(|request| request.url.split("/me/events/").nth(1).unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_reply_to_the_series_goes_to_the_series_of_the_occurrence() {
+    let calendar = calendar(vec![
+        (200, occurrence()),
+        (200, json!({"value": [{"id": "occurrence"}]})),
+        (200, master()),
+        (202, Value::Null),
+    ]);
+    // The list's own series id can be one of another calendar, so it is not used.
+    let one_day = WantedEvent {
+        series_master_id: Some("other-master".into()),
+        ..wanted("occurrence", Some("uid-1"))
+    };
+    calendar
+        .respond_to_series(&one_day, Reply::Accept, true, "ok")
+        .await
+        .unwrap();
+    assert_eq!(replies(&calendar), ["master/accept"]);
+    let sent = calendar.transport.sent.lock().unwrap();
+    assert!(sent[2].url.contains("/events/master?"));
+    assert_eq!(
+        sent[3].body,
+        Some(json!({"comment": "ok", "sendResponse": true}))
+    );
+}
+
+#[tokio::test]
+async fn a_reply_to_the_series_of_an_unknown_id_looks_the_occurrence_up() {
+    let calendar = calendar(vec![
+        (404, json!({})),
+        (200, json!({"value": [occurrence()]})),
+        (200, occurrence()),
+        (200, json!({"value": [{"id": "occurrence"}]})),
+        (200, master()),
+        (202, Value::Null),
+    ]);
+    let one_day = WantedEvent {
+        series_master_id: Some("list-master".into()),
+        occurrence_start: Some(utc(12, 15, 7, 30)),
+        ..wanted("list-id", Some("uid-1"))
+    };
+    calendar
+        .respond_to_series(&one_day, Reply::Decline, false, "")
+        .await
+        .unwrap();
+    assert_eq!(replies(&calendar), ["master/decline"]);
+    let sent = calendar.transport.sent.lock().unwrap();
+    assert!(sent[1].url.contains("/events/list-master/instances?"));
+    assert!(sent[4].url.contains("/events/master?"));
+}
+
+#[tokio::test]
+async fn a_reply_to_the_series_is_not_sent_without_a_series_in_the_own_calendar() {
+    let single = event("occurrence", "singleInstance", utc(12, 15, 7, 30), 15);
+    let mut not_a_series = master();
+    not_a_series["type"] = json!("singleInstance");
+    let listed = || (200, json!({"value": [{"id": "occurrence"}]}));
+    for answers in [
+        // A copy in another calendar.
+        vec![(200, occurrence()), (200, json!({"value": []}))],
+        vec![(200, single), listed()],
+        vec![(200, occurrence()), listed(), (200, not_a_series)],
+        vec![(200, occurrence()), listed(), (404, json!({}))],
+    ] {
+        let calendar = calendar(answers);
+        let one_day = wanted("occurrence", Some("uid-1"));
+        let sent = calendar
+            .respond_to_series(&one_day, Reply::Accept, true, "")
+            .await;
+        assert!(sent.is_err());
+        assert!(replies(&calendar).is_empty());
+        assert!(calendar.transport.answers.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_refused_reply_to_the_series_is_an_error_and_not_sent_again() {
+    let calendar = calendar(vec![
+        (200, occurrence()),
+        (200, json!({"value": [{"id": "occurrence"}]})),
+        (200, master()),
+        (404, json!({})),
+    ]);
+    let one_day = wanted("occurrence", Some("uid-1"));
+    let sent = calendar
+        .respond_to_series(&one_day, Reply::Accept, true, "")
+        .await;
+    assert!(sent.is_err());
+    assert_eq!(replies(&calendar), ["master/accept"]);
+}
+
+#[tokio::test]
+async fn an_all_day_event_is_looked_for_over_its_first_day() {
+    let mut day = event("occurrence", "occurrence", utc(12, 15, 0, 0), 3 * 24 * 60);
+    day["seriesMasterId"] = json!("master");
+    day["isAllDay"] = json!(true);
+    let calendar = calendar(vec![
+        (200, day),
+        (200, json!({"value": [{"id": "occurrence"}]})),
+        (200, master()),
+        (202, Value::Null),
+    ]);
+    calendar
+        .respond_to_series(&wanted("occurrence", None), Reply::Accept, true, "")
+        .await
+        .unwrap();
+    let sent = calendar.transport.sent.lock().unwrap();
+    assert!(sent[1].url.contains("endDateTime=2026-12-16T00%3A00%3A00Z"));
+}

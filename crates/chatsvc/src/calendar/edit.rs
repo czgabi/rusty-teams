@@ -408,10 +408,17 @@ impl<T: CardTransport> Calendar<T> {
     /// lookup by id or uid can reach a copy there.
     async fn in_default_calendar(&self, event: &SeenEvent) -> Result<()> {
         let moment = |time: DateTime<Utc>| encode(&time.format(INSTANCE_TIME_FORMAT).to_string());
+        // The midnights of an all-day event are in a zone Graph does not name, so a minute after
+        // one can be before the event.
+        let until = if event.all_day {
+            event.end.min(event.start + Duration::days(1))
+        } else {
+            event.start + Duration::minutes(1)
+        };
         let url = format!(
             "{GRAPH}/v1.0/me/calendarView?startDateTime={}&endDateTime={}&$select=id&$top=100",
             moment(event.start),
-            moment(event.start + Duration::minutes(1)),
+            moment(until),
         );
         let listed = self.get_graph(url, None).await?;
         let found = listed
@@ -427,6 +434,32 @@ impl<T: CardTransport> Calendar<T> {
                 "the event is not in the user's own calendar".to_owned(),
             ))
         }
+    }
+
+    /// Graph's id of the series that `wanted`, one of its occurrences, belongs to. The occurrence
+    /// itself says which series that is, and only after it was found in the user's own calendar.
+    pub(super) async fn own_series_id(&self, wanted: &WantedEvent) -> Result<String> {
+        let occurrence = match self.own_event(&wanted.id).await {
+            Err(Error::Session(session::Error::Api {
+                status: NOT_FOUND, ..
+            })) => self.looked_up(wanted).await?,
+            read => read?,
+        };
+        let master_id = match (occurrence.kind, occurrence.series_master_id) {
+            (EditKind::Occurrence | EditKind::Exception, Some(master_id)) => master_id,
+            _ => {
+                return Err(Error::UnexpectedAnswer(
+                    "the event is not an occurrence of a series".to_owned(),
+                ));
+            }
+        };
+        let master = self.seen_event(&master_id).await?;
+        if master.kind != EditKind::Series {
+            return Err(Error::UnexpectedAnswer(
+                "the series id is not a series".to_owned(),
+            ));
+        }
+        Ok(master.id)
     }
 
     async fn own_changes(&self, master_id: &str) -> Result<Option<Vec<NaiveDate>>> {

@@ -288,14 +288,11 @@ impl EventPeek {
         }
     }
 
-    fn respond_series_master(&mut self, reply: Reply, cx: &mut Context<Self>) {
-        let Some(master) = self.event.series_master_id.clone() else {
-            self.respond(reply, cx);
-            return;
-        };
+    fn respond_to_series(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        let key = self.event.object_id.clone();
         let comment = self.reply_comment(cx);
         self.state.update(cx, |state, cx| {
-            state.respond_to_event(&master, reply, &comment, cx)
+            state.respond_to_series(&key, reply, &comment, cx)
         });
         self.close(cx);
     }
@@ -620,9 +617,7 @@ impl EventPeek {
                             let peek = peek.clone();
                             menu = menu.item(PopupMenuItem::new(reply_label(reply)).on_click(
                                 move |_, _, cx| {
-                                    peek.update(cx, |peek, cx| {
-                                        peek.respond_series_master(reply, cx)
-                                    });
+                                    peek.update(cx, |peek, cx| peek.respond_to_series(reply, cx));
                                 },
                             ));
                         }

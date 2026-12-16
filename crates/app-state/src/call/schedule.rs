@@ -612,33 +612,69 @@ impl AppState {
         comment: &str,
         cx: &mut Context<Self>,
     ) {
+        self.send_event_reply(event_key, false, reply, comment, cx);
+    }
+
+    /// Answers the whole series of the occurrence `event_key`. The calendar lists only
+    /// occurrences, so the series cannot be found there by its own id.
+    pub fn respond_to_series(
+        &mut self,
+        event_key: &str,
+        reply: Reply,
+        comment: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_event_reply(event_key, true, reply, comment, cx);
+    }
+
+    fn response_failed(&mut self, cx: &mut Context<Self>) {
+        self.raise_notice(
+            app_base::ui_locale::tr("calls.notice.response_failed"),
+            None,
+            cx,
+        );
+    }
+
+    fn send_event_reply(
+        &mut self,
+        event_key: &str,
+        whole_series: bool,
+        reply: Reply,
+        comment: &str,
+        cx: &mut Context<Self>,
+    ) {
         if self.mode.read_only {
-            self.raise_notice(
-                app_base::ui_locale::tr("calls.notice.response_failed"),
-                None,
-                cx,
-            );
+            self.response_failed(cx);
             return;
         }
         let Some(event) = self
             .calendar_events
             .iter()
             .chain(&self.calendar_week.events)
-            .find(|event| event.object_id == event_key)
+            .filter(|event| event.object_id == event_key)
+            // The two lists can differ in whether the series id is known yet.
+            .max_by_key(|event| event.series_master_id.is_some())
         else {
+            self.response_failed(cx);
             return;
         };
+        let launcher = self.call_launcher.clone();
+        let series_id = event.series_master_id.clone().filter(|_| whole_series);
+        if launcher.is_none() && !self.mode.demo {
+            self.response_failed(cx);
+            return;
+        }
         let previous = event.response;
         let event_id = event.object_id.clone();
         let wanted = super::meeting_edit::wanted_event(event);
         let source = event.source;
         let account_id = event.account_id.clone();
         let calendar_id = event.calendar_id.clone();
+        // After a reply to the series the refresh brings the answer of the other occurrences.
         self.set_event_response(&event_id, response_for(reply));
         cx.emit(crate::app_state::AppEvent::CallHistory);
         cx.notify();
-        let launcher = self.call_launcher.clone().filter(|_| !self.mode.demo);
-        let Some(launcher) = launcher else {
+        let Some(launcher) = launcher.filter(|_| !self.mode.demo) else {
             return;
         };
         let send_response = self.rsvp_send_response;
@@ -649,6 +685,11 @@ impl AppState {
             let event_id = event_id.clone();
             async move {
                 match source {
+                    chatsvc::CalendarSource::Outlook if whole_series => {
+                        launcher
+                            .respond_to_series(&wanted, reply, send_response, &comment)
+                            .await
+                    }
                     chatsvc::CalendarSource::Outlook => {
                         launcher
                             .respond_to_event(&wanted, reply, send_response, &comment)
@@ -659,19 +700,29 @@ impl AppState {
                         let account =
                             account_id.ok_or_else(|| "Google account missing".to_owned())?;
                         let calendar = calendar_id.unwrap_or_else(|| "primary".to_owned());
+                        let target = if whole_series {
+                            series_id
+                                .filter(|_| own_google_calendar(&accounts, &account, &calendar))
+                                .ok_or_else(|| "not a series of the own calendar".to_owned())?
+                        } else {
+                            event_id
+                        };
                         let result = crate::google_calendar_sync::respond_google_event(
                             &teams_account,
                             &store,
                             &mut accounts,
                             &account,
                             &calendar,
-                            &event_id,
+                            &target,
                             reply,
                             send_response,
                         )
                         .await;
                         let _ = store::save_calendar_accounts(&store, &accounts);
                         result.map_err(|error| crate::google_calendar_sync::localize_error(&error))
+                    }
+                    chatsvc::CalendarSource::CalDav if whole_series => {
+                        Err("CalDAV events carry no series id".to_owned())
                     }
                     chatsvc::CalendarSource::CalDav => {
                         let mut accounts = store::load_calendar_accounts(&store);
@@ -707,16 +758,27 @@ impl AppState {
                 }
                 state.set_event_response(&event_id, previous);
                 cx.emit(crate::app_state::AppEvent::CallHistory);
-                state.raise_notice(
-                    app_base::ui_locale::tr("calls.notice.response_failed"),
-                    None,
-                    cx,
-                );
+                state.response_failed(cx);
             })
             .ok();
         })
         .detach();
     }
+}
+
+/// In a calendar somebody else shared, Google would take the reply as that person's.
+fn own_google_calendar(
+    accounts: &store::CalendarAccounts,
+    account_id: &str,
+    calendar_id: &str,
+) -> bool {
+    calendar_id == "primary"
+        || accounts
+            .google_accounts
+            .iter()
+            .filter(|account| account.id == account_id)
+            .flat_map(|account| &account.calendars)
+            .any(|calendar| calendar.id == calendar_id && calendar.primary)
 }
 
 #[cfg(test)]
@@ -749,6 +811,89 @@ mod tests {
             name: name.to_owned(),
             mail: mail.map(str::to_owned),
         }
+    }
+
+    fn with_occurrence(
+        mode: crate::app_state::Mode,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> gpui_kit::Entity<AppState> {
+        use gpui_kit::AppContext as _;
+        cx.update(gpui_kit::init);
+        let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+        cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new(store, mode);
+                state.calendar_week.events = vec![CalendarEvent {
+                    object_id: "occurrence".into(),
+                    series: true,
+                    series_master_id: Some("master".into()),
+                    ..Default::default()
+                }];
+                state
+            })
+        })
+    }
+
+    #[test]
+    fn only_the_primary_google_calendar_of_the_account_is_the_own_one() {
+        let calendar = |id: &str, primary: bool| store::GoogleCalendarInfo {
+            id: id.into(),
+            summary: String::new(),
+            selected: true,
+            primary,
+        };
+        let accounts = store::CalendarAccounts {
+            google_accounts: vec![store::GoogleAccount {
+                id: "g1".into(),
+                email: "me@example.invalid".into(),
+                calendars: vec![
+                    calendar("me@example.invalid", true),
+                    calendar("shared@example.invalid", false),
+                ],
+                tokens: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let own = |account: &str, id: &str| own_google_calendar(&accounts, account, id);
+        assert!(own("g1", "primary") && own("g1", "me@example.invalid"));
+        assert!(!own("g1", "shared@example.invalid"));
+        assert!(!own("g2", "me@example.invalid"));
+    }
+
+    #[gpui_kit::test]
+    fn a_reply_to_a_series_is_found_by_its_occurrence(cx: &mut gpui_kit::TestAppContext) {
+        let demo = crate::app_state::Mode {
+            demo: true,
+            ..Default::default()
+        };
+        let app = with_occurrence(demo, cx);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.respond_to_series("occurrence", Reply::Accept, "", cx);
+                assert_eq!(
+                    state.calendar_week.events[0].response,
+                    ResponseType::Accepted
+                );
+                assert!(state.notice.is_none());
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_reply_that_cannot_be_sent_says_so(cx: &mut gpui_kit::TestAppContext) {
+        let app = with_occurrence(Default::default(), cx);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                let before = state.calendar_week.events[0].response;
+                // Not connected, then an id the calendar does not list.
+                for key in ["occurrence", "master"] {
+                    state.notice = None;
+                    state.respond_to_series(key, Reply::Accept, "", cx);
+                    assert!(state.notice.is_some(), "{key}");
+                }
+                assert_eq!(state.calendar_week.events[0].response, before);
+            })
+        });
     }
 
     #[test]
