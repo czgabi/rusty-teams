@@ -18,6 +18,8 @@ pub enum OrgRequest {
     /// An org answers a ring: the call another org holds ends first, as an answer ends the
     /// running call within one org.
     HangUpElsewhere,
+    /// A device, the background or another call setting changed; every org shares them.
+    CallSettingsChanged { background: bool },
 }
 
 impl AppState {
@@ -162,7 +164,7 @@ impl AppState {
                 crate::chat_settings_actions::stored_actions_on_right_click(&self.store);
             self.regional_prefs = crate::regional_format::load_regional_prefs(&self.store);
             self.load_cached_translation_settings();
-            // A running call keeps what it was told; the next one reads them again.
+            // A running call already took every change, see `adopt_call_settings`.
             if self.call.is_none() {
                 self.load_call_settings();
             }

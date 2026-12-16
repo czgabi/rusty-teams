@@ -253,9 +253,31 @@ impl CallWindows {
         &self.app
     }
 
-    /// The call windows show the call of the org that holds it.
-    pub fn follow(&mut self, app: &Entity<AppState>) {
+    /// The call windows show the call of the org that holds it. An open window belongs to the org
+    /// it was opened for, so a change closes them and the next tick opens them again.
+    pub fn follow(&mut self, app: &Entity<AppState>, cx: &mut Context<Self>) {
+        if self.app == *app {
+            return;
+        }
         self.app = app.clone();
+        self.stage_closed_by_user = false;
+        self.stage_closed_call = None;
+        if let Some(stage) = self.stage {
+            stage.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+        self.forget_stage();
+        if let Some(pop_out) = self.pop_out.take() {
+            pop_out
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        }
+        self.share = None;
+        self.bar_collapsed = false;
+        let open: Vec<Role> = self.windows.keys().copied().collect();
+        for role in open {
+            self.close(role, cx);
+        }
+        cx.notify();
     }
 
     pub fn pinned(&self) -> bool {
@@ -373,6 +395,7 @@ impl CallWindows {
         self.stage_opening = true;
         let controller = cx.entity();
         let app = self.app.clone();
+        let opened_for = app.clone();
         let mut options = crate::views::title_bar::window_options();
         options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -396,11 +419,19 @@ impl CallWindows {
                     .ok()
                     .flatten()
             });
-            controller.update(cx, |this, _| {
+            let current = controller.update(cx, |this, _| {
                 this.stage_opening = false;
-                this.stage = stage;
-                this.stage_native = native;
+                let current = this.app == opened_for;
+                if current {
+                    this.stage = stage;
+                    this.stage_native = native;
+                }
+                current
             });
+            // Another org took the call windows while this one opened.
+            if let Some(stage) = stage.filter(|_| !current) {
+                stage.update(cx, |_, window, _| window.remove_window()).ok();
+            }
         });
     }
 
@@ -654,6 +685,7 @@ impl CallWindows {
         self.pop_out_opening = true;
         let controller = cx.entity();
         let app = self.app.clone();
+        let opened_for = app.clone();
         let source_size = app
             .read(cx)
             .call
@@ -698,10 +730,20 @@ impl CallWindows {
                     SharePopOutView::new(app, source_size.is_none().then_some(limit), window, cx)
                 })
             });
-            controller.update(cx, |this, _| {
+            let pop_out = opened.ok().map(|(handle, _)| handle);
+            let current = controller.update(cx, |this, _| {
                 this.pop_out_opening = false;
-                this.pop_out = opened.ok().map(|(handle, _)| handle);
+                let current = this.app == opened_for;
+                if current {
+                    this.pop_out = pop_out;
+                }
+                current
             });
+            if let Some(pop_out) = pop_out.filter(|_| !current) {
+                pop_out
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
         });
     }
 

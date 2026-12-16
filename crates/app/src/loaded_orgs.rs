@@ -171,12 +171,25 @@ impl LoadedOrgs {
                     });
                 }
             }
+            AppEvent::Org(OrgRequest::CallSettingsChanged { background }) => {
+                for other in self.states().into_iter().filter(|other| *other != state) {
+                    other.update(cx, |state, cx| state.adopt_call_settings(*background, cx));
+                }
+            }
             AppEvent::Status | AppEvent::OrgMessage(_) if state == self.home => {
                 self.share_account_orgs(cx);
                 self.start_waiting(cx);
             }
             AppEvent::Sidebar => self.share_unread(&state, cx),
-            AppEvent::Call => self.follow_call(cx),
+            AppEvent::Call => {
+                // One join at a time, the newest: an older one would come back after it.
+                if state.read(cx).prejoin.is_some() {
+                    for other in self.states().into_iter().filter(|other| *other != state) {
+                        other.update(cx, |state, cx| state.clear_call_window(cx));
+                    }
+                }
+                self.follow_call(cx);
+            }
             _ => {}
         }
     }
@@ -276,18 +289,38 @@ impl LoadedOrgs {
             .cloned();
         for state in &states {
             let elsewhere = holder.as_ref().is_some_and(|holder| holder != state);
-            state.update(cx, |state, _| state.call_elsewhere = elsewhere);
+            state.update(cx, |state, cx| {
+                if state.call_elsewhere != elsewhere {
+                    state.call_elsewhere = elsewhere;
+                    // The camera preview in the settings gives way to the call.
+                    cx.notify();
+                }
+                if elsewhere {
+                    state.clear_call_window(cx);
+                }
+            });
         }
-        let target = holder.unwrap_or_else(|| self.home.clone());
+        // Without a call: the org that is about to join, then the one that shows how a call ended.
+        let target = holder
+            .or_else(|| self.org_where(|state| state.prejoin.is_some(), cx))
+            .or_else(|| self.org_where(|state| state.call_end.is_some(), cx))
+            .unwrap_or_else(|| self.home.clone());
         if let Some(center) = crate::views::shell::notification_center(cx) {
             center.update(cx, |center, cx| center.follow_call(&target, cx));
         }
         if let Some(windows) = crate::views::shell::call_windows(cx) {
-            windows.update(cx, |windows, _| windows.follow(&target));
+            windows.update(cx, |windows, cx| windows.follow(&target, cx));
         }
         // Deferred: it reads the loaded orgs, which are being updated here.
         #[cfg(target_os = "macos")]
         cx.defer(move |cx| crate::mac_terminate::note_calls(&target, cx));
+    }
+
+    /// The shown org if `wanted` holds for it, else the first loaded one it holds for.
+    fn org_where(&self, wanted: impl Fn(&AppState) -> bool, cx: &App) -> Option<Entity<AppState>> {
+        std::iter::once(self.shown.clone())
+            .chain(self.states())
+            .find(|state| wanted(state.read(cx)))
     }
 
     /// Microsoft refused the guest org's sign-in: back to the home org, and the guest org stops.
@@ -300,6 +333,9 @@ impl LoadedOrgs {
             return;
         };
         let guest = self.guests.remove(index);
+        guest
+            .state
+            .update(cx, |state, cx| state.clear_call_window(cx));
         // The quit only saves the orgs still loaded then.
         guest.state.read(cx).save_last_view();
         if guest.state == self.shown {
@@ -318,6 +354,7 @@ impl LoadedOrgs {
         self.home
             .update(cx, |state, cx| state.announce_refused_org(tenant_id, cx));
         self.share_account_orgs(cx);
+        self.follow_call(cx);
     }
 
     /// The org list, the sign-in marks and the watched orgs' new chats reach the home org only.
@@ -439,6 +476,10 @@ impl MainRoot {
                         shell
                     }
                 };
+                if shell != self.shown {
+                    // Its camera preview would keep running behind the other org's views.
+                    self.shown.update(cx, |shell, cx| shell.close_settings(cx));
+                }
                 self.shown = shell;
                 cx.notify();
             }
@@ -524,6 +565,15 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|cx| {
+            // A setting changed in one org reaches the others.
+            let guest_state = orgs.read(cx).states()[1].clone();
+            let pick = crate::call::BackgroundPick::Blur;
+            guest_state.update(cx, |state, cx| state.set_call_background(pick.clone(), cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let blur = crate::call::BackgroundPick::Blur;
+            assert_eq!(home.read(cx).call_background, blur);
             assert_eq!(*orgs.read(cx).shown(), home);
             let guest_state = orgs.read(cx).states()[1].clone();
             guest_state.update(cx, |state, cx| {

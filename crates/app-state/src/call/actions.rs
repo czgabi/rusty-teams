@@ -455,6 +455,61 @@ impl AppState {
         }
     }
 
+    /// A call setting changed here: the other loaded orgs, one of which may hold the call, take it.
+    fn tell_other_orgs(&self, background: bool, cx: &mut Context<Self>) {
+        cx.emit(AppEvent::Org(
+            crate::org_actions::OrgRequest::CallSettingsChanged { background },
+        ));
+    }
+
+    /// Another org changed a call setting. A call this org holds follows it: a background chosen
+    /// there has to cover the camera here too. `background` says that one was picked, perhaps the
+    /// same again to retry its picture.
+    pub fn adopt_call_settings(&mut self, background: bool, cx: &mut Context<Self>) {
+        let mic = self.call_mic;
+        let quality = self.call_video_quality;
+        let effects = self.call_effects;
+        let camera = self.call_camera.clone();
+        let input = self.call_input.clone();
+        let output = self.call_output.clone();
+        self.load_call_settings();
+        if self.call_mic != mic {
+            self.send_call_command(CallCommand::SetMicSettings(self.call_mic));
+        }
+        if self.call_video_quality != quality {
+            self.send_call_command(CallCommand::SetVideoQuality(self.call_video_quality));
+        }
+        if self.call_effects != effects {
+            self.send_call_command(CallCommand::SetCameraEffects(self.call_effects));
+        }
+        if self.call_camera != camera {
+            if let Some(call) = self.call.as_mut() {
+                call.model.camera = self.call_camera.clone();
+            }
+            self.send_call_command(CallCommand::SelectCamera(self.call_camera.clone()));
+        }
+        if self.call_input != input {
+            self.send_call_command(CallCommand::SelectInput(self.call_input.clone()));
+        }
+        if self.call_output != output {
+            self.send_call_command(CallCommand::SelectOutput(self.call_output.clone()));
+        }
+        if background {
+            self.call_backgrounds.selection_revision += 1;
+            self.show_background_in_calls();
+            if self.in_call() {
+                self.send_background_command(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn show_background_in_calls(&mut self) {
+        for call in self.call.iter_mut().chain(&mut self.held_call) {
+            call.model.background = self.call_background.clone();
+        }
+    }
+
     pub(super) fn begin_call(
         &mut self,
         handle: CallHandle,
@@ -987,6 +1042,7 @@ impl AppState {
             launcher.set_default_mic(settings);
         }
         self.send_call_command(CallCommand::SetMicSettings(settings));
+        self.tell_other_orgs(false, cx);
         cx.notify();
     }
 
@@ -998,6 +1054,7 @@ impl AppState {
         self.call_video_quality = quality;
         save_video_quality(&self.store, quality);
         self.send_call_command(CallCommand::SetVideoQuality(quality));
+        self.tell_other_orgs(false, cx);
         cx.notify();
     }
 
@@ -1024,7 +1081,7 @@ impl AppState {
         }
     }
 
-    pub fn select_call_camera(&mut self, choice: DeviceChoice, _cx: &mut Context<Self>) {
+    pub fn select_call_camera(&mut self, choice: DeviceChoice, cx: &mut Context<Self>) {
         let _ = self.store.set_meta(CAMERA_META_KEY, device_meta(&choice));
         self.call_camera = choice.clone();
         if let Some(launcher) = &self.call_launcher {
@@ -1034,6 +1091,7 @@ impl AppState {
             call.model.camera = choice.clone();
         }
         self.send_call_command(CallCommand::SelectCamera(choice));
+        self.tell_other_orgs(false, cx);
     }
 
     /// A camera saved as a list index ("1") is saved again as the stable key
@@ -1121,17 +1179,19 @@ impl AppState {
         }
     }
 
-    pub fn select_call_input(&mut self, choice: DeviceChoice, _cx: &mut Context<Self>) {
+    pub fn select_call_input(&mut self, choice: DeviceChoice, cx: &mut Context<Self>) {
         let _ = self.store.set_meta(INPUT_META_KEY, device_meta(&choice));
         self.call_input = choice.clone();
         self.send_call_command(CallCommand::SelectInput(choice));
+        self.tell_other_orgs(false, cx);
     }
 
-    pub fn select_call_output(&mut self, choice: DeviceChoice, _cx: &mut Context<Self>) {
+    pub fn select_call_output(&mut self, choice: DeviceChoice, cx: &mut Context<Self>) {
         let _ = self.store.set_meta(OUTPUT_META_KEY, device_meta(&choice));
         self.call_output = choice.clone();
         apply_sound_output(&choice);
         self.send_call_command(CallCommand::SelectOutput(choice));
+        self.tell_other_orgs(false, cx);
     }
 
     pub fn show_call(&mut self, viewing: bool, cx: &mut Context<Self>) {
@@ -1368,6 +1428,7 @@ impl AppState {
         let _ = self.store.set_meta(EFFECTS_META_KEY, &effects.to_meta());
         self.call_effects = effects;
         self.send_call_command(CallCommand::SetCameraEffects(effects));
+        self.tell_other_orgs(false, cx);
         cx.notify();
     }
 
@@ -1375,11 +1436,10 @@ impl AppState {
         let _ = self.store.set_meta(BACKGROUND_META_KEY, &pick.to_meta());
         // Reselecting the same picture retries a failed preview decode.
         self.call_backgrounds.selection_revision += 1;
-        self.call_background = pick.clone();
-        for call in self.call.iter_mut().chain(&mut self.held_call) {
-            call.model.background = pick.clone();
-        }
+        self.call_background = pick;
+        self.show_background_in_calls();
         self.send_background_command(cx);
+        self.tell_other_orgs(true, cx);
         cx.notify();
     }
 
@@ -1437,8 +1497,12 @@ impl AppState {
                 if state.call_background != BackgroundPick::Default(id) {
                     return;
                 }
-                if let Some(path) = path {
-                    state.send_background(calling::BackgroundChoice::Image(path));
+                // Another org can have fetched the same picture first, which fails this download.
+                let choice = path
+                    .map(calling::BackgroundChoice::Image)
+                    .or_else(|| state.call_backgrounds.choice_for(&state.call_background));
+                if let Some(choice) = choice {
+                    state.send_background(choice);
                     // The camera previews in settings and before joining wait for the picture too.
                     cx.notify();
                 } else {
@@ -2852,6 +2916,26 @@ mod tests {
                 })
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_background_chosen_in_another_org_covers_the_running_call(cx: &mut TestAppContext) {
+        let (app, mut control) = app_with_commands(cx, live_meeting(false), None);
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                let pick = BackgroundPick::Blur.to_meta();
+                let key = crate::call::background::BACKGROUND_META_KEY;
+                state.store.set_meta(key, &pick).unwrap();
+                state.adopt_call_settings(true, cx);
+                let call = state.call.as_ref().unwrap();
+                assert_eq!(call.model.background, BackgroundPick::Blur);
+            })
+        });
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SetBackground(BackgroundChoice::Blur))
+        );
+        assert_eq!(control.try_recv_command(), None, "only what changed");
     }
 
     #[gpui_kit::test]

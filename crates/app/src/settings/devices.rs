@@ -68,7 +68,7 @@ const EFFECTS: [Effect; 4] = [
 ];
 
 fn camera_in_call(state: &AppState) -> bool {
-    state.call.is_some()
+    state.call.is_some() || state.call_elsewhere
 }
 
 fn label_of(entries: &[DeviceEntry], choice: &DeviceChoice, fallback: &str) -> String {

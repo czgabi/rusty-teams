@@ -119,6 +119,7 @@ impl AppState {
             self.show_call(true, cx);
             return;
         }
+        self.load_call_settings();
         self.prejoin_count += 1;
         self.call_end = None;
         self.prejoin = Some(PendingJoin {
@@ -126,6 +127,8 @@ impl AppState {
             join,
         });
         self.new_chat = false;
+        // The call windows follow the org that joins.
+        cx.emit(AppEvent::Call);
         cx.notify();
     }
 
@@ -140,8 +143,15 @@ impl AppState {
 
     pub fn cancel_prejoin(&mut self, cx: &mut Context<Self>) {
         if self.prejoin.take().is_some() {
+            cx.emit(AppEvent::Call);
             cx.notify();
         }
+    }
+
+    /// Another org took the call windows: what this one showed there without a call is over.
+    pub fn clear_call_window(&mut self, cx: &mut Context<Self>) {
+        self.cancel_prejoin(cx);
+        self.dismiss_call_end(cx);
     }
 
     pub(super) fn start_meeting(

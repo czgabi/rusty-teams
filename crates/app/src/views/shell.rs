@@ -1072,6 +1072,12 @@ impl AppShell {
         cx.notify();
     }
 
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_dialog.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn close_shortcuts_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.shortcuts_dialog.take() else {
             return;
