@@ -62,9 +62,6 @@ pub fn merge_calendar_events(
             if event.series {
                 existing.series = true;
             }
-            if existing.series_master_id.is_none() {
-                existing.series_master_id = event.series_master_id.clone();
-            }
             if prefers_incoming(existing, &event, home) {
                 take_identity(existing, &event);
             }
@@ -110,6 +107,10 @@ fn matches_home(event: &CalendarEvent, home: HomeCalendar<'_>) -> bool {
 
 fn take_identity(existing: &mut CalendarEvent, incoming: &CalendarEvent) {
     existing.object_id = incoming.object_id.clone();
+    // An id of one calendar means nothing, or another event, in the other.
+    existing.series_master_id = incoming.series_master_id.clone();
+    existing.ical_uid = incoming.ical_uid.clone();
+    existing.organizer_address = incoming.organizer_address.clone();
     existing.source = incoming.source;
     existing.account_id = incoming.account_id.clone();
     existing.calendar_id = incoming.calendar_id.clone();
@@ -203,6 +204,22 @@ mod tests {
         assert_eq!(merged[0].sources.len(), 2);
         assert_eq!(merged[0].object_id, "o1");
         assert!(merged[0].join_url.is_some());
+    }
+
+    #[test]
+    fn the_series_id_stays_with_the_calendar_it_belongs_to() {
+        let outlook = event("o1", CalendarSource::Outlook, Some("uid"), None);
+        let mut group = event("x1", CalendarSource::OutlookOther, Some("uid"), None);
+        group.series_master_id = Some("other-master".into());
+        for events in [
+            vec![outlook.clone(), group.clone()],
+            vec![group.clone(), outlook.clone()],
+        ] {
+            let merged = merge_calendar_events(events, None);
+            assert_eq!(merged.len(), 1);
+            assert_eq!(merged[0].object_id, "o1");
+            assert_eq!(merged[0].series_master_id, None);
+        }
     }
 
     #[test]

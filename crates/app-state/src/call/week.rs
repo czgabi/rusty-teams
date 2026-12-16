@@ -590,6 +590,15 @@ pub(crate) fn keep_failed_sources(
     failures: &[CalendarLoadFailure],
 ) -> Vec<CalendarEvent> {
     for failure in failures {
+        // A meeting two calendars show still says so, else it looks free to drag.
+        for event in &mut events {
+            let shown_there = previous.iter().any(|old| {
+                old.object_id == event.object_id && old.sources.contains(&failure.source)
+            });
+            if shown_there && !event.sources.contains(&failure.source) {
+                event.sources.push(failure.source);
+            }
+        }
         if events.iter().any(|event| event.source == failure.source) {
             continue;
         }
@@ -1164,6 +1173,22 @@ mod tests {
             .map(|event| event.object_id)
             .collect();
         assert_eq!(ids, ["google-new"]);
+    }
+
+    #[test]
+    fn a_failed_source_still_counts_for_a_merged_event() {
+        let mut merged = event("outlook", CalendarSource::Outlook, 9);
+        merged.sources = vec![CalendarSource::Outlook, CalendarSource::Google];
+        let mut fresh = event("outlook", CalendarSource::Outlook, 9);
+        fresh.sources = vec![CalendarSource::Outlook];
+        let failures = [CalendarLoadFailure {
+            source: CalendarSource::Google,
+            message: "timeout".into(),
+            sign_in: false,
+        }];
+        let kept = keep_failed_sources(&[merged.clone()], vec![fresh], &failures);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].sources, merged.sources);
     }
 
     #[test]

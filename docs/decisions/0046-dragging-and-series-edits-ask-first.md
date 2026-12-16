@@ -30,7 +30,7 @@ date: 2026-12-15
 - Own events shorter than a day can be dragged, also over midnight, unless a Google, CalDAV or ICS calendar shows them as well. A group calendar's copy does not count. An edge stays in its day column.
 - Events from the account's other Outlook calendars and from group calendars are read-only, also with write access. There `isOrganizer` speaks about that calendar's owner.
 - A locked event says why, on hover and in its details.
-- A start or end the user did not touch is sent back as the moment it was, not as what the form shows: the hour a clock change repeats means two moments. An edited time in that hour stays on the side the event was on.
+- A start or end the user did not touch is sent back as the moment it was, not as what the form shows: the hour a clock change repeats means two moments. An edited time in that hour stays on the side the event was on. If both times are in it, a new end is the next one after the start, and an end that is not after the start on the clock is refused.
 
 ## Consequences
 

@@ -125,15 +125,16 @@ pub fn draft_from_form(
         original.map(|original| (original.local_end, original.end)),
     )
     .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_end"))?;
-    let untouched = original.is_some_and(|original| end == original.end);
-    if !untouched && moments(zone, local_start).len() == 2 {
+    let end_untouched = original.is_some_and(|original| end == original.end);
+    let untouched = end_untouched && original.is_some_and(|original| start == original.start);
+    if !end_untouched && moments(zone, local_start).len() == 2 {
         // Both in the repeated hour: 02:45 to 02:50 is five minutes, not an hour and five.
         let next = moments(zone, local_end)
             .into_iter()
             .find(|moment| *moment > start);
         end = next.unwrap_or(end);
     }
-    // The clock decides for a new end, else the repeated hour would turn 02:30 - 02:30 into an hour.
+    // The clock decides for a new time, else the repeated hour would turn 02:30 - 02:30 into an hour.
     if end <= start || (!untouched && local_end <= local_start) {
         return Err(app_base::ui_locale::tr("calls.meeting.err_order"));
     }
@@ -892,6 +893,22 @@ mod tests {
             edited(&over_the_switch, time(2, 45), time(2, 50)),
             (night(0, 45, 0), night(0, 50, 0))
         );
+        // From 01:30 to the second 02:30, with a start typed at or after the end.
+        let into_the_hour = draft(night(0, 0, 0) - Duration::minutes(30), night(1, 30, 0));
+        for minute in [30, 45] {
+            let values = FormValues {
+                subject: "Backwards".into(),
+                date: NaiveDate::from_ymd_opt(2026, 10, 25),
+                start: time(2, minute),
+                end_date: None,
+                end: time(2, 30),
+                repeat: Repeat::Never,
+                details: String::new(),
+                show_as: ShowAs::Busy,
+                people: Vec::new(),
+            };
+            assert!(draft_from_form(values, Some(&into_the_hour), &Switching, None).is_err());
+        }
         // A meeting of the next day in winter time, moved here, keeps its hour.
         let values = FormValues {
             subject: "Moved".into(),

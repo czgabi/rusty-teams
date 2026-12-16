@@ -473,7 +473,8 @@ async fn a_uid_lookup_never_opens_a_series() {
         let calendar = calendar(vec![
             (404, json!({"error": {"message": "not found"}})),
             (200, json!({"value": [{"id": "graph-id"}]})),
-            (200, found),
+            (200, found.clone()),
+            (200, json!({"value": [{"id": found["id"]}]})),
         ]);
         let read = calendar
             .event_for_edit(&wanted("list-id", Some("uid-1")))
@@ -501,6 +502,7 @@ async fn an_occurrence_graph_does_not_know_is_found_in_its_series_by_its_start()
             json!({"value": [instance("other", 6), instance("occurrence", 7)]}),
         ),
         (200, occurrence()),
+        (200, json!({"value": [{"id": "occurrence"}]})),
         (200, master()),
         (500, json!({})),
     ]);
@@ -769,12 +771,58 @@ async fn a_day_changed_after_the_warning_stops_a_new_series_time() {
 }
 
 #[tokio::test]
+async fn a_copy_in_another_calendar_is_not_opened() {
+    let calendar = calendar(vec![
+        (404, json!({})),
+        (200, json!({"value": [{"id": "copy"}]})),
+        (200, event("copy", "singleInstance", utc(12, 15, 7, 30), 15)),
+        (200, json!({"value": [{"id": "own"}]})),
+    ]);
+    let read = calendar
+        .event_for_edit(&wanted("list-id", Some("uid-1")))
+        .await;
+    assert!(read.is_err());
+    let sent = calendar.transport.sent.lock().unwrap();
+    assert!(sent[3].url.contains("/me/calendarView?"));
+}
+
+#[tokio::test]
+async fn a_series_id_of_another_calendar_leads_back_to_the_own_event() {
+    let instance = |id: &str| json!({"value": [{"id": id, "start": occurrence()["start"]}]});
+    let listed = || json!({"value": [{"id": "occurrence"}]});
+    let mut copy = occurrence();
+    copy["id"] = json!("copy");
+    let calendar = calendar(vec![
+        (404, json!({})),
+        (200, instance("copy")),
+        (200, copy),
+        (200, listed()),
+        (200, json!({"value": [{"id": "master"}]})),
+        (200, instance("occurrence")),
+        (200, occurrence()),
+        (200, listed()),
+        (200, master()),
+        (200, json!({})),
+    ]);
+    let (event, _) = calendar
+        .event_for_edit(&WantedEvent {
+            series_master_id: Some("other-master".into()),
+            occurrence_start: Some(utc(12, 15, 7, 30)),
+            ..wanted("list-id", Some("uid-1"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(event.id, "occurrence");
+}
+
+#[tokio::test]
 async fn an_unknown_occurrence_is_looked_up_in_its_series_first() {
     let instances = json!({"value": [occurrence()]});
     let calendar = calendar(vec![
         (404, json!({})),
         (200, instances),
         (200, occurrence()),
+        (200, json!({"value": [{"id": "occurrence"}]})),
         (200, master()),
         (200, json!({})),
     ]);

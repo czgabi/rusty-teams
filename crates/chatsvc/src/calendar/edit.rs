@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use serde_json::{Value, json};
-use session::{Request, Scope};
+use session::{GRAPH, Request, Scope};
 
 use super::schedule::{
     CALENDARS_SCOPE, GRAPH_TIME_FORMAT, NOT_FOUND, NewEvent, Repeat, api_error, event_item_url,
@@ -377,24 +377,56 @@ impl<T: CardTransport> Calendar<T> {
     /// The event `wanted` means, when Graph does not know the id the calendar has for it.
     async fn looked_up(&self, wanted: &WantedEvent) -> Result<SeenEvent> {
         if let (Some(start), Some(master)) = (wanted.occurrence_start, &wanted.series_master_id) {
-            match self.occurrence_id(master, start).await {
-                Ok(id) => return self.seen_event(&id).await,
-                // The series id comes from the same list, so Graph may not know it either.
-                Err(Error::Session(session::Error::Api {
-                    status: NOT_FOUND, ..
-                })) if wanted.ical_uid.is_some() => {}
-                Err(error) => return Err(error),
+            match self.own_occurrence(master, start).await {
+                // The series id can be one Graph does not know, or one of another calendar.
+                Err(_) if wanted.ical_uid.is_some() => {}
+                found => return found,
             }
         }
         let uid = wanted.ical_uid.as_deref().ok_or_else(|| {
             Error::UnexpectedAnswer("the event is not in the Outlook calendar".to_owned())
         })?;
         let found = self.graph_event_id(uid).await?;
-        let id = match wanted.occurrence_start {
-            Some(start) => self.occurrence_id(&found, start).await?,
-            None => found,
-        };
-        self.seen_event(&id).await
+        match wanted.occurrence_start {
+            Some(start) => self.own_occurrence(&found, start).await,
+            None => self.own_event(&found).await,
+        }
+    }
+
+    async fn own_occurrence(&self, master: &str, start: DateTime<Utc>) -> Result<SeenEvent> {
+        let id = self.occurrence_id(master, start).await?;
+        self.own_event(&id).await
+    }
+
+    async fn own_event(&self, event_id: &str) -> Result<SeenEvent> {
+        let event = self.seen_event(event_id).await?;
+        self.in_default_calendar(&event).await?;
+        Ok(event)
+    }
+
+    /// Fails for an event of another calendar, where the organizer flag speaks about its owner. A
+    /// lookup by id or uid can reach a copy there.
+    async fn in_default_calendar(&self, event: &SeenEvent) -> Result<()> {
+        let moment = |time: DateTime<Utc>| encode(&time.format(INSTANCE_TIME_FORMAT).to_string());
+        let url = format!(
+            "{GRAPH}/v1.0/me/calendarView?startDateTime={}&endDateTime={}&$select=id&$top=100",
+            moment(event.start),
+            moment(event.start + Duration::minutes(1)),
+        );
+        let listed = self.get_graph(url, None).await?;
+        let found = listed
+            .get("value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|entry| entry.get("id").and_then(Value::as_str) == Some(&event.id));
+        if found {
+            Ok(())
+        } else {
+            Err(Error::UnexpectedAnswer(
+                "the event is not in the user's own calendar".to_owned(),
+            ))
+        }
     }
 
     async fn own_changes(&self, master_id: &str) -> Result<Option<Vec<NaiveDate>>> {
