@@ -7,7 +7,7 @@ date: 2026-12-09
 
 ## Context
 
-Every local setting was kept in the org's cache database (`cache.sqlite3`, `cache-<tenant id>.sqlite3`). An org switch restarts the app on the other org's cache, so a preference like the chat-list width or "Hide meeting chats without recent activity" changed back whenever the user switched org. There was no store above the per-org caches except `orgs.json`, which decides which cache to open.
+Every local setting was kept in the org's cache database (`cache.sqlite3`, `cache-<tenant id>.sqlite3`). An org switch shows another org's cache, so a preference like the chat-list width or "Hide meeting chats without recent activity" changed back whenever the user switched org. There was no store above the per-org caches except `orgs.json`, which decides which cache to open.
 
 Options were: copy the value into every org's cache, keep it in the home org's cache and open that one too, or keep it in a small file beside `orgs.json`.
 
@@ -23,4 +23,4 @@ Options were: copy the value into every org's cache, keep it in the home org's c
 ## Consequences
 
 - Work and personal (Teams Free, ADR 0031) share one data folder and so share these preferences; separate accounts (ADR 0030) each have their own file.
-- Both processes of an org switch may write the file during the handover; each write reads the file first, so they keep each other's keys, but a change made in the old window after the new one started is not seen by the new one until the next start.
+- Since ADR 0041 several orgs are loaded in one process. An org reads these values again whenever the window shows it. The other app settings stay in the home org's cache, which the guest caches read (`Store::take_app_settings_from`).

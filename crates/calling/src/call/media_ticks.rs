@@ -75,12 +75,11 @@ pub(super) async fn on_stats(
         );
     }
     s.ticks += 1;
-    use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
-    if !s.remote_audio_played && snapshot.played_samples > 0 && s.factory.adm_playout_enabled() {
-        s.remote_audio_played = true;
+    if !s.remote_audio_received && snapshot.inbound_packets > 0 {
+        s.remote_audio_received = true;
         timeline.record(
             "first remote audio",
-            format!("playing, {} packet(s) in", snapshot.inbound_packets),
+            format!("received, {} packet(s) in", snapshot.inbound_packets),
         );
     }
     if s.caption_deadline

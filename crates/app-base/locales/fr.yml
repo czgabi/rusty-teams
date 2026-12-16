@@ -529,6 +529,7 @@ install:
 calls:
   notice:
     not_connected: Pas encore connecté à Teams
+    call_elsewhere: "Vous êtes déjà en appel dans une autre organisation"
     read_only: Les appels sont désactivés en mode lecture seule
     not_callable: "Impossible d'appeler cette conversation"
     meeting_unavailable: Impossible de rejoindre cette réunion
@@ -1081,6 +1082,8 @@ calendar:
     next_month_short: Mois suivant
     add_calendar: Ajouter un calendrier
     my_calendars: Mes calendriers
+    outlook_groups: Groupes
+    outlook_no_access: "Pas d'accès"
     show_all: Tout afficher
     show_fewer: Afficher moins
     series: Série
@@ -1395,6 +1398,8 @@ sidebar:
     user_added: "Utilisateur ajouté"
     user_joined: "Un utilisateur a rejoint"
 shortcuts:
+  search: "Rechercher une action ou des touches"
+  empty: "Aucun raccourci correspondant"
   title: Raccourcis clavier
   group:
     general: Général

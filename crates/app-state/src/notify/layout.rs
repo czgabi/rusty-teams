@@ -204,6 +204,7 @@ mod tests {
             urgent: false,
             org: None,
             created_at: None,
+            source: None,
         };
         assert_eq!(toast_height(&model("Hi"), 1), 112.);
         assert_eq!(toast_height(&model("Hi"), 2), 130.);

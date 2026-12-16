@@ -366,6 +366,7 @@ install:
 calls:
   notice:
     not_connected: Aún no hay conexión con Teams
+    call_elsewhere: "Ya estás en una llamada en otra organización"
     read_only: Las llamadas están desactivadas en el modo de solo lectura
     not_callable: No se puede llamar a este chat
     meeting_unavailable: No se puede unir a esta reunión
@@ -616,6 +617,8 @@ calendar:
     next_month_short: Mes siguiente
     add_calendar: Añadir calendario
     my_calendars: Mis calendarios
+    outlook_groups: Grupos
+    outlook_no_access: Sin acceso
     show_all: Mostrar todo
     show_fewer: Mostrar menos
     series: Serie
@@ -818,6 +821,8 @@ sidebar:
     drafts_empty: No hay borradores. Los mensajes que empiezas y no envías aparecen aquí.
     saved_empty: No hay mensajes guardados. Usa Guardar mensaje en el menú ... de un mensaje.
 shortcuts:
+  search: "Buscar por acción o teclas"
+  empty: "No hay atajos que coincidan"
   title: Métodos abreviados de teclado
   group:
     general: General

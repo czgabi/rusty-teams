@@ -382,6 +382,9 @@ impl AppState {
                     chatsvc::CalendarSource::Ics => {
                         Err(app_base::ui_locale::tr("calls.meeting.err_ics_delete"))
                     }
+                    chatsvc::CalendarSource::OutlookOther => Err(app_base::ui_locale::tr(
+                        "calls.meeting.err_other_outlook_delete",
+                    )),
                 }
             }
         });
@@ -644,6 +647,9 @@ impl AppState {
                     chatsvc::CalendarSource::Ics => {
                         Err(app_base::ui_locale::tr("calls.meeting.err_ics_rsvp"))
                     }
+                    chatsvc::CalendarSource::OutlookOther => Err(app_base::ui_locale::tr(
+                        "calls.meeting.err_other_outlook_rsvp",
+                    )),
                 }
             }
         });

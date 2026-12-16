@@ -16,7 +16,8 @@ use crate::browser_sign_in::{BrowserSignInState, GuestSignInBudget};
 
 static HOST: OnceLock<Arc<WebViewTransport>> = OnceLock::new();
 static UI_EVENTS: OnceLock<mpsc::UnboundedSender<BackendEvent>> = OnceLock::new();
-static LIVE_RETRY: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
+/// The reconnects of every loaded org.
+static LIVE_RETRY: Mutex<Vec<Arc<Notify>>> = Mutex::new(Vec::new());
 static BUDGET: Mutex<GuestSignInBudget> = Mutex::new(GuestSignInBudget::new());
 /// The guest sign-in window that is opening or showing, as the host numbers it; 0 for none.
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
@@ -127,17 +128,21 @@ fn publish(state: BrowserSignInState) {
     }
 }
 
-pub fn note_backend_event(event: &BackendEvent) {
+/// `guest`: the event of a guest org; the Teams window's own sign-in follows the home org.
+pub fn note_backend_event(event: &BackendEvent, guest: bool) {
     match event {
         BackendEvent::LiveRetry(retry) => {
-            if let Ok(mut slot) = LIVE_RETRY.lock() {
-                *slot = Some(retry.clone());
+            if let Ok(mut retries) = LIVE_RETRY.lock() {
+                // Only this list still holds the one of a stopped org.
+                retries.retain(|retry| Arc::strong_count(retry) > 1);
+                retries.push(retry.clone());
             }
         }
         BackendEvent::Connection(ConnectionState::Online) => {
             // Online again only once tokens renew (sync stays at LoginRequired while live
             // updates wait for the sign-in): the window's job is done.
-            if HOME_SIGN_IN.swap(false, Ordering::SeqCst)
+            if !guest
+                && HOME_SIGN_IN.swap(false, Ordering::SeqCst)
                 && let Some(host) = HOST.get()
             {
                 host.home_sign_in(false);
@@ -159,10 +164,10 @@ fn signed_in_again(was_on_login: bool, url: &str) -> bool {
 
 /// After a sign-in: live updates and the sync read try again now, not at their next look.
 fn retry_live() {
-    if let Ok(slot) = LIVE_RETRY.lock()
-        && let Some(retry) = slot.as_ref()
-    {
-        retry.notify_one();
+    if let Ok(retries) = LIVE_RETRY.lock() {
+        for retry in retries.iter() {
+            retry.notify_one();
+        }
     }
 }
 

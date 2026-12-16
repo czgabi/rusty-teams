@@ -2,8 +2,7 @@
 //! arrows in its title bar, and the mouse side buttons step through them). A place is the rail
 //! tab, the chat or channel open in it and the channel thread open in that channel.
 //!
-//! Only the running process keeps the history: an org switch restarts the app (ADR 0017), so the
-//! other org starts with an empty one. Dialogs, search, quick views and new-chat drafts are not
+//! Only the running process keeps the history, one per org. Dialogs, search, quick views and new-chat drafts are not
 //! places.
 use crate::app_state::Selection;
 use crate::last_view::{ShownView, SidebarTab};

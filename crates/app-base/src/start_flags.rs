@@ -1,8 +1,8 @@
-//! Start flags that act once at start. A restart (update, org switch, sign-in browser change)
+//! Start flags that act once at start. A restart (update, sign-out, sign-in browser change)
 //! keeps the other flags of the process but must not repeat these.
 use std::ffi::OsString;
 
-use crate::orgs::{HANDOVER_FLAG, OPEN_CONVERSATION_FLAG, REFUSED_ORG_FLAG, WINDOW_PLACEMENT_FLAG};
+use crate::orgs::{OPEN_CONVERSATION_FLAG, REFUSED_ORG_FLAG};
 
 pub const JOIN_FLAG: &str = "--join";
 pub const HANG_UP_FLAG: &str = "--hang-up";
@@ -10,15 +10,13 @@ pub const ADMIT_ALL_FLAG: &str = "--admit-all";
 pub const UNMUTE_FLAG: &str = "--unmute";
 pub const CALL_FLAG: &str = "--call";
 
-const ONE_SHOT_WITH_VALUE: [&str; 10] = [
+const ONE_SHOT_WITH_VALUE: [&str; 8] = [
     "--query",
     "--type",
     "--open",
     "--open-channel",
     OPEN_CONVERSATION_FLAG,
     REFUSED_ORG_FLAG,
-    WINDOW_PLACEMENT_FLAG,
-    HANDOVER_FLAG,
     JOIN_FLAG,
     CALL_FLAG,
 ];
@@ -32,11 +30,8 @@ const ONE_SHOT: [&str; 6] = [
     UNMUTE_FLAG,
 ];
 
-/// `current` without its one-shot flags, plus the flags and values in `added` for the next start.
-pub fn restart_arguments(
-    current: impl IntoIterator<Item = OsString>,
-    added: &[(&str, &str)],
-) -> Vec<OsString> {
+/// `current` without its one-shot flags.
+pub fn restart_arguments(current: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let mut arguments = Vec::new();
     let mut current = current.into_iter();
     while let Some(argument) = current.next() {
@@ -49,16 +44,12 @@ pub fn restart_arguments(
         }
         arguments.push(argument);
     }
-    for (flag, value) in added {
-        arguments.push(flag.into());
-        arguments.push(value.into());
-    }
     arguments
 }
 
 /// This process's own arguments for the process that replaces it.
-pub fn current_restart_arguments(added: &[(&str, &str)]) -> Vec<OsString> {
-    restart_arguments(std::env::args_os().skip(1), added)
+pub fn current_restart_arguments() -> Vec<OsString> {
+    restart_arguments(std::env::args_os().skip(1))
 }
 
 #[cfg(test)]
@@ -67,37 +58,6 @@ mod tests {
 
     fn arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn a_restart_keeps_the_flags_and_replaces_the_open_target() {
-        let current = arguments(&[
-            "--endpoint",
-            "x",
-            OPEN_CONVERSATION_FLAG,
-            "19:old",
-            WINDOW_PLACEMENT_FLAG,
-            "windowed 1 2 640 480",
-            HANDOVER_FLAG,
-            "4242",
-        ]);
-        assert_eq!(
-            restart_arguments(
-                current,
-                &[
-                    (WINDOW_PLACEMENT_FLAG, "maximized 0 0 1300 850"),
-                    (OPEN_CONVERSATION_FLAG, "19:new"),
-                ]
-            ),
-            arguments(&[
-                "--endpoint",
-                "x",
-                WINDOW_PLACEMENT_FLAG,
-                "maximized 0 0 1300 850",
-                OPEN_CONVERSATION_FLAG,
-                "19:new",
-            ])
-        );
     }
 
     #[test]
@@ -118,7 +78,7 @@ mod tests {
             "--autostart",
         ]);
         assert_eq!(
-            restart_arguments(current, &[]),
+            restart_arguments(current),
             arguments(&["--demo", "--database", "cache.sqlite3", "--autostart"])
         );
     }

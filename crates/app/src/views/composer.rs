@@ -213,6 +213,7 @@ pub struct Composer {
     app: Entity<AppState>,
     input: Entity<TextareaState>,
     conversation_id: Option<String>,
+    draft_thread: Option<String>,
     inline: bool,
     reply: Option<ReplyPreview>,
     /// Counts reply target changes and when the last one was; the reply strip pops once per change from one message
@@ -370,6 +371,7 @@ impl Composer {
             app,
             input,
             conversation_id: None,
+            draft_thread: None,
             inline: false,
             reply: None,
             reply_pop: (0, None),
@@ -1041,6 +1043,11 @@ impl Composer {
         self
     }
 
+    pub fn with_draft_thread(mut self, root: Option<String>) -> Self {
+        self.draft_thread = root;
+        self
+    }
+
     pub fn set_placeholder(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_owned();
         self.input
@@ -1086,7 +1093,7 @@ impl Composer {
             self.format_overflow = false;
             self.reset_importance();
             if !carry {
-                self.load_stored_draft(conversation_id, window, cx);
+                self.load_stored_draft(window, cx);
             }
             cx.notify();
         }

@@ -592,6 +592,36 @@ mod tests {
         assert!(matches!(control.take_background(), Err(Error::Cancelled)));
     }
 
+    #[test]
+    fn a_background_or_hangup_already_seen_still_counts_and_keeps_its_order() {
+        let (handle, mut control) = call_channel();
+        handle.commands.send(CallCommand::SetCamera(true)).unwrap();
+        handle
+            .commands
+            .send(CallCommand::SetBackground(BackgroundChoice::Blur))
+            .unwrap();
+        assert!(!control.silence_waits(false));
+        handle
+            .commands
+            .send(CallCommand::Mute(MuteCommand::Mute))
+            .unwrap();
+        assert_eq!(
+            control.take_background().unwrap(),
+            Some(BackgroundChoice::Blur)
+        );
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SetCamera(true))
+        );
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::Mute(MuteCommand::Mute))
+        );
+        handle.commands.send(CallCommand::Hangup).unwrap();
+        assert!(control.silence_waits(false));
+        assert!(matches!(control.take_background(), Err(Error::Cancelled)));
+    }
+
     #[tokio::test]
     async fn hangup_cancels_a_pending_step_and_keeps_other_commands() {
         let (handle, mut control) = call_channel();

@@ -39,8 +39,6 @@ common:
 notice:
   generic_detail: "Etwas ist schiefgelaufen: %{detail}"
   refused_org: "Die Anmeldung bei %{name} wurde nicht abgeschlossen, darum ist deine Stammorganisation geöffnet. Wechsle erneut zu %{name}, um es nochmal zu versuchen."
-  switch_org_in_call: "Der Wechsel der Organisation startet die App neu. Verlasse zuerst den Anruf."
-  switch_org_failed: "Wechsel zu %{name} nicht möglich. Versuche es erneut."
   personal_reaction_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Reaktion nicht gesendet"
   personal_delete_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Nachricht nicht gelöscht"
   personal_reply_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Es können nur einfache Chat-Nachrichten gesendet werden"
@@ -642,6 +640,7 @@ install:
 calls:
   notice:
     not_connected: Noch nicht mit Teams verbunden
+    call_elsewhere: "Du bist schon in einem Anruf in einer anderen Organisation"
     read_only: Anrufe sind im Nur-Lesen-Modus deaktiviert
     not_callable: Dieser Chat kann nicht angerufen werden
     meeting_unavailable: Dieser Besprechung kann nicht beigetreten werden
@@ -874,6 +873,8 @@ calls:
     err_no_email: "Für %{name} wurde keine E-Mail-Adresse gefunden."
     err_ics_delete: "Schreibgeschützte ICS-Abonnements erlauben kein Löschen von Terminen"
     err_ics_rsvp: "Schreibgeschützte ICS-Abonnements erlauben keine Antworten auf Einladungen"
+    err_other_outlook_delete: "Schreibgeschützte Outlook-Kalender können keine Termine löschen"
+    err_other_outlook_rsvp: "Schreibgeschützte Outlook-Kalender können keine Antwort senden"
     err_cancelled: "Die Anfrage wurde abgebrochen."
     partial_create: "Besprechungslink bereit, aber das Schreiben in den Kalender ist fehlgeschlagen für %{calendars}: %{url}"
     repeat_never: "Wird nicht wiederholt"
@@ -1196,6 +1197,8 @@ calendar:
     next_month_short: Nächster Monat
     add_calendar: Kalender hinzufügen
     my_calendars: Meine Kalender
+    outlook_groups: Gruppen
+    outlook_no_access: Kein Zugriff
     show_all: Alle anzeigen
     show_fewer: Weniger anzeigen
     series: Serie
@@ -1527,6 +1530,8 @@ read_by:
   read_count: "Gelesen von (%{count})"
   not_read_count: "Noch nicht gelesen (%{count})"
 shortcuts:
+  search: "Aktion oder Tastenkombination suchen"
+  empty: "Keine passenden Tastenkombinationen"
   title: Tastenkürzel
   group:
     general: Allgemein

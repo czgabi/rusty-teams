@@ -139,21 +139,12 @@ impl Session {
         config: SessionConfig,
     ) -> Result<Self> {
         transport.check().await?;
-        let tabs = Arc::new(
-            config
-                .apps
-                .iter()
-                .copied()
-                .map(|app| (app, Mutex::new(None)))
-                .collect(),
-        );
         Ok(Session {
             native: native_http(&config),
             tenant: None,
             transport,
+            tabs: Self::page_connections(&config),
             config,
-            // The personal path runs a narrower app set, so the queue follows the config.
-            tabs,
             force_refresh: Arc::default(),
             unauthorized_until: Arc::default(),
             no_token_until: Arc::default(),
@@ -163,10 +154,13 @@ impl Session {
         })
     }
 
-    fn page_connections() -> Arc<HashMap<App, Mutex<Option<TabControl>>>> {
+    /// The personal path runs its own app set, so the queue follows the config.
+    fn page_connections(config: &SessionConfig) -> Arc<HashMap<App, Mutex<Option<TabControl>>>> {
         Arc::new(
-            App::ALL
-                .into_iter()
+            config
+                .apps
+                .iter()
+                .copied()
                 .map(|app| (app, Mutex::new(None)))
                 .collect(),
         )
@@ -176,7 +170,7 @@ impl Session {
     /// Clones of the returned session share its queue and still serialize with each other.
     pub fn with_independent_page_queue(&self) -> Session {
         Session {
-            tabs: Self::page_connections(),
+            tabs: Self::page_connections(&self.config),
             ..self.clone()
         }
     }
@@ -769,11 +763,6 @@ impl Session {
         Ok(true)
     }
 
-    pub(crate) async fn evaluate_in(&self, app: App, expression: &str) -> Result<Option<Value>> {
-        self.evaluate_in_allowing(app, expression, Duration::ZERO)
-            .await
-    }
-
     pub(crate) async fn evaluate_in_allowing(
         &self,
         app: App,
@@ -785,7 +774,7 @@ impl Session {
             .await
     }
 
-    /// [`Session::evaluate_in`] for a token lookup that started at `asked`: when this guest tenant
+    /// [`Session::evaluate_in_allowing`] for a token lookup that started at `asked`: when this guest tenant
     /// refused the scope's refresh token since, the answer is that refusal, as the page gives it.
     pub(crate) async fn evaluate_token_lookup(
         &self,

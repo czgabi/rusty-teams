@@ -39,8 +39,6 @@ common:
 notice:
   generic_detail: "Something went wrong: %{detail}"
   refused_org: "Sign-in to %{name} did not finish, so your home organization is open. Switch to %{name} again to retry."
-  switch_org_in_call: "Switching organizations restarts the app. Leave the call first."
-  switch_org_failed: "Couldn't switch to %{name}. Try again."
   personal_reaction_unavailable: "Not available on personal Teams Free yet: reaction not sent"
   personal_delete_unavailable: "Not available on personal Teams Free yet: message not deleted"
   personal_reply_unavailable: "Not available on personal Teams Free yet: only plain chat messages can be sent"
@@ -642,6 +640,7 @@ install:
 calls:
   notice:
     not_connected: Not connected to Teams yet
+    call_elsewhere: "You're already in a call in another org"
     read_only: Calls are off in read-only mode
     not_callable: This chat cannot be called
     meeting_unavailable: This meeting cannot be joined
@@ -874,6 +873,8 @@ calls:
     err_no_email: "No email address found for %{name}."
     err_ics_delete: "Read-only ICS subscriptions cannot delete events"
     err_ics_rsvp: "Read-only ICS subscriptions cannot RSVP"
+    err_other_outlook_delete: "Read-only Outlook calendars cannot delete events"
+    err_other_outlook_rsvp: "Read-only Outlook calendars cannot RSVP"
     err_cancelled: "The request was cancelled."
     partial_create: "Meeting link ready, but calendar write failed for %{calendars}: %{url}"
     repeat_never: "Does not repeat"
@@ -1196,6 +1197,8 @@ calendar:
     next_month_short: Next month
     add_calendar: Add calendar
     my_calendars: My calendars
+    outlook_groups: Groups
+    outlook_no_access: No access
     show_all: Show all
     show_fewer: Show fewer
     series: Series
@@ -1527,6 +1530,8 @@ read_by:
   read_count: "Read by (%{count})"
   not_read_count: "Not read yet (%{count})"
 shortcuts:
+  search: "Search by action or keys"
+  empty: "No matching shortcuts"
   title: Keyboard shortcuts
   group:
     general: General

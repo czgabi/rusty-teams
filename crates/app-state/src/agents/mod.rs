@@ -243,6 +243,8 @@ fn open_run_session(run: &AgentRun, settings: &AgentSettings, cx: &mut App) {
         if let Some(folder) = &launch.invocation.cwd {
             command.current_dir(folder);
         }
+        #[cfg(target_os = "linux")]
+        app_base::linux_gpu::keep_from(&mut command);
         #[cfg(windows)]
         if launch.new_console {
             const CREATE_NEW_CONSOLE: u32 = 0x10;

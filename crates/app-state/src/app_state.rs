@@ -71,6 +71,13 @@ impl Selection {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageJump {
+    pub selection: Selection,
+    pub message_id: String,
+    pub root_message_id: Option<String>,
+}
+
 pub enum AppEvent {
     Sidebar,
     Activity,
@@ -119,6 +126,8 @@ pub enum AppEvent {
     },
     /// A new message in an org that is not open in this window.
     OrgMessage(crate::org_watch::OrgMessage),
+    /// For the window: show another org, or leave a refused one.
+    Org(crate::org_actions::OrgRequest),
     /// User-visible state changed and no more specific event applies.
     /// Prefer [`AppState::changed`]. Plain `notify` stays for presence, typing,
     /// and call timers/chrome (call windows still observe those).
@@ -194,14 +203,13 @@ pub struct AppState {
     pub org_unread: HashMap<String, HashSet<String>>,
     /// Tenant ids of the other orgs that refuse to renew their session until the user signs in.
     pub org_sign_in: HashSet<String>,
-    /// Tenant id of the guest org this start left because Microsoft refused its sign-in; told once online.
-    pub refused_org: Option<String>,
-    /// A failed org restart is told once; the refused guest org asks for it again on every retry.
-    pub(crate) org_restart_failure_shown: bool,
-    /// The orgs an org switch saved while it waits for the new process's window (see `restart_on`).
-    /// The window keeps showing `orgs` until it quits.
-    pub(crate) org_handover: Option<app_base::orgs::Orgs>,
-    pub pending_jump: Option<(String, String)>,
+    /// Whether the window shows this state's org. The others stay loaded behind it.
+    pub shown: bool,
+    /// Opens the account's guest orgs once the home org signed in; only the home org's state has it.
+    pub org_opener: Option<crate::backend::OrgOpener>,
+    /// Another loaded org holds the call: one call at a time across orgs, like Teams.
+    pub call_elsewhere: bool,
+    pub pending_jump: Option<MessageJump>,
     pub cards: CardState,
     pub task_dialog: Option<TaskDialogState>,
     pub bot_apps: HashMap<String, Vec<ChatApp>>,
@@ -491,9 +499,9 @@ impl AppState {
             orgs: app_base::orgs::Orgs::default(),
             org_unread: HashMap::new(),
             org_sign_in: HashSet::new(),
-            refused_org: None,
-            org_restart_failure_shown: false,
-            org_handover: None,
+            shown: true,
+            org_opener: None,
+            call_elsewhere: false,
             pending_jump: None,
             cards: CardState::default(),
             task_dialog: None,
@@ -614,23 +622,7 @@ impl AppState {
         state.local_previews = load_local_previews(&state.store);
         state.followed_presence = crate::presence_follow::load_followed(&state.store);
         state.collapsed = state.load_collapsed();
-        state.call_share_sound = crate::call::load_share_sound(&state.store);
-        state.call_share_motion =
-            crate::call::load_flag(&state.store, crate::call::SHARE_MOTION_META_KEY);
-        state.call_share_standout =
-            crate::call::load_flag(&state.store, crate::call::SHARE_STANDOUT_META_KEY);
-        state.call_report_enabled = crate::call::load_report_enabled(&state.store);
-        state.call_view = crate::call::ViewSettings::load(&state.store);
-        state.call_background = crate::call::load_background(&state.store);
-        state.call_camera = crate::call::load_camera(&state.store);
-        state.call_input = crate::call::load_input(&state.store);
-        state.call_output = crate::call::load_output(&state.store);
-        crate::call::apply_sound_output(&state.call_output);
-        state.call_mic = crate::call::load_mic(&state.store);
-        state.call_video_quality = crate::call::load_video_quality(&state.store);
-        state.call_effects = crate::call::load_camera_effects(&state.store);
-        state.join_options = crate::call::load_join_options(&state.store);
-        state.call_backgrounds.customs = crate::call::load_custom_backgrounds(&state.store);
+        state.load_call_settings();
         state.load_cached_translation_settings();
         if !mode.demo {
             state.directory.load_cached_presence(&state.store);
@@ -988,7 +980,7 @@ impl AppState {
                             let _ = store.upsert_avatar(&store::AvatarRecord {
                                 user_id: key.clone(),
                                 bytes: None,
-                                content_type: "not-found".to_owned(),
+                                content_type: NO_PERSONAL_PICTURE.to_owned(),
                                 fetched_at: chrono::Utc::now(),
                             });
                         }
@@ -1279,7 +1271,19 @@ impl AppState {
         message_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.pending_jump = Some((selection.conversation_id().to_owned(), message_id));
+        self.jump_to(
+            MessageJump {
+                selection,
+                message_id,
+                root_message_id: None,
+            },
+            cx,
+        );
+    }
+
+    pub fn jump_to(&mut self, jump: MessageJump, cx: &mut Context<Self>) {
+        let selection = jump.selection.clone();
+        self.pending_jump = Some(jump);
         if self.selection.as_ref() == Some(&selection) {
             cx.emit(AppEvent::Jump);
         } else {
@@ -1312,7 +1316,11 @@ impl AppState {
                         bytes,
                         store::is_bot_id(user_id),
                     )),
-                    None if record.content_type == "not-found" => Some(data::AvatarState::Missing),
+                    None if record.content_type == NO_PERSONAL_PICTURE
+                        && chrono::Utc::now() - record.fetched_at < NO_PICTURE_LIFETIME =>
+                    {
+                        Some(data::AvatarState::Missing)
+                    }
                     _ => None,
                 })
         } else {
@@ -1872,7 +1880,11 @@ impl AppState {
     ) {
         let jump = !message_id.is_empty();
         if jump {
-            self.pending_jump = Some((selection.conversation_id().to_owned(), message_id));
+            self.pending_jump = Some(MessageJump {
+                selection: selection.clone(),
+                message_id,
+                root_message_id: None,
+            });
         }
         if self.new_chat || self.selection.as_ref() != Some(&selection) {
             self.select(selection, cx);
@@ -2085,15 +2097,6 @@ impl AppState {
                     // The account that signed in works: the next refusal may retry SSO off again.
                     app_base::account_context::clear_os_sso_refused(&self.account);
                 }
-                // Kept until the org list can name the org.
-                if self.connection == ConnectionState::Online
-                    && let Some(tenant_id) = self.refused_org.clone()
-                    && self.announce_refused_org(&tenant_id, cx)
-                {
-                    // It gets no live watch this start, so nothing would mark it later.
-                    self.org_sign_in.insert(tenant_id);
-                    self.refused_org = None;
-                }
                 self.refresh_connection_banner(cx);
                 cx.emit(AppEvent::Status);
             }
@@ -2117,9 +2120,8 @@ impl AppState {
             BackendEvent::LiveCheck(check) => self.refresh.live_check = Some(check),
             BackendEvent::SyncNudge(nudge) => self.refresh.sync = Some(nudge),
             BackendEvent::Calls(launcher) => {
-                launcher.set_default_camera(self.call_camera.clone());
-                launcher.set_default_mic(self.call_mic);
                 self.call_launcher = Some(launcher);
+                self.load_call_settings();
                 if self.preview_backgrounds_pending {
                     self.prepare_preview_backgrounds(cx);
                 }
@@ -2247,6 +2249,10 @@ impl AppState {
                 self.apply_recording_rights();
                 cx.emit(AppEvent::Status);
             }
+            BackendEvent::Opener(opener) => {
+                self.org_opener = Some(opener);
+                cx.emit(AppEvent::Status);
+            }
             BackendEvent::GuestOrgRefused { tenant_id, .. } => {
                 self.leave_refused_guest_org(&tenant_id, cx)
             }
@@ -2257,6 +2263,7 @@ impl AppState {
                     self.org_sign_in.remove(&org_id)
                 };
                 if changed {
+                    cx.emit(AppEvent::Status);
                     cx.notify();
                 }
             }
@@ -2390,6 +2397,10 @@ impl AppState {
     }
 }
 
+/// Marks a person without a picture. Rows saved as `not-found` came from a lookup without the
+/// profile's picture address, so they are asked again.
+const NO_PERSONAL_PICTURE: &str = "no-picture";
+const NO_PICTURE_LIFETIME: chrono::TimeDelta = chrono::TimeDelta::days(3);
 const MAX_PERSONAL_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
 fn personal_public_http_client() -> Result<&'static reqwest::Client, String> {
@@ -2500,6 +2511,34 @@ mod tests {
     use crate::backend::BackendEvent;
     use crate::data::Person;
     use store::Sidebar;
+
+    /// Rows saved by a lookup that could not find pictures must not hide them for good.
+    #[gpui_kit::test]
+    fn only_a_recent_answer_says_a_person_has_no_picture(cx: &mut TestAppContext) {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let save = |user_id: &str, marker: &str, days: i64| {
+            let row = store::AvatarRecord {
+                user_id: user_id.into(),
+                bytes: None,
+                content_type: marker.into(),
+                fetched_at: Utc::now() - Duration::days(days),
+            };
+            store.upsert_avatar(&row).unwrap();
+        };
+        save("old-lookup", "not-found", 0);
+        save("recent", super::NO_PERSONAL_PICTURE, 1);
+        save("expired", super::NO_PERSONAL_PICTURE, 4);
+        let mode = Mode {
+            context: app_base::account_context::TeamsContext::Personal,
+            ..Mode::default()
+        };
+        let app = cx.new(|_| AppState::new(store.clone(), mode));
+        app.read_with(cx, |state, _| {
+            assert!(state.cached_avatar_for_mode("old-lookup").is_none());
+            assert!(state.cached_avatar_for_mode("recent").is_some());
+            assert!(state.cached_avatar_for_mode("expired").is_none());
+        });
+    }
 
     fn chat(id: &str, title: &str, unread: bool) -> ChatRecord {
         ChatRecord {

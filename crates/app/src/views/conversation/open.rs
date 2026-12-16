@@ -65,7 +65,10 @@ impl ConversationView {
         let title = selection_title(&self.app.read(cx).sidebar, &selection);
         let mode = match selection {
             Selection::Chat(_) => ViewMode::Flat,
-            Selection::Channel(_) => ViewMode::ThreadList,
+            Selection::Channel(_) => self
+                .pinned_thread
+                .clone()
+                .map_or(ViewMode::ThreadList, ViewMode::Thread),
         };
         let first_unread = self.first_unread_id(&selection, cx);
         let posts_new_after = self.channel_read_until(&selection, cx);
@@ -74,6 +77,7 @@ impl ConversationView {
             selection,
             title,
             mode,
+            pending_reply_jump: None,
             loaded_count: 0,
             oldest_loaded: None,
             has_older: false,
@@ -103,9 +107,9 @@ impl ConversationView {
         self.notice = None;
         self.scheduled_failure = None;
         self.app.update(cx, |state, cx| state.refresh_scheduled(cx));
-        if self.app.read(cx).pending_thread.is_some() {
+        if self.pinned_thread.is_some() || self.app.read(cx).pending_thread.is_some() {
             // A thread opens over the feed right away: build the feed now, so the thread view
-            // stashes the real rows.
+            // stashes the real rows. A meeting panel only has the rows of its own post.
             if let Some(current) = self.current.as_mut() {
                 current.opening = false;
             }
@@ -360,27 +364,28 @@ impl ConversationView {
         cx.notify();
     }
     pub(super) fn apply_pending_jump(&mut self, cx: &mut Context<Self>) {
-        if self.is_opening() {
+        // A meeting panel must not consume navigation meant for the main window.
+        if self.pinned_thread.is_some() || self.is_opening() {
             return;
         }
-        let Some(conversation_id) = self
-            .current
-            .as_ref()
-            .map(|current| current.selection.conversation_id().to_owned())
-        else {
+        let Some(current) = self.current.as_ref() else {
             return;
         };
-        let jump = self
-            .app
-            .update(cx, |state, _| match state.pending_jump.take() {
-                Some((target, message_id)) if target == conversation_id => Some(message_id),
-                other => {
-                    state.pending_jump = other;
-                    None
-                }
-            });
-        if let Some(message_id) = jump {
-            self.jump_to_message(&conversation_id, &message_id, cx);
+        let Some(jump) = self.app.update(cx, |state, _| {
+            state
+                .pending_jump
+                .take_if(|jump| jump.selection == current.selection)
+        }) else {
+            return;
+        };
+        let conversation_id = jump.selection.conversation_id();
+        if let (Selection::Channel(_), Some(root_id)) = (&jump.selection, jump.root_message_id)
+            && !root_id.is_empty()
+            && root_id != jump.message_id
+        {
+            self.jump_to_post(conversation_id, &root_id, Some(jump.message_id), true, cx);
+        } else {
+            self.jump_to_message(conversation_id, &jump.message_id, cx);
         }
     }
     pub(super) fn jump_to_message(
@@ -389,20 +394,34 @@ impl ConversationView {
         message_id: &str,
         cx: &mut Context<Self>,
     ) {
-        self.jump_to_post(conversation_id, message_id, true, cx);
+        self.jump_to_post(conversation_id, message_id, None, true, cx);
     }
     pub(super) fn jump_to_post(
         &mut self,
         conversation_id: &str,
         message_id: &str,
+        reply_id: Option<String>,
         refresh_replies: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.pinned_thread.is_some() {
+            self.reveal_row(message_id.to_owned(), message_id.to_owned(), cx);
+            return;
+        }
         let store = self.app.read(cx).store.clone();
+        let mut ids = vec![message_id.to_owned()];
+        ids.extend(reply_id.iter().cloned());
         let record = store
-            .messages_by_id(conversation_id, &[message_id.to_owned()])
+            .messages_by_id(conversation_id, &ids)
             .ok()
-            .and_then(|mut found| found.remove(message_id));
+            .and_then(|mut found| {
+                found.remove(message_id).or_else(|| {
+                    // A cached reply can open its thread offline even without the root post.
+                    found
+                        .remove(reply_id.as_ref()?)
+                        .filter(|reply| reply.reply_to_id.as_deref() == Some(message_id))
+                })
+            });
         if self.chat_id().as_deref() == Some(conversation_id) {
             let created_at = record.as_ref().map(|record| record.created_at);
             match self.jump_plan_for(conversation_id, created_at, cx) {
@@ -422,6 +441,11 @@ impl ConversationView {
         }
         let Some(record) = record else {
             self.open_unloaded_post(message_id, cx);
+            if let Some(current) = self.current.as_mut()
+                && matches!(&current.mode, ViewMode::Thread(root) if root == message_id)
+            {
+                current.pending_reply_jump = reply_id;
+            }
             return;
         };
         let messages_from_target = store
@@ -446,6 +470,8 @@ impl ConversationView {
         current.first_unread = None;
         let in_channel = matches!(current.selection, Selection::Channel(_));
         if in_channel {
+            // A superseded post load must not move us back to the root on completion.
+            self.loading_post = None;
             self.pane = ChannelPane::Posts;
             self.enter_feed_mode();
             self.stop_typing(cx);
@@ -457,9 +483,16 @@ impl ConversationView {
             if refresh_replies {
                 self.refresh_thread(row_key.clone(), cx);
             }
-            let shown_alone = self.rows.borrow().iter().any(|row| row.key() == message_id);
-            if shown_alone {
-                self.reveal_row(message_id.to_owned(), message_id.to_owned(), cx);
+            let target_id = reply_id.as_deref().unwrap_or(message_id);
+            if self.rows.borrow().iter().any(|row| row.key() == target_id) {
+                self.reveal_row(target_id.to_owned(), target_id.to_owned(), cx);
+                return;
+            }
+            if reply_id.is_some()
+                && refresh_replies
+                && let Some(current) = self.current.as_mut()
+            {
+                current.pending_reply_jump = reply_id;
                 return;
             }
         }
@@ -527,7 +560,17 @@ impl ConversationView {
             .is_some_and(|current| current.mode == ViewMode::Thread(message_id.to_owned()));
         match result {
             Ok(Ok(Some(post))) if still_waiting => {
-                self.jump_to_post(conversation_id, message_id, !post.replies_loaded, cx)
+                let reply_id = self
+                    .current
+                    .as_mut()
+                    .and_then(|current| current.pending_reply_jump.take());
+                self.jump_to_post(
+                    conversation_id,
+                    message_id,
+                    reply_id,
+                    !post.replies_loaded,
+                    cx,
+                )
             }
             Ok(Ok(Some(_))) => self.rebuild(true, cx),
             failure => {
@@ -864,7 +907,8 @@ impl ConversationView {
             is_chat: matches!(current.selection, Selection::Chat(_)),
             mode: current.mode.clone(),
             limit,
-            loading_post: thread_root.is_some() && thread_root == self.loading_post,
+            loading_post: thread_root.is_some() && thread_root == self.loading_post
+                || self.pinned_thread.is_some() && current.sync.messages,
             thread_root,
             window: current.detached.as_ref().map(|detached| {
                 (
@@ -1155,8 +1199,14 @@ impl ConversationView {
         let conversation_id = current.selection.conversation_id().to_owned();
         match (engine, demo_sync) {
             (Some(engine), _) => {
-                let receiver =
-                    runtime::spawn(async move { engine.fetch_newer(&conversation_id).await });
+                let pinned_thread = self.pinned_thread.clone();
+                let receiver = runtime::spawn(async move {
+                    if let Some(root) = pinned_thread {
+                        engine.open_channel_thread(&conversation_id, &root).await
+                    } else {
+                        engine.fetch_newer(&conversation_id).await.map(|_| ())
+                    }
+                });
                 cx.spawn(async move |this, cx| {
                     let result = receiver.await;
                     this.update(cx, |this, cx| this.finish_fetch(generation, result, cx))
@@ -1182,7 +1232,7 @@ impl ConversationView {
                 if let Some(sync) = this.sync_of(generation) {
                     sync.receipts = false;
                 }
-                this.finish_fetch(generation, Ok(Ok(teams_core::Delta::default())), cx)
+                this.finish_fetch(generation, Ok(Ok(())), cx)
             })
             .ok();
         })
@@ -1234,10 +1284,7 @@ impl ConversationView {
     pub(super) fn finish_fetch(
         &mut self,
         generation: u64,
-        result: Result<
-            teams_core::Result<teams_core::Delta>,
-            tokio::sync::oneshot::error::RecvError,
-        >,
+        result: Result<teams_core::Result<()>, tokio::sync::oneshot::error::RecvError>,
         cx: &mut Context<Self>,
     ) {
         let Some(sync) = self.sync_of(generation) else {
@@ -1622,7 +1669,8 @@ impl ConversationView {
         .detach();
     }
     pub(super) fn mark_read(&mut self, trigger: ReadTrigger, cx: &mut Context<Self>) {
-        if self.draft_active {
+        // Viewing one meeting must not mark the whole channel read.
+        if self.draft_active || self.pinned_thread.is_some() {
             return;
         }
         let state = self.app.read(cx);

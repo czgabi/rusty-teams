@@ -32,8 +32,6 @@ common:
 notice:
   generic_detail: "Algo deu errado: %{detail}"
   refused_org: "O login em %{name} não foi concluído, então sua organização inicial está aberta. Mude para %{name} novamente para tentar de novo."
-  switch_org_in_call: "Trocar de organização reinicia o app. Saia da chamada primeiro."
-  switch_org_failed: "Não foi possível mudar para %{name}. Tente novamente."
   personal_reaction_unavailable: "Ainda não disponível no Teams Free pessoal: reação não enviada"
   personal_delete_unavailable: "Ainda não disponível no Teams Free pessoal: mensagem não excluída"
   personal_reply_unavailable: "Ainda não disponível no Teams Free pessoal: apenas mensagens simples de chat podem ser enviadas"
@@ -485,6 +483,7 @@ install:
 calls:
   notice:
     not_connected: Ainda não conectado ao Teams
+    call_elsewhere: "Você já está em uma chamada em outra organização"
     read_only: Chamadas desativadas no modo somente leitura
     not_callable: Não é possível ligar para este chat
     meeting_unavailable: Não é possível entrar nesta reunião
@@ -741,6 +740,8 @@ calendar:
     next_month_short: Próximo mês
     add_calendar: Adicionar calendário
     my_calendars: Meus calendários
+    outlook_groups: Grupos
+    outlook_no_access: Sem acesso
     show_all: Mostrar todos
     show_fewer: Mostrar menos
     series: Série
@@ -963,6 +964,8 @@ read_by:
   read_count: "Lido por (%{count})"
   not_read_count: "Ainda não lido (%{count})"
 shortcuts:
+  search: "Pesquisar por ação ou teclas"
+  empty: "Nenhum atalho encontrado"
   title: Atalhos de teclado
   group:
     general: Geral

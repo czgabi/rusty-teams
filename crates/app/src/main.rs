@@ -22,6 +22,7 @@ mod linux_install;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod linux_park;
 mod linux_update;
+mod loaded_orgs;
 #[cfg(any(target_os = "macos", test))]
 mod mac_terminate;
 mod main_window;
@@ -60,7 +61,7 @@ use crate::call::remote_command::{
 };
 use account_session::AccountSession;
 pub use app_base::updater;
-use views::shell::{AppShell, OpenTarget, Startup, bind_keys};
+use views::shell::{OpenTarget, Startup, bind_keys};
 
 const LINUX_APP_ID: &str = "rusty-teams";
 const VERSION_MARKER: &str = concat!("teams-build:", env!("TEAMS_BUILD_VERSION"));
@@ -91,10 +92,6 @@ struct Arguments {
     autostart: bool,
     demo_sync: Option<Duration>,
     remote_command: Option<RemoteCommand>,
-    refused_org: Option<String>,
-    window_placement: Option<String>,
-    /// Id of the process an org switch replaces (`HANDOVER_FLAG`).
-    handover: Option<u32>,
 }
 
 fn parse_arguments(input: impl IntoIterator<Item = String>) -> Result<Arguments, String> {
@@ -153,10 +150,8 @@ fn parse_arguments(input: impl IntoIterator<Item = String>) -> Result<Arguments,
             app_base::orgs::OPEN_CONVERSATION_FLAG => {
                 arguments.open_target = input.next().map(OpenTarget::Conversation)
             }
-            app_base::orgs::REFUSED_ORG_FLAG => arguments.refused_org = input.next(),
-            app_base::orgs::WINDOW_PLACEMENT_FLAG => arguments.window_placement = input.next(),
-            app_base::orgs::HANDOVER_FLAG => {
-                arguments.handover = input.next().and_then(|value| value.parse().ok())
+            app_base::orgs::REFUSED_ORG_FLAG => {
+                input.next();
             }
             "--open-channel" => {
                 arguments.open_target = input
@@ -177,55 +172,6 @@ fn data_path(name: &str) -> PathBuf {
         .data_local_dir()
         .map(|folder| folder.join(name))
         .unwrap_or_else(|| PathBuf::from(name))
-}
-
-/// The second half of a handover (`HANDOVER_FLAG`): once `previous` has exited, this process
-/// claims the single instance, starts the browser, sign-in and sync, and the MCP server, whose port
-/// `previous` held. Until then the window shows the cache. `previous` quits once this window painted.
-/// `drop_profile`: drop the refused-SSO work profile (Windows) once `previous` let go of it, off
-/// the UI thread, as its retries can take seconds.
-fn take_over_after(
-    previous: u32,
-    account: store::account::Account,
-    drop_profile: bool,
-    start_backend: Option<account_session::BackendStart>,
-    state: Entity<AppState>,
-    cx: &mut App,
-) {
-    app_base::orgs::expect_handover(previous);
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .spawn(async move {
-                updater::wait_for_previous_exit(&previous.to_string());
-                // Waits for the socket or pipe of `previous`, also where the exit wait is not
-                // available; the restart carries no command for it.
-                single_instance::claim(&account.scoped(SINGLE_INSTANCE_NAME), true, "");
-                #[cfg(windows)]
-                if drop_profile {
-                    account_session::drop_work_profile(&account);
-                }
-                #[cfg(not(windows))]
-                let _ = drop_profile;
-            })
-            .await;
-        cx.update(|cx| {
-            app_base::orgs::handover_ended(previous);
-            if let Some(start_backend) = start_backend {
-                #[cfg(windows)]
-                {
-                    let host = start_backend.run();
-                    state.update(cx, |state, _| state.task_dialog_host = host);
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = &state;
-                    start_backend.run();
-                }
-            }
-            agent_api::retry_server(cx);
-        })
-    })
-    .detach();
 }
 
 fn main_window_options(store: &Store, cx: &App) -> WindowOptions {
@@ -306,15 +252,13 @@ fn main() {
     store::report_slow_locks_to(|message| diagnostics::record(message));
     #[cfg(target_os = "linux")]
     app_base::linux_fonts::hide_system_color_emoji();
+    #[cfg(target_os = "linux")]
+    app_base::linux_gpu::leave_sleeping_chips_alone();
     let account = store::account::process().clone();
     let mut sign_out_notice = None;
-    // An org switch hands its window over: this process paints from its cache while the previous
-    // one still shows, and claims the per-user services once that one has exited.
-    let mut handover = None;
     if !arguments.demo && arguments.database.is_none() {
         // Demo and `--database` runs keep app-wide settings in their own cache (ADR 0043).
         app_base::app_settings::enable();
-        handover = arguments.handover;
         let relaunch_value = std::env::var(updater::RELAUNCH_ENV).ok();
         if let Some(value) = &relaunch_value {
             updater::wait_for_previous_exit(value);
@@ -325,12 +269,11 @@ fn main() {
             .as_ref()
             .map(RemoteCommand::encode)
             .unwrap_or_default();
-        if handover.is_none()
-            && single_instance::claim(
-                &store::account::process().scoped(SINGLE_INSTANCE_NAME),
-                relaunched,
-                &command,
-            ) == single_instance::Claim::Forwarded
+        if single_instance::claim(
+            &store::account::process().scoped(SINGLE_INSTANCE_NAME),
+            relaunched,
+            &command,
+        ) == single_instance::Claim::Forwarded
         {
             return;
         }
@@ -341,9 +284,6 @@ fn main() {
     let mut session = AccountSession::open(account, &arguments);
     diagnostics::milestone(format_args!("store opened"));
     let store = session.store.clone();
-    if let Some(placement) = &arguments.window_placement {
-        window_placement::adopt(&store, placement);
-    }
     let stored_diag = store
         .meta(diagnostics::DIAGNOSTICS_SETTING_KEY)
         .ok()
@@ -360,7 +300,7 @@ fn main() {
     );
     let user_input = user_activity::UserInput::new();
     #[cfg(windows)]
-    let start_backend = session.prepare(
+    session.start(
         &arguments,
         &user_input,
         format!(
@@ -370,21 +310,7 @@ fn main() {
         ),
     );
     #[cfg(not(windows))]
-    let start_backend = session.prepare(&arguments, &user_input);
-    // The browser, sign-in and sync start at once, or once the previous process of a handover
-    // has exited (`take_over_after`).
-    let start_backend = match (handover, start_backend) {
-        (None, Some(start)) => {
-            session.run(start);
-            None
-        }
-        (_, start) => start,
-    };
-    #[cfg(windows)]
-    let drop_profile_after = session.drop_profile_later();
-    #[cfg(not(windows))]
-    let drop_profile_after = false;
-    let handover_account = session.account.clone();
+    session.start(&arguments, &user_input);
     let mode = session.mode;
     let presence = session.presence();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -426,11 +352,13 @@ fn main() {
             cx.on_app_quit(move |cx| {
                 // The process ends after this: a call report still waiting for its
                 // diagnostics or for the writer task is written now, or it is lost.
-                if let Some(state) = cx.try_global::<crate::app_state::AppHandle>() {
-                    let state = state.0.clone();
+                let states = loaded_orgs::handle(cx)
+                    .map(|orgs| orgs.read(cx).states())
+                    .unwrap_or_default();
+                for state in states {
                     state.update(cx, |state, _| {
                         state.write_call_reports_on_quit();
-                        // The next start of this org returns here (also after an org switch).
+                        // The next start, or the next switch to this org, returns here.
                         state.save_last_view();
                     });
                 }
@@ -466,10 +394,10 @@ fn main() {
             app_menu::bind_keys(cx);
             bind_keys(cx);
             let mut events = None;
+            let guests = session.guests();
             let state = cx.new(|_| {
                 let mut state = AppState::new(store, mode);
                 state.start_on_channels = arguments.channels_tab;
-                state.refused_org = arguments.refused_org.clone();
                 events = session.connect(&mut state);
                 state
             });
@@ -491,23 +419,13 @@ fn main() {
                 agent_direct::install(state.clone(), cx);
             }
             diagnostics::milestone(format_args!("agents installed"));
-            cx.set_global(crate::LiveWindowPlacement(window_placement::current));
-            if let Some(previous) = handover {
-                take_over_after(
-                    previous,
-                    handover_account,
-                    drop_profile_after,
-                    start_backend,
-                    state.clone(),
-                    cx,
-                );
-            }
             if arguments.demo {
                 demo::start_session(&state, cx);
             }
             if let Some(events) = events {
                 events.forward(state.clone(), cx);
             }
+            loaded_orgs::install(state.clone(), guests, cx);
 
             // The main window decides when to quit (see `main_window`): closing it into
             // the tray leaves the app running without windows.
@@ -533,9 +451,9 @@ fn main() {
                         first_milestone!("native window ready");
                         cx.new(|cx| {
                             window_placement::track_main_window(store, window, cx);
-                            let shell = AppShell::new(state, open_target, startup, window, cx);
+                            let root = loaded_orgs::MainRoot::new(open_target, startup, window, cx);
                             first_milestone!("shell built");
-                            shell
+                            root
                         })
                     });
                     match opened {
@@ -659,18 +577,12 @@ mod tests {
             "1",
             app_base::orgs::OPEN_CONVERSATION_FLAG,
             "19:x@thread.v2",
-            app_base::orgs::WINDOW_PLACEMENT_FLAG,
-            "windowed 120 80 1400 900",
             "--open-channel",
             "1",
         ];
         let arguments = parse(&input).expect("parsed");
         assert!(arguments.demo && arguments.read_only && arguments.autostart);
         assert_eq!(arguments.remote_command, Some(RemoteCommand::EchoCall));
-        assert_eq!(
-            arguments.window_placement.as_deref(),
-            Some("windowed 120 80 1400 900")
-        );
         assert!(parse(&[]).is_ok());
     }
 }

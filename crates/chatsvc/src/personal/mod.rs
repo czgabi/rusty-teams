@@ -1,7 +1,7 @@
 //! Personal Teams Free protocol adapter (ADR 0031 / #169).
 //!
 //! Hosts and paths come from a sanitised `teams.live.com` capture in
-//! `docs/research/internal-endpoints.md`. List/read/send are researched; other
+//! `docs/research/internal-endpoints.md`. List/read/send and inline images are researched; other
 //! operations still return [`PersonalError::NotResearched`].
 
 pub mod calendar;
@@ -27,11 +27,13 @@ pub use hosts::{
     PEOPLE_SEARCH_USERS, PERSONAL_ORIGIN, conversation_properties_url, conversations_backward_url,
     conversations_page_url, csa_updates_url, messages_url, thread_url,
 };
-pub use media::{download_avatar, download_image, personal_avatar_url, personal_image_url};
+pub use media::{
+    download_avatar, download_image, personal_avatar_url, personal_image_url, upload_image,
+};
 pub use people::{PersonalPerson, search_people};
 pub use presence::{
     CONSUMER_CLIENT_TYPE, CONSUMER_CLIENT_TYPE_HEADER, PERSONAL_PRESENCE_URL, mri_for_user_id,
-    presences,
+    presences, remember_mri,
 };
 pub use protocol::{PersonalError, PersonalOperation, PersonalProtocol, Result};
 pub use read_horizon::set_read_horizon;

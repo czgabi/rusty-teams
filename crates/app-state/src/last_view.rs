@@ -1,8 +1,8 @@
 //! Where the user was in this org: the rail tab, the open chat or channel, the thread open in it
-//! and the conversation each of the chat and teams lists showed last. An org switch restarts the
-//! app (ADR 0017), so the view is saved when the process leaves (switch or quit) and the next start
-//! of the org returns to it, unless the user picked "Start fresh" (app-wide, ADR 0043). Drafts are
-//! kept per conversation anyway (`store::drafts`).
+//! and the conversation each of the chat and teams lists showed last. The view is saved when the app
+//! quits; the first time a later run shows the org it returns there, unless the user picked "Start
+//! fresh" (app-wide, ADR 0043). Within a run every org keeps its views (ADR 0041). Drafts are kept
+//! per conversation anyway (`store::drafts`).
 //!
 //! The view lives in the org's own cache, which already belongs to one account and one tenant. It
 //! also names the user and the guest tenant it was saved for. The user is the one the cache last
@@ -262,9 +262,11 @@ pub fn stored_return_to_last_view(store: &store::Store, app_wide: Option<&Path>)
 }
 
 impl AppState {
-    /// Saves where the main window is for the next start of this org. Demo runs keep nothing.
+    /// Saves where the main window is for the next start of this org. Demo runs keep nothing, and
+    /// an org the window did not show in this run keeps the view it was left on before.
     pub fn save_last_view(&self) {
-        if self.mode.demo {
+        let never_shown = self.selection.is_none() && self.shown_view == ShownView::default();
+        if self.mode.demo || never_shown {
             return;
         }
         let Some(user_id) = self
@@ -394,6 +396,25 @@ mod tests {
                 channel: Some("19:other-channel".to_owned()),
                 thread: None,
             }
+        );
+    }
+
+    #[test]
+    fn an_org_not_shown_in_this_run_keeps_its_saved_view() {
+        let store = std::sync::Arc::new(store::Store::open_in_memory().unwrap());
+        store.set_meta(USER_ID_KEY, ME).unwrap();
+        store.set_meta(LAST_VIEW_KEY, "before").unwrap();
+        let mut state = AppState::new(store.clone(), crate::app_state::Mode::default());
+        state.save_last_view();
+        assert_eq!(
+            store.meta(LAST_VIEW_KEY).unwrap().as_deref(),
+            Some("before")
+        );
+        state.shown_view.tab = SidebarTab::Channels;
+        state.save_last_view();
+        assert_ne!(
+            store.meta(LAST_VIEW_KEY).unwrap().as_deref(),
+            Some("before")
         );
     }
 
