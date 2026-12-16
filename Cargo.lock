@@ -5714,6 +5714,7 @@ dependencies = [
 name = "mcp"
 version = "0.10.1"
 dependencies = [
+ "agents",
  "axum",
  "base64 0.22.1",
  "chrono",
