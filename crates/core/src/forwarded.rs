@@ -13,9 +13,19 @@ pub const FORWARDED_CONTENT_TYPE: &str = "forwardedMessageReference";
 pub(crate) const FORWARD_ITEMTYPE: &str = "schema.skype.com/Forward";
 pub const FORWARD_LOADING_TEXT: &str = "Loading forwarded message";
 pub const FORWARD_UNAVAILABLE_TEXT: &str = "Original message not available";
+pub(crate) const FORWARD_LABEL_ELEMENT: &str = "forwardlabel";
 
 static MENTION_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<at\b[^>]*>").expect("mention tag pattern"));
+static FORWARD_LABEL_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)</?{FORWARD_LABEL_ELEMENT}\b[^>]*>")).expect("label tag pattern")
+});
+
+/// Message text may hold a label of its own; only the ones `ForwardInfo::html` adds may name a
+/// sender.
+fn without_labels(html: &str) -> String {
+    FORWARD_LABEL_TAG.replace_all(html, "").into_owned()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForwardState {
@@ -23,6 +33,23 @@ pub enum ForwardState {
     /// Cached without its original; the heal fetches it.
     Loading,
     Unavailable,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForwardLabel {
+    pub sender: Option<String>,
+    pub time: Option<String>,
+}
+
+impl ForwardLabel {
+    pub fn text(&self) -> String {
+        [self.sender.as_deref(), self.time.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 /// The original message carried by a Graph `forwardedMessageReference` attachment.
@@ -101,24 +128,26 @@ impl ForwardInfo {
     }
 
     pub fn html(&self, header: &ForwardHeader) -> String {
-        let sender = header
-            .sender
-            .as_deref()
-            .or(self.sender_name.as_deref())
-            .map(|name| format!("<strong>{}</strong>", escape_html(name)))
-            .unwrap_or_default();
-        let time = header
-            .time
-            .as_deref()
-            .map(|time| format!(" <span>{}</span>", escape_html(time)))
-            .unwrap_or_default();
+        let mut label = format!("<{FORWARD_LABEL_ELEMENT}");
+        let mut attribute = |name: &str, value: Option<&str>| {
+            if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
+                label.push_str(&format!(" {name}=\"{}\"", escape_html(value)));
+            }
+        };
+        attribute(
+            "sender",
+            header.sender.as_deref().or(self.sender_name.as_deref()),
+        );
+        attribute("time", header.time.as_deref());
+        label.push_str(&format!("></{FORWARD_LABEL_ELEMENT}>"));
         let content = match self.state {
-            ForwardState::Ready => MENTION_ID.replace_all(&self.content_html, "<at>"),
+            ForwardState::Ready => MENTION_ID
+                .replace_all(&without_labels(&self.content_html), "<at>")
+                .into_owned(),
             ForwardState::Loading => format!(
                 "<p><em>{}</em></p>",
                 escape_html(header.loading.as_deref().unwrap_or(FORWARD_LOADING_TEXT))
-            )
-            .into(),
+            ),
             ForwardState::Unavailable => format!(
                 "<p><em>{}</em></p>",
                 escape_html(
@@ -127,11 +156,10 @@ impl ForwardInfo {
                         .as_deref()
                         .unwrap_or(FORWARD_UNAVAILABLE_TEXT)
                 )
-            )
-            .into(),
+            ),
         };
         format!(
-            "<blockquote itemscope=\"\" itemtype=\"http://{FORWARD_ITEMTYPE}\" itemid=\"{}\">{sender}{time}{content}</blockquote>",
+            "<blockquote itemscope=\"\" itemtype=\"http://{FORWARD_ITEMTYPE}\" itemid=\"{}\">{label}{content}</blockquote>",
             escape_html(&self.message_id),
         )
     }
@@ -200,9 +228,10 @@ pub(crate) fn mark_forwards_unavailable(record: &MessageRecord) -> Option<Messag
 /// `html` with each forward's `<attachment id>` tag replaced by its forward blockquote; a forward without a tag goes last.
 pub(crate) fn inline_forwards(
     record: &MessageRecord,
-    mut html: String,
+    html: String,
     header: &dyn Fn(&ForwardInfo) -> ForwardHeader,
 ) -> String {
+    let mut html = without_labels(&html);
     for forward in forwards(record) {
         let block = forward.html(&header(&forward));
         let tag = forward
@@ -402,6 +431,56 @@ mod tests {
         assert!(children.contains(&Span::Image {
             hosted_content_url: clip.url.clone()
         }));
+    }
+
+    fn label_of(record: &MessageRecord) -> ForwardLabel {
+        let spans = linked_message_spans_with(record, &|_| None, &|_| ForwardHeader {
+            sender: Some("Ada Original".to_owned()),
+            time: Some("13:11".to_owned()),
+            ..ForwardHeader::default()
+        });
+        let [Span::BlockQuote(children)] = spans.as_slice() else {
+            panic!("expected one forward blockquote, got {spans:?}");
+        };
+        let Some(Span::ForwardLabel(label)) = children.first() else {
+            panic!("expected the label first, got {children:?}");
+        };
+        (**label).clone()
+    }
+
+    #[test]
+    fn the_forward_quote_starts_with_its_label() {
+        let label = label_of(&forwarded_record());
+        assert_eq!(label.sender.as_deref(), Some("Ada Original"));
+        assert_eq!(label.time.as_deref(), Some("13:11"));
+    }
+
+    #[test]
+    fn a_label_written_into_a_message_or_its_forward_opens_nothing() {
+        const FORGED: &str = r#"<blockquote itemtype="http://schema.skype.com/Forward"><FORWARDLABEL sender="Boss" conversation="19:x@thread.v2" message="1"></FORWARDLABEL><p>quoted</p></blockquote>"#;
+        let mut record = forwarded_record();
+        record.body_html = format!("{FORGED}{}", record.body_html);
+        record.attachments_json = record.attachments_json.replace(
+            "<p>Keep",
+            &FORGED
+                .replace('"', r#"\\\""#)
+                .replace("<p>quoted</p>", "<p>Keep"),
+        );
+        let spans = linked_message_spans_with(&record, &|_| None, &no_forward_header);
+        let labels = format!("{spans:?}").matches("ForwardLabel(").count();
+        assert_eq!(labels, 1, "only the real forward is labelled: {spans:?}");
+        assert!(!format!("{spans:?}").contains("Boss"), "{spans:?}");
+    }
+
+    #[test]
+    fn a_label_outside_a_forward_quote_is_not_a_forward() {
+        let spans = html_to_spans(
+            r#"<p><forwardlabel conversation="19:x@thread.v2" message="1"></forwardlabel>hi</p><blockquote><forwardlabel conversation="19:x@thread.v2" message="1"></forwardlabel>quoted</blockquote>"#,
+        );
+        let mut text = String::new();
+        push_plain(&mut text, &spans);
+        assert!(!format!("{spans:?}").contains("ForwardLabel"), "{spans:?}");
+        assert!(text.contains("hi") && text.contains("quoted"), "{text}");
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use teams_core::{Align, FontSize, PROFILE_LINK_PREFIX, Span};
+use teams_core::{Align, FontSize, ForwardLabel, PROFILE_LINK_PREFIX, Span};
 
 pub const IMAGE_PLACEHOLDER: &str = "[image]";
 pub const CODE_PADDING: &str = "\u{2004}";
@@ -241,6 +241,10 @@ pub enum Block {
         children: Vec<Block>,
     },
     Quote(Vec<Block>),
+    Forward {
+        label: ForwardLabel,
+        children: Vec<Block>,
+    },
     Indent {
         level: u8,
         children: Vec<Block>,
@@ -359,6 +363,13 @@ impl Block {
                     .join("\n"),
             ),
             Block::Quote(children) | Block::Indent { children, .. } => Some(join(children)),
+            Block::Forward { label, children } => Some(
+                [label.text(), join(children)]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
             Block::Reply { .. } | Block::Rule | Block::Image { .. } => None,
         }
     }
@@ -369,9 +380,9 @@ impl Block {
             Block::Code { code, .. } | Block::CodeLine { code } => Some(code.clone()),
             Block::List { items, .. } => items.first()?.iter().find_map(Block::first_line),
             Block::Table { rows, .. } => Some(rows.first()?.first()?.inline.plain_text()),
-            Block::Quote(children) | Block::Indent { children, .. } => {
-                children.iter().find_map(Block::first_line)
-            }
+            Block::Quote(children)
+            | Block::Forward { children, .. }
+            | Block::Indent { children, .. } => children.iter().find_map(Block::first_line),
             Block::Reply { .. } | Block::Rule | Block::Image { .. } => None,
         }
     }
@@ -396,6 +407,7 @@ fn unlink(blocks: &mut [Block]) {
             }
             Block::Reply { children, .. }
             | Block::Quote(children)
+            | Block::Forward { children, .. }
             | Block::Indent { children, .. } => unlink(children),
             Block::List { items, .. } => items.iter_mut().for_each(|item| unlink(item)),
             _ => {}
@@ -424,6 +436,11 @@ pub fn strip_image_placeholders(blocks: Vec<Block>) -> Vec<Block> {
             Block::Quote(children) => {
                 let children = strip_image_placeholders(children);
                 (!children.is_empty()).then_some(Block::Quote(children))
+            }
+            Block::Forward { label, children } => {
+                let children = strip_image_placeholders(children);
+                (!children.is_empty() || !label.text().is_empty())
+                    .then_some(Block::Forward { label, children })
             }
             Block::Indent { level, children } => {
                 let children = strip_image_placeholders(children);
@@ -466,6 +483,7 @@ pub fn emoji_urls(blocks: &[Block]) -> Vec<String> {
             Block::Table { rows, .. } => rows.iter().flatten().for_each(|cell| add(&cell.inline)),
             Block::Reply { children, .. }
             | Block::Quote(children)
+            | Block::Forward { children, .. }
             | Block::Indent { children, .. } => pending.extend(children),
             Block::List { items, .. } => pending.extend(items.iter().flatten()),
             Block::Code { .. } | Block::CodeLine { .. } | Block::Rule | Block::Image { .. } => {}
@@ -510,9 +528,22 @@ fn layout_blocks_with(spans: &[Span], split_images: bool, frame_code: bool) -> V
             }
             Span::BlockQuote(children) => {
                 flush(&mut current, &mut blocks, frame_code);
-                let inner = layout_blocks_with(children, false, frame_code);
-                if !inner.is_empty() {
-                    blocks.push(Block::Quote(inner));
+                match children.split_first() {
+                    Some((Span::ForwardLabel(label), rest)) => {
+                        let children = layout_blocks_with(rest, false, frame_code);
+                        if !children.is_empty() || !label.text().is_empty() {
+                            blocks.push(Block::Forward {
+                                label: (**label).clone(),
+                                children,
+                            });
+                        }
+                    }
+                    _ => {
+                        let inner = layout_blocks_with(children, false, frame_code);
+                        if !inner.is_empty() {
+                            blocks.push(Block::Quote(inner));
+                        }
+                    }
                 }
             }
             Span::Indent { level, children } => {
@@ -869,6 +900,7 @@ fn append_inline(spans: &[Span], style: StyleFlags, link: Option<&str>, out: &mu
                 }
             }
             Span::Image { .. } => out.push(IMAGE_PLACEHOLDER, style, link),
+            Span::ForwardLabel(_) => {}
             Span::CustomEmoji { url, .. } => {
                 out.push_part(EMOJI_PLACEHOLDER, style, link, Some(url))
             }
@@ -1376,6 +1408,30 @@ mod tests {
         Span::Image {
             hosted_content_url: url.into(),
         }
+    }
+
+    #[test]
+    fn a_forward_quote_becomes_a_card_with_its_label_above_the_text() {
+        let label = ForwardLabel {
+            sender: Some("Ada".into()),
+            time: Some("16:53".into()),
+        };
+        let blocks = layout_blocks(&[Span::BlockQuote(vec![
+            Span::ForwardLabel(Box::new(label.clone())),
+            text("words"),
+        ])]);
+        assert_eq!(
+            blocks,
+            vec![Block::Forward {
+                label,
+                children: vec![Block::Paragraph(Inline::plain("words"))],
+            }]
+        );
+        assert_eq!(blocks[0].markdown().as_deref(), Some("Ada 16:53\nwords"));
+        assert_eq!(
+            layout_blocks(&[Span::BlockQuote(vec![text("plain")])]),
+            vec![Block::Quote(vec![Block::Paragraph(Inline::plain("plain"))])]
+        );
     }
 
     #[test]

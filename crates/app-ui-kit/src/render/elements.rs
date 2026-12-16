@@ -13,7 +13,7 @@ use crate::widgets::symbol;
 use app_base::emoji::fluent;
 use app_base::theme;
 use app_base::ui_locale::tr;
-use teams_core::Align;
+use teams_core::{Align, ForwardLabel};
 
 const LIST_GAP: f32 = 2.;
 const INDENT_STEP: f32 = teams_core::INDENT_PIXELS as f32;
@@ -35,6 +35,12 @@ pub const CODE_LINE_TAG: &str = "message/code-line";
 pub const CODE_BLOCK_TAG: &str = "message/code-block";
 pub const CODE_BODY_TAG: &str = "message/code-block-body";
 pub const CODE_LINES_TAG: &str = "message/code-block-lines";
+pub const FORWARD_QUOTE_TAG: &str = "message/forward-quote";
+pub const FORWARD_HEADER_TAG: &str = "message/forward-header";
+pub const FORWARD_SENDER_TAG: &str = "message/forward-sender";
+pub const FORWARD_TIME_TAG: &str = "message/forward-time";
+const FORWARD_HEADER_GAP: f32 = 8.;
+const FORWARD_TIME_SIZE: f32 = 12.;
 
 pub fn render_blocks(blocks: &[Block], id: &str, own: bool, cx: &App) -> AnyElement {
     render_block_list(blocks, id, own, 0, cx)
@@ -101,6 +107,7 @@ fn render_block(block: &Block, id: String, own: bool, depth: usize, cx: &App) ->
             .text_color(theme::text_soft())
             .child(render_block_list(children, &id, own, depth, cx))
             .into_any_element(),
+        Block::Forward { label, children } => render_forward(label, children, id, own, depth, cx),
         Block::Indent { level, children } => div()
             .w_full()
             .pl(px(f32::from(*level) * INDENT_STEP))
@@ -120,6 +127,69 @@ fn render_block(block: &Block, id: String, own: bool, depth: usize, cx: &App) ->
             .bg(theme::rule(own))
             .into_any_element(),
     }
+}
+
+/// The quoted original of a forward: sender and time on their own row, the message below.
+fn render_forward(
+    label: &ForwardLabel,
+    children: &[Block],
+    id: String,
+    own: bool,
+    depth: usize,
+    cx: &App,
+) -> AnyElement {
+    let header = (label.sender.is_some() || label.time.is_some()).then(|| {
+        h_flex()
+            .debug_selector(|| FORWARD_HEADER_TAG.into())
+            .w_full()
+            .min_w_0()
+            .items_baseline()
+            .gap(px(FORWARD_HEADER_GAP))
+            .when_some(label.sender.clone(), |row, sender| {
+                row.child(
+                    div()
+                        .debug_selector(|| FORWARD_SENDER_TAG.into())
+                        .min_w_0()
+                        .flex_shrink(1.)
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(sender),
+                )
+            })
+            .when_some(label.time.clone(), |row, time| {
+                row.child(
+                    div()
+                        .debug_selector(|| FORWARD_TIME_TAG.into())
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(px(FORWARD_TIME_SIZE))
+                        .text_color(code_meta(own))
+                        .child(time),
+                )
+            })
+    });
+    v_flex()
+        .debug_selector(|| FORWARD_QUOTE_TAG.into())
+        .w_full()
+        .min_w_0()
+        .gap(px(4.))
+        .px(px(10.))
+        .py(px(6.))
+        .border_l(px(3.))
+        .border_color(theme::border_strong())
+        .rounded_r(px(4.))
+        .bg(theme::quote_fill())
+        .children(header)
+        .when(!children.is_empty(), |card| {
+            card.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_color(theme::text_soft())
+                    .child(render_block_list(children, &id, own, depth, cx)),
+            )
+        })
+        .into_any_element()
 }
 
 fn heading_size(level: u8) -> f32 {

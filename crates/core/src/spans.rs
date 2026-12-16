@@ -1,6 +1,7 @@
 use scraper::{ElementRef, Html, Node};
 
 use crate::ams_video::video_thumbnail_url;
+use crate::forwarded::{FORWARD_ITEMTYPE, FORWARD_LABEL_ELEMENT, ForwardLabel};
 use crate::jumbo::without_repeated_skin_tone;
 use crate::stored::quote_time;
 
@@ -79,6 +80,7 @@ pub enum Span {
         children: Vec<Span>,
     },
     BlockQuote(Vec<Span>),
+    ForwardLabel(Box<ForwardLabel>),
     Indent {
         level: u8,
         children: Vec<Span>,
@@ -386,6 +388,9 @@ fn convert_unindented(element: ElementRef<'_>, spans: &mut Vec<Span>) {
             children: convert_children(element),
         }),
         "blockquote" => spans.push(Span::BlockQuote(convert_children(element))),
+        FORWARD_LABEL_ELEMENT if labels_a_forward(element) => {
+            spans.push(Span::ForwardLabel(Box::new(forward_label(element))))
+        }
         "emoji" => push_emoji(element, spans),
         "customemoji" => push_custom_emoji(element, spans),
         "img" => push_image(element, spans),
@@ -401,6 +406,39 @@ fn convert_unindented(element: ElementRef<'_>, spans: &mut Vec<Span>) {
             }
             spans.extend(children)
         }
+    }
+}
+
+/// Only the label `ForwardInfo::html` puts first into a forward quote counts; one anywhere else is
+/// message text pretending to be a forward.
+fn labels_a_forward(element: ElementRef<'_>) -> bool {
+    let Some(parent) = element.parent().and_then(ElementRef::wrap) else {
+        return false;
+    };
+    let first = parent.children().find(|child| match child.value() {
+        Node::Text(text) => !text.trim().is_empty(),
+        _ => child.value().is_element(),
+    });
+    parent.value().name() == "blockquote"
+        && parent
+            .value()
+            .attr("itemtype")
+            .is_some_and(|itemtype| itemtype.contains(FORWARD_ITEMTYPE))
+        && first.is_some_and(|first| first.id() == element.id())
+}
+
+fn forward_label(element: ElementRef<'_>) -> ForwardLabel {
+    let attribute = |name: &str| {
+        element
+            .value()
+            .attr(name)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    ForwardLabel {
+        sender: attribute("sender"),
+        time: attribute("time"),
     }
 }
 
@@ -968,6 +1006,7 @@ fn collapse_whitespace(spans: &mut Vec<Span>, block: bool) {
                         | Span::Heading { .. }
                         | Span::Quote { .. }
                         | Span::BlockQuote(_)
+                        | Span::ForwardLabel(_)
                         | Span::Indent { .. }
                 )
             )

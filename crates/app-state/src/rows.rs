@@ -1560,15 +1560,13 @@ mod tests {
         let row = message_row(&forwarded, &context);
         assert!(row.forwarded);
         assert!(row.jumbo.is_none());
-        let [Block::Quote(children)] = row.blocks.as_slice() else {
-            panic!("expected one forward quote, got {:?}", row.blocks);
+        let [Block::Forward { label, children }] = row.blocks.as_slice() else {
+            panic!("expected one forward card, got {:?}", row.blocks);
         };
+        assert_eq!(label.sender.as_deref(), Some("Priya Nair"));
+        assert_eq!(label.time.as_deref(), Some("Yesterday 07:00"));
         let lines: Vec<String> = children.iter().filter_map(Block::markdown).collect();
-        assert!(lines[0].contains("Priya Nair Yesterday 07:00"), "{lines:?}");
-        assert!(
-            lines.iter().any(|line| line.contains("original words")),
-            "{lines:?}"
-        );
+        assert_eq!(lines, ["original words"], "the time stays out of the text");
         assert_eq!(reply_excerpt(&forwarded), "original words");
         assert_eq!(message_text(&forwarded), "original words");
     }
