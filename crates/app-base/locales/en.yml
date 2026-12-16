@@ -1314,6 +1314,7 @@ agents:
     check_again: "Check again"
     open_settings: "Open settings"
     not_signed_in: "Claude Code is not signed in. Open a terminal, run claude and sign in, then try again."
+    no_credit: "Claude Code is signed in with a pay-per-use API account that has no credit. To use your Claude subscription, run claude auth login --claudeai in a terminal, then try again."
     folder_missing: "The folder %{folder} does not exist"
     session_elsewhere: "This session ran in another system, and the agent does not run there any more."
     not_signed_in_wsl: "Claude Code is not signed in inside WSL. Open your Linux distribution, run claude and sign in, then try again."
@@ -2754,10 +2755,6 @@ agent_run:
   idle_age: "Idle - %{age}"
   action_answer: "Answer this"
   action_build: "Build this"
-  credit_short: "No credit on the agent's API account"
-  credit_help: "The agent's CLI is signed in with a pay-per-use API account that has no credit. To use your subscription instead, sign in again in a terminal (Claude: claude auth login --claudeai), then retry."
-  sign_in_short: "The agent is not signed in"
-  sign_in_help: "The agent's CLI is not signed in. Sign in once in a terminal (Claude: claude auth login), then retry."
 agent_api:
   not_installed: "%{target} is not installed on this machine"
   cannot_access: "cannot access %{path}: %{error}"

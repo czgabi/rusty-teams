@@ -1313,6 +1313,7 @@ agents:
     check_again: "Zkontrolovat znovu"
     open_settings: "Otevřít nastavení"
     not_signed_in: "Claude Code není přihlášený. Otevřete terminál, spusťte claude, přihlaste se a pak to zkuste znovu."
+    no_credit: "Claude Code je přihlášený k placenému účtu API bez kreditu. Pokud chcete použít své předplatné Claude, spusťte v terminálu claude auth login --claudeai a pak to zkuste znovu."
     folder_missing: "Složka %{folder} neexistuje"
     session_elsewhere: "Tato relace běžela v jiném systému a agent tam už neběží."
     not_signed_in_wsl: "Claude Code není přihlášený ve WSL. Otevřete svou distribuci Linuxu, spusťte claude, přihlaste se a pak to zkuste znovu."
@@ -2753,10 +2754,6 @@ agent_run:
   idle_age: "Nečinný – %{age}"
   action_answer: "Odpovědět na toto"
   action_build: "Postavit toto"
-  credit_short: "Na účtu API agenta není kredit"
-  credit_help: "Rozhraní příkazového řádku agenta je přihlášené k placenému účtu API bez kreditu. Pokud chcete místo toho použít své předplatné, přihlaste se znovu v terminálu (Claude: claude auth login --claudeai) a zkuste to znovu."
-  sign_in_short: "Agent není přihlášený"
-  sign_in_help: "Rozhraní příkazového řádku agenta není přihlášené. Jednou se přihlaste v terminálu (Claude: claude auth login) a zkuste to znovu."
 agent_api:
   not_installed: "Na tomto počítači chybí %{target}"
   cannot_access: "nelze získat přístup k %{path}: %{error}"

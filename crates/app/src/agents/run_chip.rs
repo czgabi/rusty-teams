@@ -149,11 +149,7 @@ fn chip_row(run: &AgentRun, fill: Hsla) -> Stateful<Div> {
         RunState::Failed { .. } => {
             row.child(icon(IconName::X, STATUS_ICON, theme::red_soft()))
                 .child(label(tr("agents.run.failed"), theme::red_tint()))
-                .child(step_text(
-                    run.account_problem()
-                        .map(|(short, _)| short)
-                        .unwrap_or_else(|| run.shown_step()),
-                ))
+                .child(step_text(run.shown_step()))
                 .child(
                     chip_button(format!("agent-log-{run_id}"), tr("agents.run.log"), false)
                         .on_click(move |_, _, cx| {
@@ -250,9 +246,6 @@ fn detail_panel(run: &AgentRun, fill: Hsla) -> Div {
         .text_size(px(12.))
         .text_color(theme::text_muted());
     if matches!(run.state, RunState::Failed { .. }) {
-        let panel = panel.when_some(run.account_problem(), |panel, (_, help)| {
-            panel.child(div().text_color(theme::text()).child(help))
-        });
         let lines = run.log_lines();
         if lines.is_empty() {
             return panel.child(tr("agents.run.no_output"));

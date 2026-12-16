@@ -183,6 +183,8 @@ fn with_error(key: &str, error: &dyn std::fmt::Display) -> String {
 
 /// Claude Code answers with this when nobody is signed in, or the sign-in is no longer valid.
 pub const SIGN_IN_HINT: &str = "Please run /login";
+/// Claude Code's answer when its API account has no credit left.
+const NO_CREDIT: &str = "Credit balance is too low";
 
 /// Text of the messages the `agents` crate builds as plain strings (run failures, delivery,
 /// the settings Test button). Unknown text is returned unchanged.
@@ -258,6 +260,9 @@ pub fn localize_agent_message(message: &str) -> String {
     if message.contains(SIGN_IN_HINT) {
         return tr("agents.problem.not_signed_in");
     }
+    if message.contains(NO_CREDIT) {
+        return tr("agents.problem.no_credit");
+    }
     if let Some(code) = message.strip_prefix("exited with code ") {
         return tr_with("errors.agent.exited_with_code", &[("code", code)]);
     }
@@ -302,6 +307,10 @@ mod tests {
         assert_eq!(
             localize_agent_message("Not logged in · Please run /login"),
             tr("agents.problem.not_signed_in")
+        );
+        assert_eq!(
+            localize_agent_message("Credit balance is too low"),
+            tr("agents.problem.no_credit")
         );
     }
 }
