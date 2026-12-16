@@ -1,6 +1,7 @@
 use graph::Message;
 use serde_json::Value;
 use store::{ChatPreview, MessageRecord};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::call_event::{CallEvent, CallPhase, call_event};
 use crate::external_image::is_giphy_url;
@@ -183,12 +184,28 @@ fn collect(spans: &[Span], parts: &mut BodyParts) {
     }
 }
 
+/// The first `limit` characters of `text`, or fewer: an emoji made of several characters is
+/// kept whole or left out.
+pub fn first_chars(text: &str, limit: usize) -> &str {
+    let Some((cut, _)) = text.char_indices().nth(limit) else {
+        return text;
+    };
+    let whole = text
+        .grapheme_indices(true)
+        .map(|(start, _)| start)
+        .take_while(|start| *start <= cut)
+        .last()
+        .filter(|end| *end > 0)
+        .unwrap_or(cut);
+    &text[..whole]
+}
+
 fn collapse(text: &str) -> Option<String> {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return None;
     }
-    Some(collapsed.chars().take(MAX_PREVIEW_CHARS).collect())
+    Some(first_chars(&collapsed, MAX_PREVIEW_CHARS).to_owned())
 }
 
 fn system_event_preview(detail: &Value) -> Option<&'static str> {
@@ -385,6 +402,18 @@ mod tests {
     fn image_only_bodies_are_empty() {
         assert_eq!(preview_text("<p><img src=\"x\"></p>"), None);
         assert_eq!(preview_text("   "), None);
+    }
+
+    #[test]
+    fn a_cut_keeps_an_emoji_whole_or_leaves_it_out() {
+        let keycap = "ab1\u{fe0f}\u{20e3}c";
+        assert_eq!(first_chars(keycap, 9), keycap);
+        assert_eq!(first_chars(keycap, 5), "ab1\u{fe0f}\u{20e3}");
+        assert_eq!(first_chars(keycap, 4), "ab");
+        assert_eq!(first_chars(keycap, 3), "ab");
+        assert_eq!(first_chars("a\u{1f1e8}\u{1f1ed}", 2), "a");
+        assert_eq!(first_chars("\u{1f469}\u{200d}\u{1f4bb}", 1), "\u{1f469}");
+        assert_eq!(first_chars("plain", 3), "pla");
     }
 
     #[test]

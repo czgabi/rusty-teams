@@ -7,12 +7,12 @@ use std::{
     hash::{Hash, Hasher},
     ops::Range,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-use super::LineWrapper;
+use super::{EmojiFont, LineWrapper};
 
 /// A laid out and styled line of text
 #[derive(Default, Debug)]
@@ -195,6 +195,7 @@ impl LineLayout {
         text: &str,
         wrap_width: Pixels,
         max_lines: Option<usize>,
+        emoji: &[Range<usize>],
     ) -> SmallVec<[WrapBoundary; 1]> {
         let mut boundaries = SmallVec::new();
         let mut first_non_whitespace_ix = None;
@@ -217,9 +218,19 @@ impl LineLayout {
                         WrapBoundary { run_ix, glyph_ix },
                         character,
                         glyph.position.x,
+                        glyph.index,
                     )
                 })
             })
+            // A font may draw one emoji with several glyphs, such as the two letters of a flag.
+            // Only the first of them can start a line.
+            .filter(|(_, _, _, index)| {
+                emoji.is_empty()
+                    || emoji
+                        .get(emoji.partition_point(|range| range.end <= *index))
+                        .is_none_or(|range| range.start >= *index)
+            })
+            .map(|(boundary, character, x, _)| (boundary, character, x))
             .peekable();
 
         while let Some((boundary, ch, x)) = glyphs.next() {
@@ -467,6 +478,7 @@ pub(crate) struct LineLayoutCache {
     font_generation: Arc<AtomicUsize>,
     /// Records the generation represented by both frame caches.
     cached_font_generation: AtomicUsize,
+    emoji_font: Arc<OnceLock<EmojiFont>>,
 }
 
 #[derive(Default)]
@@ -501,6 +513,7 @@ impl LineLayoutCache {
     pub fn new(
         platform_text_system: Arc<dyn PlatformTextSystem>,
         font_generation: Arc<AtomicUsize>,
+        emoji_font: Arc<OnceLock<EmojiFont>>,
     ) -> Self {
         let cached_font_generation = font_generation.load(Ordering::Acquire);
         Self {
@@ -509,6 +522,7 @@ impl LineLayoutCache {
             platform_text_system,
             font_generation,
             cached_font_generation: AtomicUsize::new(cached_font_generation),
+            emoji_font,
         }
     }
 
@@ -642,7 +656,17 @@ impl LineLayoutCache {
             let text = SharedString::from(text);
             let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
             let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                unwrapped_layout.compute_wrap_boundaries(text.as_ref(), wrap_width, max_lines)
+                let emoji = self
+                    .emoji_font
+                    .get()
+                    .map(|emoji_font| emoji_font.ranges(text.as_ref()))
+                    .unwrap_or_default();
+                unwrapped_layout.compute_wrap_boundaries(
+                    text.as_ref(),
+                    wrap_width,
+                    max_lines,
+                    &emoji,
+                )
             } else {
                 SmallVec::new()
             };
@@ -701,9 +725,7 @@ impl LineLayoutCache {
             layout
         } else {
             let text = SharedString::from(text);
-            let mut layout = self
-                .platform_text_system
-                .layout_line(&text, font_size, runs);
+            let mut layout = self.shape(&text, font_size, runs);
 
             if let Some(force_width) = force_width {
                 apply_force_width_to_layout(&mut layout, force_width);
@@ -721,6 +743,27 @@ impl LineLayoutCache {
             current_frame.used_lines.push(key);
             layout
         }
+    }
+
+    /// Shapes a line that is not in the cache, its emoji in the emoji font. The cache keys keep
+    /// the caller's runs, so a cached line costs nothing extra.
+    fn shape(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let split = self
+            .emoji_font
+            .get()
+            .and_then(|emoji_font| emoji_font.split_runs(text, runs));
+        let (Some(split), Some(first)) = (split, runs.first()) else {
+            return self.platform_text_system.layout_line(text, font_size, runs);
+        };
+        let mut layout = self
+            .platform_text_system
+            .layout_line(text, font_size, &split);
+        // The baseline follows the text font: a line that starts with an emoji sits level
+        // with its neighbours.
+        let metrics = self.platform_text_system.font_metrics(first.font_id);
+        layout.ascent = metrics.ascent(font_size);
+        layout.descent = metrics.descent(font_size).abs();
+        layout
     }
 
     /// Try to retrieve a previously-shaped line layout using a caller-provided content hash.
@@ -852,9 +895,7 @@ impl LineLayoutCache {
         }
 
         let text = materialize_text();
-        let mut layout = self
-            .platform_text_system
-            .layout_line(&text, font_size, runs);
+        let mut layout = self.shape(&text, font_size, runs);
 
         if let Some(force_width) = force_width {
             apply_force_width_to_layout(&mut layout, force_width);
@@ -1107,6 +1148,29 @@ mod tests {
             .iter()
             .map(|g| f32::from(g.position.x))
             .collect()
+    }
+
+    #[test]
+    fn a_line_never_breaks_between_the_glyphs_of_one_emoji() {
+        // A flag drawn as two letters, 10 px each, after "ab ".
+        let text = "ab \u{1f1e8}\u{1f1ed}";
+        let mut layout = make_layout(vec![
+            glyph_at(0., 0),
+            glyph_at(10., 1),
+            glyph_at(20., 2),
+            glyph_at(30., 3),
+            glyph_at(40., 7),
+        ]);
+        layout.width = px(50.);
+        let breaks = |emoji: &[Range<usize>]| -> Vec<usize> {
+            layout
+                .compute_wrap_boundaries(text, px(45.), None, emoji)
+                .iter()
+                .map(|boundary| boundary.glyph_ix)
+                .collect()
+        };
+        assert_eq!(breaks(&[]), [4]);
+        assert_eq!(breaks(&[3..11]), [3]);
     }
 
     #[test]

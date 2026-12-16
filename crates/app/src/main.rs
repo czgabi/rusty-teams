@@ -373,6 +373,7 @@ fn main() {
             })
             .detach();
             theme::load_fonts(cx);
+            app_ui_kit::render::elements::use_emoji_font(cx);
             diagnostics::milestone(format_args!("fonts loaded"));
             active_appearance::install(&store, cx);
             #[cfg(target_os = "linux")]

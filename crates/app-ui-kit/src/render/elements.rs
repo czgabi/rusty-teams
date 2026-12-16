@@ -1001,50 +1001,11 @@ pub fn emoji_glyph_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
-/// A one-line label whose emoji take the color emoji font. The parent keeps the same weight and
-/// color: a name without emoji takes them from there, and truncation measures with them. Left to the system fallback, an
-/// emoji in bold text comes out as a monochrome outline: for a heavier weight the fallback skips
-/// the color font, which only has a regular face.
-pub fn emoji_label(text: SharedString, weight: FontWeight, color: Hsla) -> StyledText {
-    match emoji_label_runs(&text, weight, color) {
-        Some(runs) => StyledText::new(text).with_runs(runs),
-        None => StyledText::new(text),
-    }
-}
-
-fn emoji_label_runs(text: &str, weight: FontWeight, color: Hsla) -> Option<Vec<TextRun>> {
-    let glyphs = emoji_glyph_ranges(text);
-    if glyphs.is_empty() {
-        return None;
-    }
-    let run = |len: usize, family: SharedString| TextRun {
-        len,
-        font: Font {
-            weight,
-            ..font(family)
-        },
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let mut runs = Vec::new();
-    let mut at = 0;
-    for range in glyphs {
-        if range.end <= at {
-            continue;
-        }
-        let start = range.start.max(at);
-        if at < start {
-            runs.push(run(start - at, theme::font_family()));
-        }
-        runs.push(run(range.end - start, theme::EMOJI_FONT_FAMILY.into()));
-        at = range.end;
-    }
-    if at < text.len() {
-        runs.push(run(text.len() - at, theme::font_family()));
-    }
-    Some(runs)
+/// Draws the emoji of every text in the app with the color emoji font: names, titles, previews
+/// and text fields, not only messages. Call it once, after the fonts are loaded.
+pub fn use_emoji_font(cx: &App) {
+    cx.text_system()
+        .set_emoji_font(&font(theme::EMOJI_FONT_FAMILY), emoji_glyph_ranges);
 }
 
 /// The first code point of every emoji in the picker's index (emojibase). ✓, ★ and other
@@ -1138,8 +1099,8 @@ fn render_inline(inline: &Inline, id: String, own: bool, cx: &App) -> AnyElement
     let mono = code_font(cx);
     let emoji_family = SharedString::from(theme::EMOJI_FONT_FAMILY);
     let keycaps = keycap_ranges(&inline.text);
-    // Emoji drawn as glyphs: not under a Teams picture, and not in inline code, which keeps its
-    // monospace font (keycaps there as before).
+    // Emoji drawn as glyphs, for the pictures below: not under a Teams picture, and not in inline
+    // code except for keycaps. `use_emoji_font` gives the emoji in code their font.
     let glyphs: Vec<_> = emoji_glyph_ranges(&inline.text)
         .into_iter()
         .filter(|range| {
@@ -1432,12 +1393,12 @@ fn luminance(color: Rgba) -> f32 {
 #[cfg(test)]
 mod tests {
     use app_base::theme;
-    use gpui_kit::{FontWeight, Rgba, black, rgb, transparent_black};
+    use gpui_kit::{FontWeight, Rgba, rgb, transparent_black};
 
     use super::{
         ColumnWidth, IMAGE_CELL_MIN, MIN_CONTRAST, column_widths, contrast, emoji_glyph_ranges,
-        emoji_label_runs, hide_ranges, keycap_ranges, line_and_word_width, readable,
-        shrink_factors, split_highlights,
+        hide_ranges, keycap_ranges, line_and_word_width, readable, shrink_factors,
+        split_highlights,
     };
     use crate::render::TableCell;
 
@@ -1582,29 +1543,6 @@ mod tests {
         assert!(emoji_glyph_ranges("plain text").is_empty());
     }
 
-    #[test]
-    fn a_label_gives_only_its_emoji_the_emoji_font() {
-        let runs = |text| {
-            emoji_label_runs(text, FontWeight::BOLD, black()).map(|runs| {
-                runs.iter()
-                    .map(|run| (run.len, run.font.family.to_string(), run.font.weight))
-                    .collect::<Vec<_>>()
-            })
-        };
-        let (text, emoji) = (
-            theme::font_family().to_string(),
-            theme::EMOJI_FONT_FAMILY.to_owned(),
-        );
-        assert_eq!(runs("Team ✔ ▶"), None);
-        assert_eq!(
-            runs("Team 🤘 now"),
-            Some(vec![
-                (5, text.clone(), FontWeight::BOLD),
-                ("🤘".len(), emoji, FontWeight::BOLD),
-                (4, text, FontWeight::BOLD),
-            ])
-        );
-    }
     use gpui_kit::HighlightStyle;
 
     #[test]

@@ -181,7 +181,7 @@ pub fn with_work_location(
 }
 
 pub fn clamp_note(text: &str) -> String {
-    text.chars().take(NOTE_LIMIT).collect()
+    teams_core::first_chars(text, NOTE_LIMIT).to_owned()
 }
 
 pub fn demo_status() -> PresenceStatus {

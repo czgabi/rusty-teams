@@ -1,6 +1,7 @@
+use super::may_hold_emoji;
 use crate::{FontId, Pixels, SharedString, TextRun, TextSystem, px};
 use collections::HashMap;
-use std::{borrow::Cow, iter, sync::Arc};
+use std::{borrow::Cow, iter, ops::Range, sync::Arc};
 
 /// Determines whether to truncate text from the start or end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,7 +33,14 @@ pub struct LineWrapper {
     pub(crate) font_size: Pixels,
     cached_ascii_char_widths: [Option<Pixels>; 128],
     cached_other_char_widths: HashMap<char, Pixels>,
+    cached_emoji: HashMap<SharedString, EmojiSpans>,
 }
+
+/// The emoji sequences of a text and their widths, in order.
+type EmojiSpans = Arc<[(Range<usize>, Pixels)]>;
+
+/// Labels are truncated again on every redraw, so the emoji of this many texts are kept.
+const MAX_CACHED_EMOJI_TEXTS: usize = 512;
 
 impl LineWrapper {
     /// The maximum indent that can be applied to a line.
@@ -45,6 +53,7 @@ impl LineWrapper {
             font_size,
             cached_ascii_char_widths: [None; 128],
             cached_other_char_widths: HashMap::default(),
+            cached_emoji: HashMap::default(),
         }
     }
 
@@ -55,6 +64,7 @@ impl LineWrapper {
         wrap_width: Pixels,
         indent_adjustment: IndentAdjustment,
     ) -> impl Iterator<Item = Boundary> + 'a {
+        let emoji = self.emoji_in_fragments(fragments);
         let mut width = px(0.);
         let mut first_non_whitespace_ix = None;
         let mut base_indent = None;
@@ -80,6 +90,9 @@ impl LineWrapper {
                         if c == '\n' {
                             continue;
                         }
+                        let Some(char_width) = self.width_at(ix, c, &emoji) else {
+                            continue;
+                        };
 
                         // No break right after a no-break glue character: it holds the
                         // next character to its word, as in French `vendredi ?`.
@@ -109,7 +122,7 @@ impl LineWrapper {
 
                         new_prev_c = c;
 
-                        self.width_for_char(c)
+                        char_width
                     }
                     WrapBoundaryCandidate::Element {
                         width: element_width,
@@ -217,15 +230,18 @@ impl LineWrapper {
             .map(|c| self.width_for_char(c))
             .fold(px(0.0), |a, x| a + x);
         let mut truncate_ix = 0;
+        let emoji = self.emoji_in(line);
 
         match truncate_from {
             TruncateFrom::Start => {
                 for (ix, c) in line.char_indices().rev() {
+                    let Some(char_width) = self.width_at(ix, c, &emoji) else {
+                        continue;
+                    };
                     if width + suffix_width < truncate_width {
                         truncate_ix = ix;
                     }
 
-                    let char_width = self.width_for_char(c);
                     width += char_width;
 
                     if width.floor() > truncate_width {
@@ -235,11 +251,13 @@ impl LineWrapper {
             }
             TruncateFrom::End => {
                 for (ix, c) in line.char_indices() {
+                    let Some(char_width) = self.width_at(ix, c, &emoji) else {
+                        continue;
+                    };
                     if width + suffix_width < truncate_width {
                         truncate_ix = ix;
                     }
 
-                    let char_width = self.width_for_char(c);
                     width += char_width;
 
                     if width.floor() > truncate_width {
@@ -264,9 +282,10 @@ impl LineWrapper {
             .map(|c| self.width_for_char(c))
             .fold(px(0.0), |a, x| a + x);
 
+        let emoji = self.emoji_in(line);
         let total_width: Pixels = line
-            .chars()
-            .map(|c| self.width_for_char(c))
+            .char_indices()
+            .filter_map(|(ix, c)| self.width_at(ix, c, &emoji))
             .fold(px(0.0), |a, x| a + x);
 
         if total_width <= truncate_width {
@@ -284,18 +303,22 @@ impl LineWrapper {
         let mut front_width = px(0.);
         let mut front_end_ix = 0usize;
         for (ix, c) in line.char_indices() {
-            let char_width = self.width_for_char(c);
+            let Some(char_width) = self.width_at(ix, c, &emoji) else {
+                continue;
+            };
             if front_width + char_width > front_budget {
                 break;
             }
             front_width += char_width;
-            front_end_ix = ix + c.len_utf8();
+            front_end_ix = end_at(ix, c, &emoji);
         }
 
         let mut back_width = px(0.);
         let mut back_start_ix = line.len();
         for (ix, c) in line.char_indices().rev() {
-            let char_width = self.width_for_char(c);
+            let Some(char_width) = self.width_at(ix, c, &emoji) else {
+                continue;
+            };
             if back_width + char_width > back_budget {
                 break;
             }
@@ -345,10 +368,14 @@ impl LineWrapper {
             self.should_truncate_line(&line, truncate_width, truncation_affix, truncate_from)
         {
             let result = match truncate_from {
-                TruncateFrom::Start => SharedString::from(format!(
-                    "{truncation_affix}{}",
-                    &line[line.ceil_char_boundary(truncate_ix + 1)..]
-                )),
+                TruncateFrom::Start => {
+                    let emoji = self.emoji_in(&line);
+                    let kept_from = line[truncate_ix..]
+                        .chars()
+                        .next()
+                        .map_or(line.len(), |c| end_at(truncate_ix, c, &emoji));
+                    SharedString::from(format!("{truncation_affix}{}", &line[kept_from..]))
+                }
                 TruncateFrom::End => SharedString::from(format!(
                     "{}{truncation_affix}",
                     line[..truncate_ix]
@@ -409,6 +436,7 @@ impl LineWrapper {
         let mut prev_c = '\0';
         let mut indent: Option<u32> = None;
         let mut truncate_ix = 0usize;
+        let emoji = self.emoji_in(&text);
 
         for (ix, c) in text.char_indices() {
             if c == '\n' {
@@ -441,7 +469,9 @@ impl LineWrapper {
                 continue;
             }
 
-            let char_width = self.width_for_char(c);
+            let Some(char_width) = self.width_at(ix, c, &emoji) else {
+                continue;
+            };
 
             if Self::is_word_char(c) {
                 if prev_c == ' ' && first_non_whitespace_ix.is_some() {
@@ -486,7 +516,7 @@ impl LineWrapper {
                 // On the last line: track the furthest point where the affix
                 // still fits, and stop as soon as the line overflows.
                 if width + affix_width <= wrap_width {
-                    truncate_ix = ix + c.len_utf8();
+                    truncate_ix = end_at(ix, c, &emoji);
                 }
 
                 if width > wrap_width {
@@ -561,6 +591,54 @@ impl LineWrapper {
         matches!(c, '\u{202F}' | '\u{00A0}' | '\u{2011}')
     }
 
+    fn emoji_in(&mut self, text: &str) -> EmojiSpans {
+        if !may_hold_emoji(text) {
+            return EmojiSpans::default();
+        }
+        if let Some(spans) = self.cached_emoji.get(text) {
+            return spans.clone();
+        }
+        let spans: EmojiSpans = self.text_system.emoji_spans(text, self.font_size).into();
+        if self.cached_emoji.len() >= MAX_CACHED_EMOJI_TEXTS {
+            self.cached_emoji.clear();
+        }
+        self.cached_emoji
+            .insert(SharedString::new(text), spans.clone());
+        spans
+    }
+
+    fn emoji_in_fragments(&mut self, fragments: &[LineFragment]) -> EmojiSpans {
+        if let [LineFragment::Text { text }] = fragments {
+            return self.emoji_in(text);
+        }
+        let mut spans = Vec::new();
+        let mut start = 0;
+        for fragment in fragments {
+            match fragment {
+                LineFragment::Text { text } => {
+                    spans.extend(
+                        self.emoji_in(text)
+                            .iter()
+                            .map(|(range, width)| (start + range.start..start + range.end, *width)),
+                    );
+                    start += text.len();
+                }
+                LineFragment::Element { len_utf8, .. } => start += len_utf8,
+            }
+        }
+        spans.into()
+    }
+
+    /// The width of the character at `ix`. The first character of an emoji sequence has the
+    /// width of the whole sequence. `None` inside a sequence, where text is never cut.
+    #[inline(always)]
+    fn width_at(&mut self, ix: usize, c: char, emoji: &[(Range<usize>, Pixels)]) -> Option<Pixels> {
+        match emoji_at(ix, emoji) {
+            None => Some(self.width_for_char(c)),
+            Some((range, width)) => (range.start == ix).then_some(*width),
+        }
+    }
+
     #[inline(always)]
     fn width_for_char(&mut self, c: char) -> Pixels {
         if (c as u32) < 128 {
@@ -583,6 +661,21 @@ impl LineWrapper {
             width
         }
     }
+}
+
+#[inline(always)]
+fn emoji_at(ix: usize, emoji: &[(Range<usize>, Pixels)]) -> Option<&(Range<usize>, Pixels)> {
+    if emoji.is_empty() {
+        return None;
+    }
+    emoji
+        .get(emoji.partition_point(|(range, _)| range.end <= ix))
+        .filter(|(range, _)| range.start <= ix)
+}
+
+/// The end of the character at `ix`, or of the emoji sequence it starts.
+fn end_at(ix: usize, c: char, emoji: &[(Range<usize>, Pixels)]) -> usize {
+    emoji_at(ix, emoji).map_or(ix + c.len_utf8(), |(range, _)| range.end)
 }
 
 fn update_runs_after_truncation(
@@ -768,6 +861,84 @@ mod tests {
         let cx = TestAppContext::build(dispatcher, None);
         let id = cx.text_system().resolve_font(&font(".ZedMono"));
         LineWrapper::new(id, px(16.), cx.text_system().clone())
+    }
+
+    const KEYCAP: &str = "1\u{fe0f}\u{20e3}";
+
+    /// A wrapper that knows one emoji, the keycap 1. The test font gives each of its three
+    /// characters one column of 9.6 px, so the sequence is 28.8 px wide.
+    fn build_emoji_wrapper() -> LineWrapper {
+        let wrapper = build_wrapper();
+        wrapper
+            .text_system
+            .set_emoji_font(&font(".ZedMono"), |text| {
+                text.match_indices(KEYCAP)
+                    .map(|(start, found)| start..start + found.len())
+                    .collect()
+            });
+        wrapper
+    }
+
+    #[test]
+    fn truncation_never_cuts_an_emoji() {
+        let mut wrapper = build_emoji_wrapper();
+        let text = format!("ab{KEYCAP}cd{KEYCAP}ef");
+        let runs = generate_test_runs(&[text.len()]);
+        for from in [TruncateFrom::Start, TruncateFrom::End, TruncateFrom::Middle] {
+            for width in 1..160 {
+                let (cut, cut_runs) =
+                    wrapper.truncate_line(text.clone().into(), px(width as f32), "…", &runs, from);
+                let rest = cut.replace(KEYCAP, "");
+                assert!(
+                    !rest.contains(['1', '\u{fe0f}', '\u{20e3}']),
+                    "{from:?} at {width}: {cut:?}"
+                );
+                assert_eq!(
+                    cut_runs.iter().map(|run| run.len).sum::<usize>(),
+                    cut.len(),
+                    "{from:?} at {width}"
+                );
+            }
+        }
+        for width in 1..160 {
+            let (cut, _) = wrapper.truncate_wrapped_line(
+                text.clone().into(),
+                px(width as f32),
+                2,
+                "…",
+                &runs,
+                TruncateFrom::End,
+            );
+            let rest = cut.replace(KEYCAP, "");
+            assert!(
+                !rest.contains(['1', '\u{fe0f}', '\u{20e3}']),
+                "two lines at {width}: {cut:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lines_never_break_inside_an_emoji() {
+        let mut wrapper = build_emoji_wrapper();
+        let text = format!("ab{KEYCAP}cd {KEYCAP}ef");
+        let inside = |ix: usize| {
+            text.match_indices(KEYCAP)
+                .any(|(start, found)| start < ix && ix < start + found.len())
+        };
+        for width in 30..160 {
+            let breaks: Vec<_> = wrapper
+                .wrap_line(
+                    &[
+                        LineFragment::text(&text[..2]),
+                        LineFragment::text(&text[2..]),
+                    ],
+                    px(width as f32),
+                    IndentAdjustment::NoIndent,
+                )
+                .map(|boundary| boundary.ix)
+                .collect();
+            assert!(!breaks.iter().any(|&ix| inside(ix)), "{width}: {breaks:?}");
+        }
     }
 
     fn generate_test_runs(input_run_len: &[usize]) -> Vec<TextRun> {

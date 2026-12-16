@@ -45,10 +45,10 @@ pub fn short_error<E: std::fmt::Display + 'static>(error: &E) -> String {
 }
 
 pub fn truncated(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
+    let kept = teams_core::first_chars(text, limit);
+    if kept.len() == text.len() {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(limit).collect();
     format!("{}...", kept.trim_end())
 }
 

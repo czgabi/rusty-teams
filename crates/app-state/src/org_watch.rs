@@ -292,7 +292,7 @@ fn org_message(
         .unwrap_or_default()
         .to_owned();
     let text = store::plain_text(message["content"].as_str().unwrap_or_default());
-    let preview: String = text.trim().chars().take(PREVIEW_CHARS).collect();
+    let preview: String = teams_core::first_chars(text.trim(), PREVIEW_CHARS).to_owned();
     if preview.is_empty() {
         return None;
     }

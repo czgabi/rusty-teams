@@ -1,9 +1,12 @@
+mod emoji_font;
 mod font_fallbacks;
 mod font_features;
 mod line;
 mod line_layout;
 mod line_wrapper;
 
+pub use emoji_font::FindEmoji;
+pub(crate) use emoji_font::{EmojiFont, may_hold_emoji};
 pub use font_fallbacks::*;
 pub use font_features::*;
 pub use line::*;
@@ -31,7 +34,7 @@ use std::{
     hash::{Hash, Hasher},
     ops::{Deref, DerefMut, Range},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -236,6 +239,7 @@ pub struct TextSystem {
     font_runs_pool: Mutex<Vec<Vec<FontRun>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
     font_generation: Arc<AtomicUsize>,
+    emoji_font: Arc<OnceLock<EmojiFont>>,
     missing_glyph_reporter: Arc<MissingGlyphReporter>,
     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
 }
@@ -266,6 +270,7 @@ impl TextSystem {
                 font("Arial"), // macOS, Windows
             ],
             font_generation: Arc::default(),
+            emoji_font: Arc::default(),
             missing_glyph_reporter: Arc::new(MissingGlyphReporter {
                 generation: missing_glyph_generation.clone(),
                 sender,
@@ -298,6 +303,21 @@ impl TextSystem {
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    /// Shapes every emoji that `find` reports with `font`, in all text. The first call counts;
+    /// call it after [`Self::add_fonts`]. Does nothing when the font is not installed.
+    pub fn set_emoji_font(&self, font: &Font, find: FindEmoji) {
+        let font_id = match self.font_id(font) {
+            Ok(font_id) => font_id,
+            Err(error) => {
+                log::warn!("emoji keep the system's font fallback: {error:#}");
+                return;
+            }
+        };
+        if self.emoji_font.set(EmojiFont { font_id, find }).is_ok() {
+            self.font_generation.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Takes the receiver for missing-glyph reports.
@@ -458,6 +478,27 @@ impl TextSystem {
             .width
     }
 
+    /// The emoji in `text` with their shaped widths. Empty without an emoji font.
+    fn emoji_spans(&self, text: &str, font_size: Pixels) -> Vec<(Range<usize>, Pixels)> {
+        let Some(emoji_font) = self.emoji_font.get() else {
+            return Vec::new();
+        };
+        emoji_font
+            .ranges(text)
+            .into_iter()
+            .map(|range| {
+                let run = FontRun {
+                    len: range.len(),
+                    font_id: emoji_font.font_id,
+                };
+                let layout =
+                    self.platform_text_system
+                        .layout_line(&text[range.clone()], font_size, &[run]);
+                (range, layout.width)
+            })
+            .collect()
+    }
+
     /// Returns the width of an `em`.
     ///
     /// Uses the width of the `m` character in the given font and size.
@@ -612,6 +653,7 @@ impl WindowTextSystem {
             line_layout_cache: LineLayoutCache::new(
                 text_system.platform_text_system.clone(),
                 text_system.font_generation.clone(),
+                text_system.emoji_font.clone(),
             ),
             text_system,
         }

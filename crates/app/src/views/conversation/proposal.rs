@@ -31,7 +31,7 @@ impl ConversationView {
             .as_deref()
             .and_then(|message_id| self.reply_target(message_id, cx))
             .map(|(_, preview)| {
-                let excerpt: String = preview.excerpt.chars().take(QUOTE_CHARS).collect();
+                let excerpt = teams_core::first_chars(&preview.excerpt, QUOTE_CHARS);
                 format!("{}: {excerpt}", preview.author)
             });
         let view = cx.entity();
