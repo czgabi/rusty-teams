@@ -485,9 +485,20 @@ mod tests {
 
     #[test]
     fn an_unmute_before_the_call_loop_is_seen_but_not_after_audio_was_switched_off() {
-        let (_handle, mut control) = call_channel();
+        let unmute = || CallCommand::Mute(crate::mute::MuteCommand::Unmute);
+        let (handle, mut control) = call_channel();
         assert!(!control.unmute_waits());
-        control.defer(CallCommand::Mute(crate::mute::MuteCommand::Unmute));
+        // The join dialog sends it right after the call starts, so it can still be in the channel.
+        let _ = handle.commands.send(unmute());
+        assert!(control.unmute_waits());
+        assert_eq!(control.try_recv_command(), Some(unmute()));
+        control.defer(unmute());
+        assert!(control.unmute_waits());
+        let _ = handle
+            .commands
+            .send(CallCommand::Mute(crate::mute::MuteCommand::Mute));
+        assert!(!control.unmute_waits(), "muted again before the call loop");
+        let _ = handle.commands.send(unmute());
         assert!(control.unmute_waits());
         control.defer(CallCommand::DisableAudio);
         assert!(!control.unmute_waits());
@@ -621,57 +632,6 @@ mod tests {
         handle.commands.send(CallCommand::Hangup).unwrap();
         assert!(control.silence_waits(false));
         assert!(matches!(control.take_background(), Err(Error::Cancelled)));
-    }
-
-    #[test]
-    fn an_unmute_before_the_call_loop_is_seen_but_not_after_audio_was_switched_off() {
-        let unmute = || CallCommand::Mute(crate::mute::MuteCommand::Unmute);
-        let (handle, mut control) = call_channel();
-        assert!(!control.unmute_waits());
-        // The join dialog sends it right after the call starts, so it can still be in the channel.
-        let _ = handle.commands.send(unmute());
-        assert!(control.unmute_waits());
-        assert_eq!(control.try_recv_command(), Some(unmute()));
-        control.defer(unmute());
-        assert!(control.unmute_waits());
-        let _ = handle
-            .commands
-            .send(CallCommand::Mute(crate::mute::MuteCommand::Mute));
-        assert!(!control.unmute_waits(), "muted again before the call loop");
-        let _ = handle.commands.send(unmute());
-        assert!(control.unmute_waits());
-        control.defer(CallCommand::DisableAudio);
-        assert!(!control.unmute_waits());
-    }
-
-    #[tokio::test]
-    async fn a_waiting_mute_hold_or_hangup_silences_before_the_call_loop_sees_it() {
-        use crate::mute::MuteCommand;
-        let (handle, mut control) = call_channel();
-        assert!(!control.silence_waits(false));
-        assert!(control.silence_waits(true));
-        let _ = handle.commands.send(CallCommand::Mute(MuteCommand::Mute));
-        assert!(control.silence_waits(false));
-        let _ = handle.commands.send(CallCommand::Mute(MuteCommand::Unmute));
-        assert!(!control.silence_waits(false));
-        let _ = handle.commands.send(CallCommand::Hold(true));
-        assert!(control.silence_waits(false));
-        // What the call loop puts off itself still runs before the commands that were looked at.
-        control.defer(CallCommand::SetCamera(true));
-        assert!(matches!(
-            control.try_recv_command(),
-            Some(CallCommand::SetCamera(true))
-        ));
-        assert!(matches!(
-            control.try_recv_command(),
-            Some(CallCommand::Mute(MuteCommand::Mute))
-        ));
-        let (handle, mut control) = call_channel();
-        let _ = handle.commands.send(CallCommand::Hangup);
-        assert!(control.silence_waits(false));
-        // Looking at the hangup must not hide it from a step that a hangup cancels.
-        let step = control.until_hangup(std::future::pending::<()>()).await;
-        assert!(matches!(step, Err(Error::Cancelled)));
     }
 
     #[tokio::test]
