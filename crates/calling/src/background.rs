@@ -163,10 +163,15 @@ async fn fetch_once(session: &Session, url: &str, path: PathBuf) -> Result<PathB
         std::fs::create_dir_all(parent)
             .map_err(|error| Error::Webrtc(format!("background cache: {error}")))?;
     }
-    let partial = path.with_extension("part");
-    std::fs::write(&partial, bytes)
-        .and_then(|()| std::fs::rename(&partial, &path))
-        .map_err(|error| Error::Webrtc(format!("background cache: {error}")))?;
+    // Two loaded orgs can fetch the same picture at once, each into its own file.
+    let partial = path.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+    let saved = std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, &path));
+    if let Err(error) = saved {
+        let _ = std::fs::remove_file(&partial);
+        if !path.exists() {
+            return Err(Error::Webrtc(format!("background cache: {error}")));
+        }
+    }
     Ok(path)
 }
 

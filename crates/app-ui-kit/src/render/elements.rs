@@ -840,12 +840,17 @@ fn column_widths(
 /// a space, and before any other character but a space, never before the first character that
 /// is not a space, never right after a no-break space, a narrow no-break space or a
 /// non-breaking hyphen. So `-` and no-break spaces stay inside a word, a break comes before
-/// `/`, `?` and each CJK character, and the spaces after a word count with it. Rounded up by a
+/// `/`, `?` and each CJK character, and the spaces after a word count with it. A flag,
+/// which Windows draws as two letters, stays whole. Rounded up by a
 /// pixel so a measured line never wraps by a rounding error.
 fn line_and_word_width(advances: &[(char, f32)]) -> (f32, f32) {
     let (mut line, mut piece, mut longest_line, mut longest_piece) = (0., 0., 0f32, 0f32);
     let (mut previous, mut started) = ('\n', false);
+    let mut in_flag = false;
     for &(ch, advance) in advances {
+        let flag_letter = ('\u{1f1e6}'..='\u{1f1ff}').contains(&ch);
+        let ends_flag = flag_letter && in_flag;
+        in_flag = flag_letter && !in_flag;
         if ch == '\n' {
             longest_line = longest_line.max(line);
             longest_piece = longest_piece.max(piece);
@@ -855,6 +860,7 @@ fn line_and_word_width(advances: &[(char, f32)]) -> (f32, f32) {
         line += advance;
         let breaks = started
             && ch != ' '
+            && !ends_flag
             && ((!is_word_char(ch) && !is_glue_char(previous)) || previous == ' ');
         if breaks {
             longest_piece = longest_piece.max(piece);
@@ -1427,6 +1433,12 @@ mod tests {
         assert_eq!(line_and_word_width(&tens("ab cd?")).1, 31.);
         assert_eq!(line_and_word_width(&tens("好world")).1, 61.);
         assert_eq!(line_and_word_width(&tens("ab (cd)")).1, 41.);
+        // Both letters of a flag, which some fonts draw as two glyphs.
+        assert_eq!(line_and_word_width(&tens("\u{1f1e8}\u{1f1ed}")).1, 21.);
+        assert_eq!(
+            line_and_word_width(&tens("\u{1f1e8}\u{1f1ed}".repeat(2).as_str())).1,
+            21.
+        );
         assert_eq!(line_and_word_width(&[]), (0., 0.));
     }
 

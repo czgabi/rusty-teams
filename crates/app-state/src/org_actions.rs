@@ -20,6 +20,8 @@ pub enum OrgRequest {
     HangUpElsewhere,
     /// A device, the background or another call setting changed; every org shares them.
     CallSettingsChanged { background: bool },
+    /// The selected background picture arrived in the cache every org shares.
+    BackgroundDownloaded,
 }
 
 impl AppState {

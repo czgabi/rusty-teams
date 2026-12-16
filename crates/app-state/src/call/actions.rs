@@ -1007,7 +1007,8 @@ impl AppState {
     }
 
     /// A held call can get its camera back, so it follows the choice too.
-    fn send_background(&self, choice: calling::BackgroundChoice) {
+    fn send_background(&mut self, choice: calling::BackgroundChoice) {
+        self.call_backgrounds.calls_wait = choice == calling::BackgroundChoice::Pending;
         for call in self.call.iter().chain(&self.held_call) {
             send_to(call, CallCommand::SetBackground(choice.clone()));
         }
@@ -1092,6 +1093,7 @@ impl AppState {
         }
         self.send_call_command(CallCommand::SelectCamera(choice));
         self.tell_other_orgs(false, cx);
+        cx.notify();
     }
 
     /// A camera saved as a list index ("1") is saved again as the stable key
@@ -1184,6 +1186,7 @@ impl AppState {
         self.call_input = choice.clone();
         self.send_call_command(CallCommand::SelectInput(choice));
         self.tell_other_orgs(false, cx);
+        cx.notify();
     }
 
     pub fn select_call_output(&mut self, choice: DeviceChoice, cx: &mut Context<Self>) {
@@ -1192,6 +1195,7 @@ impl AppState {
         apply_sound_output(&choice);
         self.send_call_command(CallCommand::SelectOutput(choice));
         self.tell_other_orgs(false, cx);
+        cx.notify();
     }
 
     pub fn show_call(&mut self, viewing: bool, cx: &mut Context<Self>) {
@@ -1497,15 +1501,14 @@ impl AppState {
                 if state.call_background != BackgroundPick::Default(id) {
                     return;
                 }
+                if path.is_some() {
+                    // The org that holds the call or the join window can wait for it as well.
+                    cx.emit(AppEvent::Org(
+                        crate::org_actions::OrgRequest::BackgroundDownloaded,
+                    ));
+                }
                 // Another org can have fetched the same picture first, which fails this download.
-                let choice = path
-                    .map(calling::BackgroundChoice::Image)
-                    .or_else(|| state.call_backgrounds.choice_for(&state.call_background));
-                if let Some(choice) = choice {
-                    state.send_background(choice);
-                    // The camera previews in settings and before joining wait for the picture too.
-                    cx.notify();
-                } else {
+                if !state.show_downloaded_background(cx) {
                     state.raise_notice(
                         app_base::ui_locale::tr(calling::notices::BACKGROUND_IMAGE_FAILED_NOTICE),
                         None,
@@ -1516,6 +1519,20 @@ impl AppState {
             .ok();
         })
         .detach();
+    }
+
+    /// Uncovers the camera of a waiting call once the selected picture is in the shared cache,
+    /// whichever org downloaded it. `false` while it is missing.
+    pub fn show_downloaded_background(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(choice) = self.call_backgrounds.choice_for(&self.call_background) else {
+            return false;
+        };
+        if self.call_backgrounds.calls_wait {
+            self.send_background(choice);
+        }
+        // The camera previews in settings and before joining wait for the picture too.
+        cx.notify();
+        true
     }
 
     fn refresh_call_backgrounds(&mut self, cx: &mut Context<Self>) {
@@ -3006,6 +3023,46 @@ mod tests {
             control.try_recv_command(),
             Some(CallCommand::SetBackground(BackgroundChoice::Pending))
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_picture_another_org_downloaded_uncovers_the_waiting_camera_once(cx: &mut TestAppContext) {
+        let (app, mut control) = app_with_commands(cx, live_meeting(false), None);
+        let directory =
+            std::env::temp_dir().join(format!("teams-background-{}", uuid::Uuid::new_v4()));
+        let image = calling::DefaultBackground {
+            id: "office_01".into(),
+            name: "Office".into(),
+            image_url: "https://example.invalid/office_01.png".into(),
+            thumbnail_url: "https://example.invalid/office_01_thumb.png".into(),
+        };
+        let path = calling::BackgroundCache::new(directory.clone()).image_path(&image);
+        let shown = |cx: &mut TestAppContext| {
+            cx.update(|cx| app.update(cx, |state, cx| state.show_downloaded_background(cx)))
+        };
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.call_backgrounds.cache = calling::BackgroundCache::new(directory.clone());
+                state.call_backgrounds.images = vec![image.clone()];
+                state.set_call_background(BackgroundPick::Default(image.id.clone()), cx)
+            })
+        });
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SetBackground(BackgroundChoice::Pending))
+        );
+        assert!(!shown(cx));
+        assert_eq!(control.try_recv_command(), None, "still covered");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"picture").unwrap();
+        assert!(shown(cx));
+        assert_eq!(
+            control.try_recv_command(),
+            Some(CallCommand::SetBackground(BackgroundChoice::Image(path)))
+        );
+        assert!(shown(cx));
+        assert_eq!(control.try_recv_command(), None, "sent once");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[gpui_kit::test]

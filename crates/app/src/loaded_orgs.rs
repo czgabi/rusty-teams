@@ -176,6 +176,13 @@ impl LoadedOrgs {
                     other.update(cx, |state, cx| state.adopt_call_settings(*background, cx));
                 }
             }
+            AppEvent::Org(OrgRequest::BackgroundDownloaded) => {
+                for other in self.states().into_iter().filter(|other| *other != state) {
+                    other.update(cx, |state, cx| {
+                        state.show_downloaded_background(cx);
+                    });
+                }
+            }
             AppEvent::Status | AppEvent::OrgMessage(_) if state == self.home => {
                 self.share_account_orgs(cx);
                 self.start_waiting(cx);

@@ -458,7 +458,7 @@ pub fn unique_theme_name(
     themes: &[CustomTheme],
     taken: impl Fn(&str) -> bool,
 ) -> String {
-    let cut = |text: &str, room: usize| text.chars().take(room).collect::<String>();
+    let cut = |text: &str, room: usize| teams_core::first_chars(text, room).to_owned();
     let free = |name: &str| find_custom(themes, name).is_none() && !taken(name);
     let first = cut(base.trim(), THEME_NAME_MAX);
     if free(&first) {
@@ -829,6 +829,12 @@ mod tests {
         });
         assert_eq!(long.chars().count(), THEME_NAME_MAX);
         assert!(long.ends_with(" 2"));
+        let face = "\u{1f469}\u{200d}\u{1f4bb}";
+        let base = "x".repeat(THEME_NAME_MAX - 1);
+        assert_eq!(
+            unique_theme_name(&format!("{base}{face}"), &[], |_| false),
+            base
+        );
     }
 
     #[test]

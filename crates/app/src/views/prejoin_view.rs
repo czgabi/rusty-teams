@@ -44,6 +44,7 @@ pub struct PrejoinView {
     input: DeviceChoice,
     output: DeviceChoice,
     applied_quality: calling::VideoQuality,
+    applied_effects: calling::CameraEffects,
     tick: u32,
     _subscription: Subscription,
     _release: Subscription,
@@ -97,11 +98,13 @@ impl PrejoinView {
         let subscription = cx.observe(&app, |view, _, cx| {
             view.sync_background(cx);
             view.sync_quality(cx);
+            view.sync_devices(cx);
         });
         let release = cx.on_release(|view, cx| view.preview.stop(cx));
         let (preview, mut updates) = CameraPreview::new();
         let state = app.read(cx);
-        preview.set_effects(state.call_effects);
+        let applied_effects = state.call_effects;
+        preview.set_effects(applied_effects);
         let demo = state.mode.demo;
         let mut options = state.join_options.clone();
         options.camera_on = options.camera_on && !state.mode.read_only;
@@ -123,6 +126,7 @@ impl PrejoinView {
             input,
             output,
             applied_quality,
+            applied_effects,
             tick: 0,
             _subscription: subscription,
             _release: release,
@@ -234,6 +238,29 @@ impl PrejoinView {
         }
         self.applied_quality = quality;
         self.restart_preview(cx);
+        cx.notify();
+    }
+
+    /// The settings window, also one of another org, can change the devices while this is open.
+    fn sync_devices(&mut self, cx: &mut Context<Self>) {
+        let state = self.app.read(cx);
+        let effects = state.call_effects;
+        let camera_changed = self.camera != state.call_camera;
+        if !camera_changed
+            && self.input == state.call_input
+            && self.output == state.call_output
+            && self.applied_effects == effects
+        {
+            return;
+        }
+        self.camera = state.call_camera.clone();
+        self.input = state.call_input.clone();
+        self.output = state.call_output.clone();
+        self.applied_effects = effects;
+        self.preview.set_effects(effects);
+        if camera_changed {
+            self.restart_preview(cx);
+        }
         cx.notify();
     }
 

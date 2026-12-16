@@ -96,6 +96,8 @@ pub struct BackgroundLibrary {
     pub customs: Vec<PathBuf>,
     pub refreshing: bool,
     pub selection_revision: u64,
+    /// The calls cover the camera until the selected picture is here.
+    pub calls_wait: bool,
     downloading: HashSet<String>,
     failed: HashSet<String>,
 }
@@ -110,6 +112,7 @@ impl BackgroundLibrary {
             customs: Vec::new(),
             refreshing: false,
             selection_revision: 0,
+            calls_wait: false,
             downloading: HashSet::new(),
             failed: HashSet::new(),
         }
