@@ -165,10 +165,51 @@ impl AgentRun {
         }
     }
 
+    /// What a failed run needs from the user when its CLI refused the account: short label and full text.
+    pub fn account_problem(&self) -> Option<(String, String)> {
+        let RunState::Failed { message, log } = &self.state else {
+            return None;
+        };
+        let text = std::iter::once(message)
+            .chain(log)
+            .map(|line| line.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let kind = if [
+            "credit balance is too low",
+            "insufficient credit",
+            "insufficient_quota",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle))
+        {
+            "credit"
+        } else if [
+            "not logged in",
+            "run /login",
+            "invalid api key",
+            "token has expired",
+            "authentication_error",
+        ]
+        .iter()
+        .any(|needle| text.contains(needle))
+        {
+            "sign_in"
+        } else {
+            return None;
+        };
+        Some((
+            tr(&format!("agent_run.{kind}_short")),
+            tr(&format!("agent_run.{kind}_help")),
+        ))
+    }
+
     pub fn layout_key(&self) -> (usize, bool) {
         let rows = match (&self.state, self.expanded) {
             (_, false) => 0,
-            (RunState::Failed { .. }, true) => self.log_lines().len().max(1),
+            (RunState::Failed { .. }, true) => {
+                self.log_lines().len().max(1) + usize::from(self.account_problem().is_some())
+            }
             (_, true) => self.visible_steps().len().max(1),
         };
         (rows, self.is_running())
@@ -2637,6 +2678,29 @@ pub(super) mod tests {
             let reloaded = cx.new(|cx| AgentRuns::new(app.clone(), cx));
             reloaded.read(cx).get(run_id).unwrap().clone()
         })
+    }
+
+    #[test]
+    fn a_refused_account_names_the_fix() {
+        let failed = |message: &str, log: &[&str]| {
+            let mut run = finished_run(1);
+            run.state = RunState::Failed {
+                message: message.to_owned(),
+                log: log.iter().map(|line| (*line).to_owned()).collect(),
+            };
+            run
+        };
+        let short = |run: &AgentRun| run.account_problem().map(|(short, _)| short);
+        assert_eq!(
+            short(&failed("claude exited 1", &["Credit balance is too low"])),
+            Some("No credit on the agent's API account".to_owned())
+        );
+        assert_eq!(
+            short(&failed("claude exited 1: Not logged in", &[])),
+            Some("The agent is not signed in".to_owned())
+        );
+        assert_eq!(short(&failed("claude exited 2", &["disk full"])), None);
+        assert_eq!(short(&finished_run(1)), None);
     }
 
     fn assert_interrupted(run: &AgentRun) {
