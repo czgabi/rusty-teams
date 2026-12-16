@@ -39,6 +39,7 @@ const FOCUS_BORDER: f32 = 2.;
 const FOCUS_AVATAR: f32 = 140.;
 const CHIP_HEIGHT: f32 = 24.;
 const MORE_SIZE: f32 = 28.;
+pub const TILE_MORE_TAG: &str = "call-tile/more";
 const NAME_LIMIT: usize = 32;
 
 fn dark_text() -> Hsla {
@@ -424,6 +425,7 @@ fn more_overlay(
         .right(px(8.))
         .opacity(0.)
         .group_hover(group, |more| more.opacity(1.))
+        .debug_selector(|| TILE_MORE_TAG.into())
         .child(
             Button::new(SharedString::from(format!("call-tile-more-{mri}")))
                 .icon(IconName::Ellipsis)
@@ -431,8 +433,8 @@ fn more_overlay(
                 .xsmall()
                 .size(px(MORE_SIZE))
                 .rounded_full()
-                .bg(black().opacity(0.55))
-                .text_color(theme::white())
+                .bg(theme::popup())
+                .text_color(theme::text())
                 .tooltip(tr("calls.organizer.more"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
                     tile_menu(popup, &app, &model, &mri_owned, &name, own)
