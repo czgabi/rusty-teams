@@ -67,6 +67,7 @@ pub(super) const DISABLED_OPACITY: f32 = 0.4;
 const TILE_RADIUS: f32 = 12.;
 const NAME_PLATE_BACKGROUND: f32 = 0.6;
 const COMPACT_PLATE_BELOW: f32 = 200.;
+const TILE_MUTED_TAG: &str = "call-tile/muted";
 pub const CHAT_PANEL_TAG: &str = "shell/islands/main/call-chat-panel";
 pub(super) const BANNER_HEIGHT: f32 = 40.;
 const SHARE_MENU_MAX_HEIGHT: f32 = 460.;
@@ -314,18 +315,13 @@ fn speaking_ring(avatar: AnyElement, speaking: bool) -> Div {
         .child(avatar)
 }
 
-fn mute_badge() -> Div {
+/// The muted mark sits beside the name, as on the focused stage, so the
+/// top-right corner stays free for the tile's "..." button.
+fn mute_mark(size: f32) -> Div {
     div()
-        .absolute()
-        .top(px(8.))
-        .right(px(8.))
-        .size(px(24.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(theme::red())
-        .child(icon(IconName::MicOff, 14., theme::white()))
+        .flex_none()
+        .debug_selector(|| TILE_MUTED_TAG.into())
+        .child(icon(IconName::MicOff, size, theme::red()))
 }
 
 struct NamePlate {
@@ -359,16 +355,16 @@ fn name_plate_metrics(size: TileSize) -> NamePlate {
     }
 }
 
-fn name_plate(size: TileSize, name: &str) -> Div {
+fn name_plate(size: TileSize, name: &str, muted: bool) -> Div {
     let plate = name_plate_metrics(size);
-    div()
+    h_flex()
         .absolute()
         .left(px(plate.inset))
         .bottom(px(plate.inset))
         .max_w(px(((size.width - 3. * plate.inset)
             * plate.max_width_share)
             .max(0.)))
-        .truncate()
+        .gap(px(4.))
         .px(px(plate.padding_x))
         .py(px(plate.padding_y))
         .rounded(theme::radius(plate.radius))
@@ -376,7 +372,10 @@ fn name_plate(size: TileSize, name: &str) -> Div {
         .text_size(px(plate.text_size))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::white())
-        .child(name.to_owned())
+        .child(div().min_w_0().truncate().child(name.to_owned()))
+        .when(muted, |plate_row| {
+            plate_row.child(mute_mark(plate.text_size + 2.))
+        })
 }
 
 /// Wider than any tile.
@@ -423,8 +422,7 @@ fn video_tile(
                 })
                 .rounded(theme::radius(TILE_RADIUS)),
         )
-        .child(name_plate(size, name))
-        .when(muted, |tile| tile.child(mute_badge()))
+        .child(name_plate(size, name, muted))
         .children(tile_overlays(extras))
 }
 
@@ -437,7 +435,6 @@ fn tile(
     caption: Option<AnyElement>,
     extras: &TileExtras,
 ) -> Div {
-    let badge = mute_badge();
     v_flex()
         .relative()
         .w(px(size.width))
@@ -454,16 +451,16 @@ fn tile(
                 .gap(px(2.))
                 .max_w(px(size.width - 16.))
                 .child(
-                    div()
+                    h_flex()
                         .max_w_full()
-                        .truncate()
+                        .gap(px(4.))
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(name.to_owned()),
+                        .child(div().min_w_0().truncate().child(name.to_owned()))
+                        .when(muted, |row| row.child(mute_mark(16.))),
                 )
                 .children(caption),
         )
-        .when(muted, |tile| tile.child(badge))
         .children(tile_overlays(extras))
 }
 
@@ -2009,6 +2006,75 @@ mod tests {
                     size(px(tile.width - 4.), px(tile.height - 4.)),
                     "{width}x{height}"
                 );
+            }
+        }
+    }
+
+    /// The "..." button and the muted mark both sat in the top-right corner
+    /// and covered each other, in every tile size.
+    #[gpui_kit::test]
+    fn the_more_button_stays_clear_of_the_muted_mark(cx: &mut TestAppContext) {
+        use gpui_kit::{IntoElement as _, Styled as _};
+        use gpui_kit::{div, point, px, size};
+
+        use super::super::call_organizer::{TILE_MORE_TAG, with_tile_menu};
+        use super::{CallModel, TILE_MUTED_TAG};
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::apply);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store, Mode::default())));
+        let model = CallModel::meeting("Standup", false);
+        let window = cx.add_empty_window();
+        let name = "Guest with a name long enough to fill the plate";
+        for width in [160., 216., 480., 960.] {
+            let tile_size = TileSize::sixteen_by_nine(width);
+            for video in [false, true] {
+                window.draw(point(px(0.), px(0.)), size(px(1200.), px(800.)), |_, _| {
+                    let tile = if video {
+                        let picture = image::RgbaImage::new(16, 9);
+                        let image =
+                            Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(picture)]));
+                        super::video_tile(tile_size, image, name, false, true, &Default::default())
+                    } else {
+                        let avatar = div().size(px(tile_size.avatar)).into_any_element();
+                        super::tile(
+                            tile_size,
+                            avatar,
+                            name,
+                            false,
+                            true,
+                            None,
+                            &Default::default(),
+                        )
+                    };
+                    with_tile_menu(
+                        &app,
+                        &model,
+                        "8:orgid:guard",
+                        name,
+                        false,
+                        tile.into_any_element(),
+                    )
+                });
+                let at = format!("{width} video {video}");
+                let more = window
+                    .debug_bounds(TILE_MORE_TAG)
+                    .expect("more button drawn");
+                let muted = window
+                    .debug_bounds(TILE_MUTED_TAG)
+                    .expect("muted mark drawn");
+                assert!(!more.intersects(&muted), "{at}: {more:?} covers {muted:?}");
+                for (part, bounds) in [("more", more), ("muted", muted)] {
+                    let corner = bounds.bottom_right();
+                    assert!(
+                        bounds.origin.x >= px(0.)
+                            && bounds.origin.y >= px(0.)
+                            && corner.x <= px(tile_size.width)
+                            && corner.y <= px(tile_size.height),
+                        "{at}: {part} {bounds:?} leaves the {tile_size:?} tile"
+                    );
+                }
             }
         }
     }
