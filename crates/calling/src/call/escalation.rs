@@ -833,7 +833,12 @@ pub(super) fn finish_share_answer(
     if !from_mixer && let Some(notice) = stop_removed_share(video) {
         return Some(notice);
     }
-    let notice = if *change == Change::Share(true) && !from_mixer && !video.share_sending() {
+    let refused = *change == Change::Share(true)
+        && !from_mixer
+        // Else it was stopped meanwhile.
+        && video.share_live()
+        && !video.share_sending();
+    let notice = if refused {
         SHARE_REFUSED_NOTICE.into()
     } else if let Err(error) = video.apply_pending_share_parameters() {
         timeline.record("share parameters failed", error.to_string());
@@ -857,12 +862,16 @@ pub(super) fn undo_change(change: Change, local_video: &mut LocalVideo, control:
         }
         Change::Camera(false) => control.send(CallUpdate::Camera(false)),
         Change::Share(true) => {
+            let was_live = local_video.share_live();
             stop_unanswered_share(local_video);
             clear_share(control);
-            control.send(CallUpdate::Notice(notice_with_detail(
-                SHARING_START_NOTICE,
-                "",
-            )));
+            // Else the user stopped it meanwhile.
+            if was_live {
+                control.send(CallUpdate::Notice(notice_with_detail(
+                    SHARING_START_NOTICE,
+                    "",
+                )));
+            }
         }
         Change::Share(false) | Change::IceRestart => {}
         Change::Hold { .. } | Change::Resume => {

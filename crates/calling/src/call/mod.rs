@@ -603,6 +603,9 @@ async fn drive(
             setup::DriveStep::Next => continue,
             setup::DriveStep::Stay => {}
         }
+        // The new peer connection may have ended the share.
+        mic_start::stop_leftover_share_sound(&mut session, options, live, control, timeline);
+        commands::offer_waiting_share_stop(&mut session, timeline).await;
         let next_peer_deadline = session.next.as_ref().and_then(|pending| pending.deadline);
         let glare_at = session.glare_resend.as_ref().map(|resend| resend.at);
         let remote_set = session.remote_set;
@@ -615,11 +618,7 @@ async fn drive(
         let outgoing_deadline = session.outgoing_deadline;
         let keep_alive_at = session.keep_alive_at;
         let share_carry_at = session.share_carry.deadline();
-        let restart_ready = session.restart_requested
-            && session.same_peer.is_none()
-            && session.next.is_none()
-            && session.glare_resend.is_none()
-            && reconnect_deadline.is_some_and(|end| end > Instant::now());
+        let restart_ready = session.restart_ready();
         let hold_ready =
             session.hold_queued && session.remote_set && !session.renegotiates() && !restart_ready;
         let hold_wanted = session.hold_wanted;
@@ -1629,6 +1628,25 @@ mod tests {
         assert!(video.sharing());
         assert!(software_wanted(MicSettings::default(), true, &video, None).is_none());
         video.stop_share();
+    }
+
+    #[test]
+    fn a_waiting_share_stop_goes_out_once_nothing_comes_before_it() {
+        use super::commands::{ShareStop, waiting_share_stop};
+        let free = |live, sending| waiting_share_stop(false, false, false, live, sending);
+        assert_eq!(free(false, true), ShareStop::Offer);
+        assert_eq!(free(true, true), ShareStop::Drop, "shared again");
+        assert_eq!(free(false, false), ShareStop::Drop, "already told");
+        for (negotiating, held, restart_due) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert_eq!(
+                waiting_share_stop(negotiating, held, restart_due, false, true),
+                ShareStop::Wait
+            );
+        }
     }
 
     #[test]

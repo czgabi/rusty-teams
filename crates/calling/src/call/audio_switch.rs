@@ -232,6 +232,14 @@ pub(super) fn software_wanted(
     )
 }
 
+/// Computer sound runs although its share is gone, as when the offer for the share failed.
+pub(super) fn sound_outlived_share(
+    running: Option<SoftwareAudioPlan>,
+    local_video: &LocalVideo,
+) -> bool {
+    running.is_some_and(|plan| plan.computer_sound) && !local_video.share_live()
+}
+
 pub(super) fn restore_device_track(
     factory: &PeerConnectionFactory,
     input: &DeviceChoice,

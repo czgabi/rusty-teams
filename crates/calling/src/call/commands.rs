@@ -48,6 +48,71 @@ pub(super) async fn offer_share_stop(s: &mut DriveState, timeline: &Timeline) {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ShareStop {
+    Wait,
+    Drop,
+    Offer,
+}
+
+/// What becomes of a share stop the far side has not heard about.
+pub(super) fn waiting_share_stop(
+    negotiating: bool,
+    held: bool,
+    restart_due: bool,
+    live: bool,
+    sending: bool,
+) -> ShareStop {
+    // The offer that resumes a held call says it as well.
+    if negotiating || held || restart_due {
+        ShareStop::Wait
+    } else if live || !sending {
+        ShareStop::Drop
+    } else {
+        ShareStop::Offer
+    }
+}
+
+/// Tells the far side about a share that ended while another change was running.
+pub(super) async fn offer_waiting_share_stop(s: &mut DriveState, timeline: &Timeline) {
+    if !s.share_stop_waits {
+        return;
+    }
+    let step = waiting_share_stop(
+        s.renegotiates(),
+        s.on_hold(),
+        s.restart_ready(),
+        s.local_video.share_live(),
+        s.local_video.share_sending(),
+    );
+    if step == ShareStop::Wait {
+        return;
+    }
+    s.share_stop_waits = false;
+    if step == ShareStop::Drop {
+        return;
+    }
+    if s.layout == Layout::OneToOne && s.negotiator.path() == MediaPath::Direct {
+        offer_share_stop(s, timeline).await;
+    } else {
+        tell_mixer_share(s, timeline);
+    }
+}
+
+/// `was_live`: the new share was to replace a running one, whose capture is gone by now.
+fn share_start_failed(s: &mut DriveState, error: Error, was_live: bool, control: &CallControl) {
+    control.send(CallUpdate::Notice(notice_with_detail(
+        SHARING_START_NOTICE,
+        error,
+    )));
+    if !was_live || s.local_video.share_live() {
+        return;
+    }
+    s.local_video.stop_share();
+    clear_share(control);
+    s.share_stop_waits = true;
+}
+
 /// Tells the far side about a camera that went off while another change was running.
 pub(super) fn offer_waiting_camera_off(s: &mut DriveState, control: &mut CallControl) {
     let changing = s.same_peer.is_some() || s.glare_resend.is_some() || s.next.is_some();
@@ -591,13 +656,39 @@ pub(super) async fn on_command(
             } else if s.next.is_some() {
                 s.share_pending = Some(source);
                 control.send(CallUpdate::Notice(SHARE_QUEUED_NOTICE.into()));
-            } else if direct && s.local_video.share_sending() {
+            } else if direct
+                && s.local_video.share_sending()
+                // The line can still send while the offer that ends its share is on its way.
+                && (s.local_video.share_live()
+                    || (s.same_peer.is_none() && s.glare_resend.is_none()))
+            {
+                let was_live = s.local_video.share_live();
                 match s.local_video.start_share(&source) {
-                    Ok(()) => announce_share(control, &source),
-                    Err(error) => control.send(CallUpdate::Notice(notice_with_detail(
-                        SHARING_START_NOTICE,
-                        error,
-                    ))),
+                    Ok(()) => {
+                        announce_share(control, &source);
+                        sync_software_audio(
+                            &s.factory,
+                            options,
+                            &s.input,
+                            // A mute or hold that still waits counts too.
+                            s.silent() || control.silence_waits(s.muted),
+                            s.remote_audio.clone(),
+                            &s.current.peer,
+                            &s.track,
+                            software_wanted(
+                                s.mic_settings,
+                                s.share_sound_wanted,
+                                &s.local_video,
+                                live.audio.as_ref(),
+                            ),
+                            false,
+                            &mut s.software_audio,
+                            s.mic_settings,
+                            control,
+                            timeline,
+                        );
+                    }
+                    Err(error) => share_start_failed(s, error, was_live, control),
                 }
             } else if direct && (s.same_peer.is_some() || s.glare_resend.is_some()) {
                 if s.local_video.portal_awaiting_start() {
@@ -717,6 +808,7 @@ pub(super) async fn on_command(
                     control.send(CallUpdate::Notice(NOT_CONNECTED_FOR_VIDEO.into()));
                 }
             } else {
+                let was_live = s.local_video.share_live();
                 match s.local_video.start_share(&source) {
                     Ok(()) => {
                         announce_share(control, &source);
@@ -742,10 +834,7 @@ pub(super) async fn on_command(
                             timeline,
                         );
                     }
-                    Err(error) => control.send(CallUpdate::Notice(notice_with_detail(
-                        SHARING_START_NOTICE,
-                        error,
-                    ))),
+                    Err(error) => share_start_failed(s, error, was_live, control),
                 }
             }
             // A pick that neither started nor waits in the queue has no
@@ -803,7 +892,11 @@ pub(super) async fn on_command(
                 && s.local_video.sharing()
                 && (s.same_peer.is_some() || s.glare_resend.is_some())
             {
-                control.send(CallUpdate::Notice(CHANGE_RUNNING_NOTICE.into()));
+                // Also the capture asks for this, once, when its source is gone. The sound ends
+                // on the next pass.
+                s.local_video.stop_share();
+                clear_share(control);
+                s.share_stop_waits = true;
             } else if direct && s.local_video.sharing() {
                 s.local_video.stop_share();
                 clear_share(control);
@@ -852,6 +945,8 @@ pub(super) async fn on_command(
                 );
                 clear_share(control);
                 tell_mixer_share(s, timeline);
+                // A new peer connection on its way was offered with the share.
+                s.share_stop_waits |= s.next.is_some();
             }
         }
         Some(CallCommand::SetShareSound(on)) => {

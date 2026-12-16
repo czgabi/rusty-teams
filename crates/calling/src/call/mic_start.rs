@@ -338,6 +338,7 @@ pub(super) fn settle_microphone(
     use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
     let silent = silence_sent_audio(s, live, control);
     control.urgent().pause_share(s.on_hold());
+    stop_leftover_share_sound(s, options, live, control, timeline);
     let own_capture = own_capture_state(s);
     if own_capture.is_some()
         && live.audio.as_ref().is_some_and(AudioSetup::uses_devices)
@@ -451,6 +452,43 @@ pub(super) fn settle_microphone(
     }
     let own_capture = own_capture_state(s);
     s.mic.report(silent, own_capture, connected, control);
+}
+
+/// A share can end in many places, also by failing to start. Wherever that was, its computer sound
+/// ends with it.
+pub(super) fn stop_leftover_share_sound(
+    s: &mut DriveState,
+    options: &CallOptions,
+    live: &Live,
+    control: &mut CallControl,
+    timeline: &Timeline,
+) {
+    let running = s.software_audio.as_ref().map(|audio| audio.plan);
+    if !sound_outlived_share(running, &s.local_video) {
+        return;
+    }
+    timeline.record("computer sound", "stopped, no share is live");
+    let silent = s.silent() || control.silence_waits(s.muted);
+    sync_software_audio(
+        &s.factory,
+        options,
+        &s.input,
+        silent,
+        s.remote_audio.clone(),
+        &s.current.peer,
+        &s.track,
+        software_wanted(
+            s.mic_settings,
+            s.share_sound_wanted,
+            &s.local_video,
+            live.audio.as_ref(),
+        ),
+        false,
+        &mut s.software_audio,
+        s.mic_settings,
+        control,
+        timeline,
+    );
 }
 
 /// Brings the sent audio in line with mute and hold, commands that still wait included, and says

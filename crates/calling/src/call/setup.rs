@@ -124,6 +124,8 @@ pub(super) struct DriveState {
     /// The camera went off while another change waited for its answer; the far side still has
     /// to be told.
     pub(super) camera_off_waits: bool,
+    /// The same for a share that ended.
+    pub(super) share_stop_waits: bool,
     pub(super) share_carry: ShareCarry,
     pub(super) deferred_changes: Vec<Change>,
     pub(super) remote_direct_share: Option<String>,
@@ -137,6 +139,16 @@ impl DriveState {
     /// Another change of the media is being agreed with the other side.
     pub(super) fn renegotiates(&self) -> bool {
         self.same_peer.is_some() || self.glare_resend.is_some() || self.next.is_some()
+    }
+
+    /// An ICE restart goes out next. It has to fit in the reconnect window, so nothing may take
+    /// its place.
+    pub(super) fn restart_ready(&self) -> bool {
+        self.restart_requested
+            && !self.renegotiates()
+            && self
+                .reconnect_deadline
+                .is_some_and(|end| end > Instant::now())
     }
 
     /// A hold is on its way to the other side.
@@ -921,6 +933,7 @@ pub(super) async fn prepare(
         portal_pending,
         glare_resend,
         camera_off_waits: false,
+        share_stop_waits: false,
         share_carry: ShareCarry::Idle,
         deferred_changes,
         remote_direct_share,

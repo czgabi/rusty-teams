@@ -1345,6 +1345,69 @@ mod re_offer_tests {
     }
 
     #[tokio::test]
+    async fn a_share_stopped_before_its_answer_stays_off() {
+        let timeline = Timeline::new(false);
+        let change = Change::Share(true);
+        let mut call = IncomingDirectCall::answered().await;
+        let (browser, signaled) = call.share().await;
+        call.local_video.stop_share();
+        call.accept(&browser, &signaled).await;
+        let notice = finish_share_answer(&mut call.local_video, &change, false, &timeline);
+        assert_eq!(notice, None);
+        assert!(!call.local_video.share_live());
+        assert!(call.local_video.share_sending(), "still to be told");
+        let sender = call.local_video.share_line().unwrap().sender();
+        assert!(
+            sender
+                .parameters()
+                .encodings
+                .iter()
+                .all(|encoding| !encoding.active)
+        );
+        call.peer.close();
+
+        // Offered again after glare, now without the share.
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        call.local_video.stop_share();
+        rollback_offer(&call.peer).await;
+        call.local_video.share_offer_rolled_back();
+        let (browser, signaled) = call.hold_offer(false, false).await;
+        call.accept(&browser, &signaled).await;
+        assert!(!call.local_video.share_sending());
+        let notice = finish_share_answer(&mut call.local_video, &change, false, &timeline);
+        assert_eq!(notice, None, "the user stopped it, Teams refused nothing");
+        call.peer.close();
+    }
+
+    #[tokio::test]
+    async fn computer_sound_does_not_outlive_a_share_that_failed_to_start() {
+        use super::super::{software_wanted, sound_outlived_share};
+        use crate::software_audio::SoftwareAudioPlan;
+        let music = crate::MicSettings {
+            music_mode: true,
+            ..Default::default()
+        };
+        let mut call = IncomingDirectCall::answered().await;
+        call.share().await;
+        let sound = software_wanted(music, true, &call.local_video, None);
+        assert!(sound.is_some_and(|plan| plan.computer_sound));
+        assert!(!sound_outlived_share(sound, &call.local_video));
+
+        call.reject_share().await;
+        assert!(sound_outlived_share(sound, &call.local_video));
+        // The microphone's own capture goes on, and nothing at all needs no stop.
+        let microphone = SoftwareAudioPlan::wanted(music, false, true);
+        assert!(microphone.is_some());
+        assert!(!sound_outlived_share(microphone, &call.local_video));
+        assert!(!sound_outlived_share(None, &call.local_video));
+        // What replaces it has no computer sound, so one pass is enough.
+        let next = software_wanted(music, true, &call.local_video, None);
+        assert!(!sound_outlived_share(next, &call.local_video));
+        call.peer.close();
+    }
+
+    #[tokio::test]
     async fn a_share_refused_in_the_answer_can_start_again() {
         for rejected_before in [false, true] {
             a_share_refused_in_the_answer(rejected_before).await;
