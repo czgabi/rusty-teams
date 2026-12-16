@@ -120,7 +120,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
- "windows-registry 0.6.1",
 ]
 
 [[package]]
@@ -327,7 +326,6 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "gpui-kit",
- "gpui-pre-windows",
  "image",
  "ksni",
  "libc",
@@ -420,7 +418,6 @@ dependencies = [
  "gpui-kit",
  "store",
  "teams-core",
- "tempfile",
  "unicode-segmentation",
 ]
 
@@ -1261,7 +1258,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "ort",
  "pollster 0.2.5",
- "rayon",
+ "realfft",
  "serde",
  "serde_json",
  "session",
