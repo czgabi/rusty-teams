@@ -435,6 +435,7 @@ fn more_overlay(
                 .size(px(MORE_SIZE))
                 .rounded_full()
                 .bg(theme::popup())
+                .shadow(theme::flyout_shadow())
                 .text_color(theme::text())
                 .tooltip(tr("calls.organizer.more"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
