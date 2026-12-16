@@ -681,7 +681,7 @@ impl ConversationView {
             scheduled: None,
             post,
         };
-        let mentions = if in_chat {
+        let mentions = if in_chat || self.pinned_thread.is_some() {
             teams_core::user_mention_inputs(&record)
         } else {
             Vec::new()
@@ -740,7 +740,8 @@ impl ConversationView {
         let personal_session = state.personal_session.clone().filter(|_| !mode.read_only);
         if mode.demo {
             if let Some(mut record) = self.own_record(&edit.message_id, cx) {
-                record.body_html = outgoing.html();
+                let html = personal_edit_html(Some(&record), outgoing.html());
+                record.body_html = html;
                 record.edited_at = Some(Utc::now());
                 record.subject = edited_subject(record.subject, subject.as_deref());
                 let _ = store.upsert_messages(std::slice::from_ref(&record));
@@ -761,8 +762,9 @@ impl ConversationView {
             return;
         }
         let original = self.own_record(&edit.message_id, cx);
+        let personal_html = personal_edit_html(original.as_ref(), outgoing.html());
         if let Some(mut record) = original.clone() {
-            record.body_html = outgoing.html();
+            record.body_html = personal_html.clone();
             record.edited_at = Some(Utc::now());
             record.subject = edited_subject(record.subject, subject.as_deref());
             let _ = store.upsert_messages(std::slice::from_ref(&record));
@@ -794,7 +796,7 @@ impl ConversationView {
                     &messages,
                     &conversation_id,
                     &edit.message_id,
-                    &sent.html(),
+                    &personal_html,
                 )
                 .await
                 .map_err(|error| error.to_string())
@@ -915,6 +917,21 @@ fn edited_subject(stored: Option<String>, edited: Option<&str>) -> Option<String
     }
 }
 
+/// The body of an edited message. The composer edits the text only, so the quote and
+/// pictures of the message are added to it again. The optimistic store record and the
+/// personal write use it, and the work engine reads the preserved quote and media from that
+/// store record.
+fn personal_edit_html(original: Option<&MessageRecord>, text_html: String) -> String {
+    let Some(record) = original else {
+        return text_html;
+    };
+    let quote = teams_core::message_quote(record)
+        .map(|quote| teams_core::quote_html(&quote))
+        .unwrap_or_default();
+    let preserved = teams_core::edit_preserved(record);
+    format!("{quote}{text_html}{}", preserved.images_html)
+}
+
 /// Whether a right-click on `clicked` drops the composer's quote instead of quoting it: only when that very
 /// message is quoted and no edit is in progress.
 fn right_click_drops_quote(quoted: Option<&str>, editing: bool, clicked: &str) -> bool {
@@ -977,8 +994,62 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
     use store::{OutboxRecord, OutboxState, OutboxTarget, Store};
 
-    use super::{Delivered, right_click_drops_quote, settle_outbox_row};
+    use super::{Delivered, personal_edit_html, right_click_drops_quote, settle_outbox_row};
     use crate::app_state::{AppState, Mode};
+
+    #[test]
+    fn an_edited_personal_message_keeps_its_pictures_once() {
+        let picture = r#"<img src="https://us-api.asm.skype.com/v1/objects/0-a/views/imgo">"#;
+        let emoji = r#"<img itemtype="http://schema.skype.com/Emoji" src="https://x/smile.png">"#;
+        let mut record = store::MessageRecord {
+            body_html: format!("<p>before {emoji}</p><p>{picture}</p>"),
+            ..Default::default()
+        };
+        for text in ["<p>after</p>", "<p>again</p>"] {
+            record.body_html = personal_edit_html(Some(&record), text.to_owned());
+            assert!(record.body_html.starts_with(text));
+            assert_eq!(record.body_html.matches("/views/imgo").count(), 1);
+            assert!(!record.body_html.contains("smile.png"));
+        }
+        assert_eq!(personal_edit_html(None, "<p>x</p>".into()), "<p>x</p>");
+    }
+
+    #[test]
+    fn an_edited_personal_quote_reply_keeps_its_quote_and_pictures_once() {
+        let quote = r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="170"><strong itemprop="mri">Bob Sample</strong><p itemprop="preview">original</p></blockquote>"#;
+        let picture =
+            r#"<p><img src="https://us-api.asm.skype.com/v1/objects/0-a/views/imgo"></p>"#;
+        let mut record = store::MessageRecord {
+            body_html: format!("{quote}<p>before</p>{picture}"),
+            ..Default::default()
+        };
+        for text in ["<p>after</p>", "<p>again</p>"] {
+            record.body_html = personal_edit_html(Some(&record), text.to_owned());
+            assert!(record.body_html.starts_with("<blockquote"));
+            assert!(record.body_html.contains(r#"itemid="170""#));
+            assert!(record.body_html.contains("original"));
+            assert!(record.body_html.contains(text));
+            assert!(!record.body_html.contains("before"));
+            assert_eq!(record.body_html.matches("<blockquote").count(), 1);
+            assert_eq!(record.body_html.matches("/views/imgo").count(), 1);
+        }
+    }
+
+    #[test]
+    fn an_edited_synced_personal_quote_reply_keeps_its_quote() {
+        let record = store::MessageRecord {
+            body_html: r#"<attachment id="170"></attachment><p>before</p>"#.into(),
+            attachments_json: r#"[{"content_type":"messageReference","id":"170","content":"{\"messageId\":\"170\",\"messagePreview\":\"original\"}","quote":{"message_id":"170","preview":"original","sender_name":"Bob Sample"}}]"#.into(),
+            ..Default::default()
+        };
+        let html = personal_edit_html(Some(&record), "<p>after</p>".into());
+        assert!(html.starts_with("<blockquote"));
+        assert!(html.contains(r#"itemid="170""#));
+        assert!(html.contains("Bob Sample"));
+        assert!(html.contains("original"));
+        assert!(html.contains("<p>after</p>"));
+        assert!(!html.contains("<attachment"));
+    }
 
     /// The conversation that sent it is gone: the reply still clears or fails the row, so it does
     /// not come back as unsent next to the delivered message.

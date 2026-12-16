@@ -229,7 +229,13 @@ fn drag_lock(event: &CalendarEvent, own_email: &str) -> Option<EditLock> {
         event
             .sources
             .iter()
-            .any(|source| *source != CalendarSource::Outlook)
+            // A group's copy follows the organizer's own event.
+            .any(|source| {
+                !matches!(
+                    source,
+                    CalendarSource::Outlook | CalendarSource::OutlookOther
+                )
+            })
     };
     edit_lock(event, own_email).or_else(|| {
         if event.all_day {
@@ -509,6 +515,26 @@ mod tests {
             ..own_meeting()
         };
         assert_eq!(edit_lock(&cancelled, ME), Some(EditLock::Cancelled));
+    }
+
+    #[test]
+    fn shared_and_group_calendars_stay_locked_even_for_an_organizer() {
+        // There `isOrganizer` speaks about the calendar's owner, and the app only reads them.
+        let shared = CalendarEvent {
+            source: CalendarSource::OutlookOther,
+            sources: vec![CalendarSource::OutlookOther],
+            is_organizer: Some(true),
+            organizer_address: Some(ME.into()),
+            ..own_meeting()
+        };
+        assert_eq!(edit_lock(&shared, ME), Some(EditLock::OtherSource));
+        assert_eq!(drag_lock(&shared, ME), Some(EditLock::OtherSource));
+        // The user's own event that a group calendar shows as well.
+        let own_with_group_copy = CalendarEvent {
+            sources: vec![CalendarSource::Outlook, CalendarSource::OutlookOther],
+            ..own_meeting()
+        };
+        assert_eq!(drag_lock(&own_with_group_copy, ME), None);
     }
 
     #[test]
