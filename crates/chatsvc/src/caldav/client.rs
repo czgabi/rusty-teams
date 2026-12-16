@@ -377,6 +377,7 @@ fn to_calendar_event(
         organizer_address: parsed.organizer.as_ref().and_then(|(_, a)| a.clone()),
         ical_uid: Some(parsed.uid.clone()),
         response,
+        is_organizer: None,
         show_as: if parsed.transparent {
             ShowAs::Free
         } else {

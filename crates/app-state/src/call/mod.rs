@@ -53,10 +53,7 @@ pub use history::CallRow;
 pub use launcher::CallLauncher;
 pub use list::{CALL_ROW_HEIGHT, CallsList, EMPTY_HEIGHT, HistoryFilter, ListEntry};
 pub use media::CallMedia;
-pub use meeting_edit::{
-    EditScope, EditSubject, LoadedEdit, MeetingEdit, can_drag, can_edit, edit_for,
-    starts_and_ends_on_one_day,
-};
+pub use meeting_edit::{EditLock, EditScope, EditSubject, LoadedEdit, MeetingEdit, edit_for};
 pub use mic::load_mic;
 pub use model::ConsultCall;
 pub use model::{

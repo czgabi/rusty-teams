@@ -46,6 +46,7 @@ pub fn problem_text(error: &SaveError) -> String {
     let key = match error {
         SaveError::Changed => "calls.meeting.err_changed",
         SaveError::NotOwn => "calls.meeting.err_not_own",
+        SaveError::AllDay => "calls.meeting.err_all_day",
         SaveError::TimeZone => "calls.meeting.err_time_zone",
         SaveError::OtherDay => "calls.meeting.err_other_day",
         SaveError::ClockChange => "calls.meeting.err_clock_change",
@@ -76,7 +77,9 @@ pub fn series_move_problem(change: &EventMove, zone: &impl TimeZone) -> Option<S
         return Some(SaveError::OtherDay);
     }
     let same_shift = new_start - old_start == change.new.0 - change.old.0
-        && wall(change.new.1) - wall(change.old.1) == change.new.1 - change.old.1;
+        && wall(change.new.1) - wall(change.old.1) == change.new.1 - change.old.1
+        // A night with a switch in it is longer or shorter than the others.
+        && wall(change.new.1) - new_start == change.new.1 - change.new.0;
     (!same_shift).then_some(SaveError::ClockChange)
 }
 
@@ -277,7 +280,7 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use chrono::{FixedOffset, NaiveDate};
 
     use super::*;
@@ -327,7 +330,7 @@ mod tests {
 
     /// Germany's 2026 rules: UTC+2 until the last Sunday in October at 01:00 UTC, then UTC+1.
     #[derive(Debug, Clone, Copy)]
-    struct Switching;
+    pub(in crate::call) struct Switching;
 
     impl TimeZone for Switching {
         type Offset = FixedOffset;
@@ -343,7 +346,19 @@ mod tests {
             &self,
             local: &chrono::NaiveDateTime,
         ) -> chrono::MappedLocalTime<FixedOffset> {
-            chrono::MappedLocalTime::Single(self.offset_from_utc_datetime(local))
+            // At 03:00 summer time the clocks go back to 02:00.
+            let hours_into_the_day = *local
+                - NaiveDate::from_ymd_opt(2026, 10, 25)
+                    .unwrap()
+                    .and_time(NaiveTime::MIN);
+            let offset = |hours: i32| FixedOffset::east_opt(hours * 3600).unwrap();
+            if hours_into_the_day < Duration::hours(2) {
+                chrono::MappedLocalTime::Single(offset(2))
+            } else if hours_into_the_day < Duration::hours(3) {
+                chrono::MappedLocalTime::Ambiguous(offset(2), offset(1))
+            } else {
+                chrono::MappedLocalTime::Single(offset(1))
+            }
         }
         fn offset_from_utc_date(&self, date: &NaiveDate) -> FixedOffset {
             self.offset_from_utc_datetime(&date.and_time(NaiveTime::MIN))
@@ -368,6 +383,16 @@ mod tests {
         assert_eq!(
             series_move_problem(&change(at(6), at(8), 15), &Switching),
             None
+        );
+        // Over the switch the night is an hour longer than its clock times say.
+        let evening = Utc.with_ymd_and_hms(2026, 10, 24, 20, 0, 0).unwrap();
+        let night = EventMove {
+            old: (evening, at(5)),
+            new: (evening - Duration::hours(1), at(5)),
+        };
+        assert_eq!(
+            series_move_problem(&night, &Switching),
+            Some(SaveError::ClockChange)
         );
     }
 

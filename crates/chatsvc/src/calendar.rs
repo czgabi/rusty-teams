@@ -11,12 +11,14 @@ use crate::error::{Error, Result};
 mod availability;
 mod edit;
 mod merge;
+mod organizer;
 mod reminders;
 mod schedule;
 
 pub use availability::{BusyTime, PersonSchedule, parse_schedules};
 pub use edit::{EditKind, SaveError, SeenEvent, WantedEvent};
 pub use merge::{HomeCalendar, merge_calendar_events, normalize_join_url};
+pub use organizer::{KnownOrganizer, mark_organizers};
 pub use reminders::{Reminder, parse_reminders};
 pub use schedule::{
     Attendee, CreatedEvent, NewEvent, Repeat, Reply, event_update_body, new_event_body,
@@ -109,6 +111,8 @@ pub struct CalendarEvent {
     pub organizer_address: Option<String>,
     pub ical_uid: Option<String>,
     pub response: ResponseType,
+    /// Whether the user organizes it, as Graph says. None until Graph was asked.
+    pub is_organizer: Option<bool>,
     pub show_as: ShowAs,
     pub dial_in: Option<DialIn>,
     pub source: CalendarSource,
@@ -167,6 +171,7 @@ impl Default for CalendarEvent {
             organizer_address: None,
             ical_uid: None,
             response: ResponseType::default(),
+            is_organizer: None,
             show_as: ShowAs::default(),
             dial_in: None,
             source,
@@ -710,6 +715,7 @@ fn parse_event(entry: &Value) -> Option<CalendarEvent> {
             .or_else(|| text(entry, "iCalUId"))
             .or_else(|| text(entry, "iCalUID")),
         response: response_type(entry),
+        is_organizer: None,
         show_as: show_as(entry),
         dial_in: dial_in(entry),
         source,

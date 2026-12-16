@@ -102,6 +102,7 @@ fn parse_event(
             .map(str::to_owned),
         ical_uid: text(entry, "iCalUID"),
         response: response_status(entry),
+        is_organizer: None,
         show_as: ShowAs::Busy,
         dial_in: None,
         source: CalendarSource::Google,

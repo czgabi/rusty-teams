@@ -114,6 +114,7 @@ fn take_identity(existing: &mut CalendarEvent, incoming: &CalendarEvent) {
     existing.account_id = incoming.account_id.clone();
     existing.calendar_id = incoming.calendar_id.clone();
     existing.response = incoming.response;
+    existing.is_organizer = incoming.is_organizer;
     existing.show_as = incoming.show_as;
 }
 

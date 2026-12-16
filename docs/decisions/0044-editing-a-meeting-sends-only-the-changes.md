@@ -21,10 +21,10 @@ Teams lets the organizer edit a meeting and send the update ([Schedule a meeting
 - Edit opens the form only after the meeting has been read with its full body and attendees, never from the list preview.
 - Times go to Graph in UTC. The form's local times come from the system zone, which can differ from the mailbox zone.
 - An occurrence of a series is edited as that occurrence only; Repeat is hidden. The id lookup by iCalUId is skipped for occurrences because it finds the series master.
-- Edit is shown to the organizer of a one-day, not all-day Outlook meeting. The form has one date and two times.
+- Edit is shown to the organizer of an Outlook meeting. The form has one date and two times, and a second date for a meeting that ends on another day ([ADR 0046](0046-dragging-and-series-edits-ask-first.md)).
 
 ## Consequences
 
 - The organizer's details are edited as plain text: links and formatting in their own part become plain text when they change it. The join block keeps its formatting.
-- No "edit the series" yet, no Edit for all-day, multi-day, Google or CalDAV meetings, and no drag to move a meeting in the grid.
+- No Edit for Google or CalDAV meetings. Series and dragging came with ADR 0046.
 - Every save costs one extra GET, which keeps the join block and attendee roles current even if the meeting changed elsewhere since the form opened.

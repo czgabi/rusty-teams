@@ -1,5 +1,7 @@
 use chatsvc::{Attendee, CalendarEvent, Repeat, Reply, ResponseType, ShowAs};
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
+};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -50,10 +52,36 @@ pub fn default_window(now: DateTime<Utc>, zone: &impl TimeZone) -> (NaiveDateTim
     (start, start + Duration::minutes(DEFAULT_LENGTH_MINUTES))
 }
 
-fn utc_of(zone: &impl TimeZone, date: NaiveDate, time: NaiveTime) -> Option<DateTime<Utc>> {
-    zone.from_local_datetime(&date.and_time(time))
-        .earliest()
-        .map(|moment| moment.with_timezone(&Utc))
+/// Every moment `local` can mean: two in an hour that a clock change repeats, none in one it skips.
+fn moments(zone: &impl TimeZone, local: NaiveDateTime) -> Vec<DateTime<Utc>> {
+    let utc = |moment: DateTime<_>| moment.with_timezone(&Utc);
+    match zone.from_local_datetime(&local) {
+        LocalResult::None => Vec::new(),
+        LocalResult::Single(moment) => vec![utc(moment)],
+        LocalResult::Ambiguous(first, second) => vec![utc(first), utc(second)],
+    }
+}
+
+/// The moment `local` means. One the user left alone stays exactly what it was, as the form knows
+/// only hours and minutes. In a repeated hour it stays on the side `original` was on, else it is
+/// the first.
+fn moment_of(
+    zone: &impl TimeZone,
+    local: NaiveDateTime,
+    original: Option<(NaiveDateTime, DateTime<Utc>)>,
+) -> Option<(NaiveDateTime, DateTime<Utc>)> {
+    let minute = |time: NaiveDateTime| (time.date(), time.hour(), time.minute());
+    if let Some(untouched) = original.filter(|(shown, _)| minute(*shown) == minute(local)) {
+        return Some(untouched);
+    }
+    let found = moments(zone, local);
+    let side = original
+        .map(|(shown, was)| (moments(zone, shown), was))
+        .filter(|(both, _)| both.len() == 2)
+        .and_then(|(both, was)| both.iter().position(|moment| *moment == was))
+        .unwrap_or(0);
+    let moment = found.get(side).or(found.first())?;
+    Some((local, *moment))
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +89,8 @@ pub struct FormValues {
     pub subject: String,
     pub date: Option<NaiveDate>,
     pub start: NaiveTime,
+    /// None: the day it starts on.
+    pub end_date: Option<NaiveDate>,
     pub end: NaiveTime,
     pub repeat: Repeat,
     pub details: String,
@@ -68,8 +98,10 @@ pub struct FormValues {
     pub people: Vec<Invitee>,
 }
 
+/// `original` is the meeting the form was opened with, None for a new one.
 pub fn draft_from_form(
     values: FormValues,
+    original: Option<&MeetingDraft>,
     zone: &impl TimeZone,
     time_zone_name: Option<String>,
 ) -> Result<MeetingDraft, String> {
@@ -80,19 +112,37 @@ pub fn draft_from_form(
     let date = values
         .date
         .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_date"))?;
-    let start = utc_of(zone, date, values.start)
-        .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_start"))?;
-    let end = utc_of(zone, date, values.end)
-        .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_end"))?;
-    if end <= start {
+    let end_date = values.end_date.unwrap_or(date);
+    let (local_start, start) = moment_of(
+        zone,
+        date.and_time(values.start),
+        original.map(|original| (original.local_start, original.start)),
+    )
+    .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_start"))?;
+    let (local_end, mut end) = moment_of(
+        zone,
+        end_date.and_time(values.end),
+        original.map(|original| (original.local_end, original.end)),
+    )
+    .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_end"))?;
+    let untouched = original.is_some_and(|original| end == original.end);
+    if !untouched && moments(zone, local_start).len() == 2 {
+        // Both in the repeated hour: 02:45 to 02:50 is five minutes, not an hour and five.
+        let next = moments(zone, local_end)
+            .into_iter()
+            .find(|moment| *moment > start);
+        end = next.unwrap_or(end);
+    }
+    // The clock decides for a new end, else the repeated hour would turn 02:30 - 02:30 into an hour.
+    if end <= start || (!untouched && local_end <= local_start) {
         return Err(app_base::ui_locale::tr("calls.meeting.err_order"));
     }
     Ok(MeetingDraft {
         subject: subject.to_owned(),
         start,
         end,
-        local_start: date.and_time(values.start),
-        local_end: date.and_time(values.end),
+        local_start,
+        local_end,
         time_zone_name,
         repeat: values.repeat,
         details: values.details.trim().to_owned(),
@@ -672,6 +722,7 @@ impl AppState {
 mod tests {
     use chrono::FixedOffset;
 
+    use super::super::event_change::tests::Switching;
     use super::*;
 
     fn utc(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
@@ -730,12 +781,14 @@ mod tests {
                 subject: " Planning ".into(),
                 date: day(),
                 start: time(11, 0),
+                end_date: None,
                 end: time(11, 30),
                 repeat: Repeat::Weekly,
                 details: "  Agenda  ".into(),
                 show_as: ShowAs::OutOfOffice,
                 people: Vec::new(),
             },
+            None,
             &plus_two(),
             Some("W. Europe Standard Time".into()),
         )
@@ -762,19 +815,124 @@ mod tests {
     }
 
     #[test]
-    fn the_form_rejects_a_missing_title_date_or_backwards_times() {
-        let build = |subject: &str, date, start, end| {
+    fn the_form_takes_an_end_on_the_next_day() {
+        let values = FormValues {
+            subject: "Night shift".into(),
+            date: day(),
+            start: time(22, 0),
+            end_date: day().and_then(|date| date.succ_opt()),
+            end: time(2, 0),
+            repeat: Repeat::Never,
+            details: String::new(),
+            show_as: ShowAs::Busy,
+            people: Vec::new(),
+        };
+        let draft = draft_from_form(values, None, &plus_two(), None).unwrap();
+        assert_eq!(draft.end - draft.start, Duration::hours(4));
+        assert_eq!(draft.local_end.to_string(), "2026-10-15 02:00:00");
+    }
+
+    #[test]
+    fn the_hour_that_comes_twice_stays_on_the_side_it_was_on() {
+        // 25 October in Berlin: 02:00 - 03:00 comes in summer time and again in winter time.
+        let night = |hour, minute, second| {
+            Utc.with_ymd_and_hms(2026, 10, 25, hour, minute, second)
+                .unwrap()
+        };
+        let draft = |start: DateTime<Utc>, end: DateTime<Utc>| MeetingDraft {
+            subject: "Night shift".into(),
+            start,
+            end,
+            local_start: start.with_timezone(&Switching).naive_local(),
+            local_end: end.with_timezone(&Switching).naive_local(),
+            time_zone_name: None,
+            repeat: Repeat::Never,
+            details: String::new(),
+            show_as: ShowAs::Busy,
+            people: Vec::new(),
+        };
+        let edited = |original: &MeetingDraft, start, end| {
             let values = FormValues {
-                subject: subject.into(),
-                date,
+                subject: "New title".into(),
+                date: Some(original.local_start.date()),
                 start,
+                end_date: Some(original.local_end.date()),
                 end,
                 repeat: Repeat::Never,
                 details: String::new(),
                 show_as: ShowAs::Busy,
                 people: Vec::new(),
             };
-            draft_from_form(values, &plus_two(), None)
+            let draft = draft_from_form(values, Some(original), &Switching, None).unwrap();
+            (draft.start, draft.end)
+        };
+        // Ends at the second 02:00. A new title keeps even its seconds, 02:30 is the second one.
+        let late = draft(night(0, 0, 0) - Duration::hours(4), night(1, 0, 59));
+        assert_eq!(
+            edited(&late, time(22, 0), time(2, 0)),
+            (late.start, late.end)
+        );
+        assert_eq!(
+            edited(&late, time(22, 0), time(2, 30)),
+            (late.start, night(1, 30, 0))
+        );
+        // 02:45 to 02:15 is half an hour here.
+        let over_the_switch = draft(night(0, 45, 0), night(1, 15, 0));
+        assert_eq!(
+            edited(&over_the_switch, time(2, 45), time(2, 15)),
+            (over_the_switch.start, over_the_switch.end)
+        );
+        assert_eq!(
+            edited(&over_the_switch, time(2, 45), time(2, 50)),
+            (night(0, 45, 0), night(0, 50, 0))
+        );
+        // A meeting of the next day in winter time, moved here, keeps its hour.
+        let values = FormValues {
+            subject: "Moved".into(),
+            date: NaiveDate::from_ymd_opt(2026, 10, 25),
+            start: time(1, 30),
+            end_date: None,
+            end: time(2, 30),
+            repeat: Repeat::Never,
+            details: String::new(),
+            show_as: ShowAs::Busy,
+            people: Vec::new(),
+        };
+        let next_day = draft(
+            night(0, 30, 0) + Duration::days(1),
+            night(1, 30, 0) + Duration::days(1),
+        );
+        let moved = draft_from_form(values, Some(&next_day), &Switching, None).unwrap();
+        assert_eq!(moved.end - moved.start, Duration::hours(1));
+        let backwards = FormValues {
+            subject: "No length".into(),
+            date: NaiveDate::from_ymd_opt(2026, 10, 25),
+            start: time(2, 30),
+            end_date: None,
+            end: time(2, 30),
+            repeat: Repeat::Never,
+            details: String::new(),
+            show_as: ShowAs::Busy,
+            people: Vec::new(),
+        };
+        assert!(draft_from_form(backwards, None, &Switching, None).is_err());
+    }
+
+    #[test]
+    fn the_form_rejects_a_missing_title_date_or_backwards_times() {
+        let build = |subject: &str, date, start, end| {
+            let values = FormValues {
+                subject: subject.into(),
+                date,
+                start,
+                end_date: None,
+                end,
+                repeat: Repeat::Never,
+                details: String::new(),
+                show_as: ShowAs::Busy,
+                people: Vec::new(),
+            };
+            draft_from_form(values, None, &plus_two(), None)
         };
         assert_eq!(
             build(" ", day(), time(9, 0), time(10, 0)).unwrap_err(),
