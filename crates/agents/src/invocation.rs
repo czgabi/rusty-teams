@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::action::{ANSWER_ID, AgentAction, BUILD_ID, runs_claude_code};
+use crate::action::{AgentAction, BUILD_ID, claude_code_at, launched_through_wsl};
 use crate::profile::{AgentProfile, Environment};
 use crate::template::{UnknownPlaceholder, Values, placeholders_in, render, split_command};
 
@@ -150,8 +150,9 @@ fn working_directory(profile: &AgentProfile, action: &AgentAction) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pins {
     Unpinned,
-    /// Answer replies to someone else's message: no built-in tools, no MCP server but `teams`, and the
-    /// default permission mode, so the user's `defaultMode` and allow rules cannot widen it.
+    /// Every action but Build, Answer and the user's own ones alike: they work on someone else's
+    /// message. No built-in tools, no MCP server but `teams`, and the default permission mode, so the
+    /// user's `defaultMode` and allow rules cannot widen it.
     Answer,
     /// Build is meant to edit files, but in `acceptEdits` unless the action names a mode itself, never
     /// in the user's `defaultMode`.
@@ -161,26 +162,30 @@ enum Pins {
 /// The Answer pins. `--tools=` is one argument with an empty value: an empty argument of its own could get
 /// lost on the way through `wsl.exe` and the shell. `--strict-mcp-config` keeps out every MCP server but
 /// the run's own `teams` config, which is the app itself; `--no-chrome` keeps out Claude in Chrome, which
-/// strict mode does not. `mcp__teams` needs no approval, as with the default Answer args.
-const ANSWER_PINS: [&str; 6] = [
+/// strict mode does not. `--disable-slash-commands` keeps out the user's skills and commands.
+/// `mcp__teams` needs no approval, as with the default Answer args.
+const ANSWER_PINS: [&str; 7] = [
     "--permission-mode",
     "default",
     "--tools=",
     "--strict-mcp-config",
     "--no-chrome",
+    "--disable-slash-commands",
     "--allowedTools=mcp__teams",
 ];
 const BUILD_PINS: [&str; 2] = ["--permission-mode", "acceptEdits"];
 
-fn pins_for(profile: &AgentProfile, action: &AgentAction) -> Pins {
-    if !runs_claude_code(&profile.command) {
-        return Pins::Unpinned;
-    }
-    match action.id.as_str() {
-        ANSWER_ID => Pins::Answer,
-        BUILD_ID => Pins::Build,
-        _ => Pins::Unpinned,
-    }
+/// The pins for a run, and where Claude Code sits in the command: the pins go right after it.
+fn pins_for(profile: &AgentProfile, action: &AgentAction) -> (Pins, usize) {
+    let Some(at) = claude_code_at(&split_command(&profile.command)) else {
+        return (Pins::Unpinned, 0);
+    };
+    let pins = if action.id == BUILD_ID {
+        Pins::Build
+    } else {
+        Pins::Answer
+    };
+    (pins, at)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -202,7 +207,16 @@ fn widening_flag_values(name: &str) -> Option<FlagValues> {
         // An agent's own `mcpServers` load even with `--strict-mcp-config`.
         "--agent" | "--agents" => Some(FlagValues::One),
         "--permission-mode" => Some(FlagValues::One),
-        "--tools" | "--mcp-config" => Some(FlagValues::List),
+        // More settings, plugins, folders or system prompt text than the pins allow for.
+        "--settings"
+        | "--setting-sources"
+        | "--plugin-dir"
+        | "--plugin-url"
+        | "--system-prompt"
+        | "--system-prompt-file"
+        | "--append-system-prompt"
+        | "--append-system-prompt-file" => Some(FlagValues::One),
+        "--tools" | "--mcp-config" | "--add-dir" => Some(FlagValues::List),
         _ => None,
     }
 }
@@ -271,7 +285,7 @@ pub fn build_invocation(
         cwd: working_dir.clone(),
         ..Values::default()
     };
-    let pins = pins_for(profile, action);
+    let (pins, claude_at) = pins_for(profile, action);
     let mut raw_tokens: Vec<String> = split_command(&profile.command)
         .into_iter()
         .chain(split_command(action.extra_args_for(profile)))
@@ -280,10 +294,9 @@ pub fn build_invocation(
         return Err(InvocationError::EmptyCommand);
     }
     if pins == Pins::Answer {
-        let program = raw_tokens.remove(0);
-        raw_tokens = std::iter::once(program)
-            .chain(without_widening_flags(raw_tokens))
-            .collect();
+        // Only Claude Code's own args: a launcher's, such as `wsl -d <distro>`, stay.
+        let args = raw_tokens.split_off(claude_at + 1);
+        raw_tokens.extend(without_widening_flags(args));
     }
     let uses_prompt_placeholder = raw_tokens
         .iter()
@@ -305,7 +318,15 @@ pub fn build_invocation(
         && !profile.mcp_config_flag.is_empty()
     {
         let path = write_mcp_config(directory, session_id, endpoint)?;
-        let argument = mcp_config_argument(&profile.mcp_config_flag, &path, &profile.environment);
+        let mut argument =
+            mcp_config_argument(&profile.mcp_config_flag, &path, &profile.environment);
+        // `wsl -e claude` on a Windows host profile: Claude Code runs in Linux and needs the /mnt path.
+        if profile.environment == Environment::Host
+            && pins != Pins::Unpinned
+            && launched_through_wsl(&split_command(&profile.command), claude_at)
+        {
+            argument = wsl_path(&argument);
+        }
         if pins == Pins::Unpinned {
             tokens.push(profile.mcp_config_flag.clone());
             tokens.push(argument);
@@ -315,9 +336,9 @@ pub fn build_invocation(
         }
         cleanup.push(path);
     }
-    // Right after the program: an option at the end of the args that lacks its value would take the
+    // Right after Claude Code: an option at the end of the args that lacks its value would take the
     // first pin as its value, and a bare `--` would turn the pins into plain text.
-    tokens.splice(1..1, pinned);
+    tokens.splice(claude_at + 1..claude_at + 1, pinned);
     let stdin = (!uses_prompt_placeholder).then(|| prompt.to_string());
 
     match &profile.environment {
@@ -549,6 +570,7 @@ mod tests {
             "--tools=",
             "--strict-mcp-config",
             "--no-chrome",
+            "--disable-slash-commands",
             "--allowedTools=mcp__teams",
             "-p",
             "--output-format",
@@ -867,6 +889,7 @@ mod tests {
             "--tools=",
             "--strict-mcp-config",
             "--no-chrome",
+            "--disable-slash-commands",
             "--allowedTools=mcp__teams",
             "-p",
             "--output-format",
@@ -1410,7 +1433,7 @@ mod tests {
     }
 
     #[test]
-    fn other_clis_and_other_actions_get_no_pins() {
+    fn other_clis_get_no_pins_and_other_claude_actions_get_the_answer_pins() {
         let directory = tempfile::tempdir().unwrap();
         for profile in [
             AgentProfile::codex_host(),
@@ -1452,8 +1475,160 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(pinned_mode(&plan.run.args), ["plan"]);
+        assert_eq!(pinned_mode(&plan.run.args), ["default"]);
+        assert!(plan.run.args.contains(&"--tools=".to_string()));
+        // "Answer this" deleted and added again gets a new id, and still its pins.
+        let readded = AgentAction {
+            id: "action".to_string(),
+            ..AgentAction::answer_this("claude-host")
+        };
+        let plan = build_invocation(
+            &AgentProfile::claude_host(),
+            &readded,
+            "p",
+            "sid",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(pinned_mode(&plan.run.args), ["default"]);
+    }
+
+    #[test]
+    fn pins_follow_claude_code_behind_a_launcher() {
+        let directory = tempfile::tempdir().unwrap();
+        for (command, launcher) in [
+            (
+                "npx -y @anthropic-ai/claude-code -p --session-id {session_id}",
+                vec!["-y", "@anthropic-ai/claude-code"],
+            ),
+            (
+                "wsl -d Ubuntu -e claude -p --session-id {session_id}",
+                vec!["-d", "Ubuntu", "-e", "claude"],
+            ),
+            (
+                "env DEBUG=1 claude -p --session-id {session_id}",
+                vec!["DEBUG=1", "claude"],
+            ),
+        ] {
+            let profile = AgentProfile {
+                command: command.to_string(),
+                ..AgentProfile::claude_host()
+            };
+            let action = AgentAction {
+                extra_args: "--permission-mode bypassPermissions".to_string(),
+                ..AgentAction::answer_this("claude-host")
+            };
+            let plan = build_invocation(
+                &profile,
+                &action,
+                "p",
+                "sid",
+                Some(&endpoint()),
+                Some(directory.path()),
+            )
+            .unwrap();
+            let args = &plan.run.args;
+            assert_eq!(args[..launcher.len()], launcher[..], "{command}");
+            assert_eq!(
+                args[launcher.len()..launcher.len() + ANSWER_PINS.len()],
+                ANSWER_PINS.map(String::from),
+                "{command}"
+            );
+            assert_eq!(pinned_mode(args), ["default"], "{command}");
+            assert!(args.windows(2).any(|pair| pair == ["--session-id", "sid"]));
+        }
+        let unreadable = AgentProfile {
+            command: "sh -lc \"claude -p\"".to_string(),
+            ..AgentProfile::claude_host()
+        };
+        let plan = build_invocation(
+            &unreadable,
+            &AgentAction::answer_this("claude-host"),
+            "p",
+            "sid",
+            None,
+            None,
+        )
+        .unwrap();
         assert!(!plan.run.args.contains(&"--tools=".to_string()));
+    }
+
+    #[test]
+    fn claude_code_through_wsl_gets_the_linux_path_of_the_mcp_config() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = AgentProfile {
+            command: "wsl -e claude -p --session-id {session_id}".to_string(),
+            ..AgentProfile::claude_host()
+        };
+        let plan = build_invocation(
+            &profile,
+            &AgentAction::answer_this("claude-host"),
+            "p",
+            "sid",
+            Some(&endpoint()),
+            Some(directory.path()),
+        )
+        .unwrap();
+        let path = directory.path().join("mcp-sid.json");
+        assert!(plan.run.args.contains(&format!(
+            "--mcp-config={}",
+            wsl_path(&path.to_string_lossy())
+        )));
+    }
+
+    #[test]
+    fn answer_args_cannot_add_settings_plugins_folders_or_prompt_text() {
+        let action = AgentAction {
+            extra_args: "--settings s.json --setting-sources user --plugin-dir p \
+                --plugin-url u --add-dir a b --system-prompt x --system-prompt-file f \
+                --append-system-prompt y --append-system-prompt-file g --model sonnet"
+                .to_string(),
+            ..AgentAction::answer_this("claude-host")
+        };
+        let plan = build_invocation(
+            &AgentProfile::claude_host(),
+            &action,
+            "p",
+            "sid",
+            None,
+            None,
+        )
+        .unwrap();
+        for dropped in [
+            "--settings",
+            "s.json",
+            "--setting-sources",
+            "user",
+            "--plugin-dir",
+            "p",
+            "--plugin-url",
+            "u",
+            "--add-dir",
+            "a",
+            "b",
+            "--system-prompt",
+            "x",
+            "--system-prompt-file",
+            "f",
+            "--append-system-prompt",
+            "y",
+            "--append-system-prompt-file",
+            "g",
+        ] {
+            assert!(!plan.run.args.iter().any(|arg| arg == dropped), "{dropped}");
+        }
+        assert!(
+            plan.run
+                .args
+                .contains(&"--disable-slash-commands".to_string())
+        );
+        assert!(
+            plan.run
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--model", "sonnet"])
+        );
     }
 
     #[test]

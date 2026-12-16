@@ -46,19 +46,25 @@ const LEGACY_WORKING_DIR: &str = "~";
 const LEGACY_ANSWER_TEMPLATE: &str = "{sender} asked me in the Teams chat \"{chat}\":\n\n{message}\n\nEarlier messages in this chat:\n{thread}\n\nResearch what is needed. The `teams` MCP server can show images of messages (`get_image`) and list the newest messages of other chats (`recent_messages`). `write_message` also takes up to 4 images; to mention someone pass mentions:[{user_id,name}] (user ids are in read_messages sender_id/mentions), and `add_reaction` adds an emoji reaction to a message. Then write my reply with the `write_message` tool of the `teams` MCP server: conversation_id \"{conversation_id}\", reply_to_message_id \"{message_id}\", session_id \"{session_id}\", agent \"{agent}\". Never send anything any other way. {extra}";
 const LEGACY_BUILD_TEMPLATE: &str = "{sender} asked me in the Teams chat \"{chat}\" to build something:\n\n{message}\n\nEarlier messages in this chat:\n{thread}\n\nBuild what is asked in this repository. The `teams` MCP server can show images of messages (`get_image`) and list the newest messages of other chats (`recent_messages`). `write_message` also takes up to 4 images; to mention someone pass mentions:[{user_id,name}] (user ids are in read_messages sender_id/mentions), and `add_reaction` adds an emoji reaction to a message. When done, write a short reply to {sender} with the `write_message` tool of the `teams` MCP server: conversation_id \"{conversation_id}\", reply_to_message_id \"{message_id}\", session_id \"{session_id}\", agent \"{agent}\". To watch something slow such as CI or a pull request, call `schedule_wakeup` of the `teams` MCP server with session_id \"{session_id}\" and end your turn instead of waiting; you are resumed later, also after a restart. {extra}";
 
-/// The program of `command`, lowercase, without its folder and `.exe`, `.cmd` or `.bat`.
-fn program_name(command: &str) -> String {
-    let program = crate::template::split_command(command)
-        .into_iter()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+/// A program token, lowercase, without its folder and `.exe`, `.cmd` or `.bat`.
+fn program_of(token: &str) -> String {
+    let program = token.to_ascii_lowercase();
     let name = program.rsplit(['/', '\\']).next().unwrap_or(&program);
     [".exe", ".cmd", ".bat"]
         .iter()
         .find_map(|suffix| name.strip_suffix(suffix))
         .unwrap_or(name)
         .to_string()
+}
+
+/// The program of `command`, as `program_of` gives it.
+fn program_name(command: &str) -> String {
+    program_of(
+        &crate::template::split_command(command)
+            .into_iter()
+            .next()
+            .unwrap_or_default(),
+    )
 }
 
 /// True when the command runs the Codex, Cursor or Antigravity CLI, which fail on Claude Code flags.
@@ -69,9 +75,84 @@ fn rejects_claude_flags(command: &str) -> bool {
     )
 }
 
-/// True when the command runs Claude Code.
-pub(crate) fn runs_claude_code(command: &str) -> bool {
-    program_name(command) == "claude"
+/// Where Claude Code itself sits in the split command, also behind a launcher the app can read:
+/// `npx`, `bunx` or `pnpx @anthropic-ai/claude-code`, `env X=1 claude`, `cmd /c claude` and
+/// `wsl [-d distro] -e claude`. `None` for any other program and for a command the app cannot read
+/// safely: a later token with spaces or shell characters, which a shell may split again (one whole
+/// command line in quotes after `sh -c` or `cmd /c`), and `wsl` without `-e`, which runs its args
+/// through the login shell.
+pub(crate) fn claude_code_at(tokens: &[String]) -> Option<usize> {
+    // The first token is started directly, so a folder such as `C:\Program Files` may have spaces.
+    let plain = |index: usize, token: &str| {
+        index == 0
+            || !token.contains(|character: char| {
+                character.is_whitespace() || "&|;<>()$`^%\"'".contains(character)
+            })
+    };
+    let mut index = 0;
+    loop {
+        let token = tokens.get(index)?;
+        if !plain(index, token) {
+            return None;
+        }
+        match program_of(token).as_str() {
+            "claude" => return Some(index),
+            "npx" | "bunx" | "pnpx" => {
+                index += 1;
+                while matches!(
+                    tokens.get(index)?.as_str(),
+                    "-y" | "--yes" | "-q" | "--quiet"
+                ) {
+                    index += 1;
+                }
+                let package = tokens.get(index)?.to_ascii_lowercase();
+                let name = package
+                    .strip_prefix("@anthropic-ai/claude-code")
+                    .filter(|version| version.is_empty() || version.starts_with('@'));
+                return name.map(|_| index);
+            }
+            "env" => {
+                index += 1;
+                while tokens.get(index).is_some_and(|token| {
+                    token.contains('=') && !token.starts_with('-') && plain(index, token)
+                }) {
+                    index += 1;
+                }
+            }
+            "cmd" => {
+                if !tokens.get(index + 1)?.eq_ignore_ascii_case("/c") {
+                    return None;
+                }
+                index += 2;
+            }
+            "wsl" => {
+                index += 1;
+                loop {
+                    match tokens.get(index)?.as_str() {
+                        "-d" | "--distribution" | "-u" | "--user" | "--cd" => index += 2,
+                        "-e" | "--exec" => {
+                            index += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// True when Claude Code at `at` runs through `wsl`, so it needs Linux paths.
+pub(crate) fn launched_through_wsl(tokens: &[String], at: usize) -> bool {
+    tokens[..at.min(tokens.len())]
+        .iter()
+        .any(|token| program_of(token) == "wsl")
+}
+
+/// True when the command runs Claude Code, so the app can pin what its runs may do.
+pub fn runs_claude_code(command: &str) -> bool {
+    claude_code_at(&crate::template::split_command(command)).is_some()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +306,43 @@ mod tests {
             "",
         ] {
             assert!(!runs_claude_code(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn claude_code_is_found_behind_the_launchers_the_app_can_read() {
+        let at = |command: &str| claude_code_at(&crate::template::split_command(command));
+        assert_eq!(at("npx -y @anthropic-ai/claude-code -p"), Some(2));
+        assert_eq!(at("bunx @anthropic-ai/claude-code@2.1.0 -p"), Some(1));
+        assert_eq!(at("npx.cmd --yes @Anthropic-AI/claude-code"), Some(2));
+        assert_eq!(at("env FOO=1 BAR=2 claude -p"), Some(3));
+        assert_eq!(at("cmd /c claude.exe -p"), Some(2));
+        assert_eq!(at("CMD.EXE /C env X=1 claude"), Some(4));
+        assert_eq!(at("wsl -e claude -p"), Some(2));
+        assert_eq!(at("wsl.exe -d Ubuntu -e claude -p"), Some(4));
+        assert_eq!(at("wsl --cd ~ --exec /usr/bin/claude -p"), Some(4));
+        assert_eq!(
+            at(r#""C:\Program Files\nodejs\npx.cmd" -y @anthropic-ai/claude-code"#),
+            Some(2)
+        );
+        for unreadable in [
+            "sh -lc \"claude -p\"",
+            "cmd /c \"claude -p\"",
+            "cmd claude",
+            "npx -p @anthropic-ai/claude-code claude",
+            "npx @anthropic-ai/claude-code-router",
+            "env -i claude",
+            "wsl --shell-type login claude",
+            "wsl claude -p",
+            "wsl -- claude -p",
+            "cmd /k claude",
+            r#"cmd /c "cd C:\r && C:\bin\claude --add-dir C:\x\claude""#,
+            r#"wsl -e "/usr/bin/claude -p; /x/claude""#,
+            "env X=$(evil) claude",
+            "npx",
+            "env X=1",
+        ] {
+            assert_eq!(at(unreadable), None, "{unreadable}");
         }
     }
 

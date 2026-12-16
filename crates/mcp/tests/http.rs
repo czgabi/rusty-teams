@@ -393,16 +393,14 @@ async fn call(
         .and_then(|content| content.as_text())
         .map(|text| text.text.clone())
         .unwrap_or_default();
-    let is_error = result.is_error == Some(true);
-    let text = if is_error {
-        text
-    } else {
-        teams_content(&text).to_owned()
-    };
-    (is_error, text)
+    // Results and errors alike come between the wrapper tags.
+    (
+        result.is_error == Some(true),
+        teams_content(&text).to_owned(),
+    )
 }
 
-/// Every successful result is Teams content between the wrapper tags.
+/// Every result and every error is Teams content between the wrapper tags.
 fn teams_content(text: &str) -> &str {
     text.strip_prefix("<teams_content>\n")
         .and_then(|inner| inner.strip_suffix("\n</teams_content>"))
