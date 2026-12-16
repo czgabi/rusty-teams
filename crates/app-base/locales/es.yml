@@ -536,42 +536,8 @@ calls:
     details: Detalles
     details_placeholder: Añadir detalles
     teams_link_added: Se añade el enlace de la reunión de Teams
-    edit_title: "Editar reunión"
-    send_update: "Enviar actualización"
-    err_edit_read_only: "No se pueden editar reuniones en modo de solo lectura."
-    scope_title: "Editar un evento periódico"
-    scope_event: "Solo este evento"
-    scope_series: "Todos los eventos de la serie"
-    time_title: "¿Cambiar la hora?"
-    time_before: "Antes"
-    time_after: "Después"
-    saving: "Guardando..."
-    checking: "Comprobando el evento..."
-    update_goes_out: "Todas las personas invitadas reciben una actualización."
-    series_days_stay: "Los días de la serie no cambian."
-    series_reset: "Una hora nueva puede restablecer los eventos modificados o eliminados por separado."
-    series_reset_days: "Una hora nueva puede restablecer los días que se cambiaron o eliminaron por separado: %{dates}"
-    series_in_utc: "Esta serie está guardada en UTC. Su hora se desplaza una hora con el cambio de hora."
-    end_date: "Fecha de finalización"
-    err_all_day: "Los días de un evento de todo el día no se pueden cambiar aquí. No se guardó nada. Cámbielos en Outlook."
-    lock_other_source: "Este evento es de otro calendario. Cámbielo allí."
-    lock_cancelled: "Este evento se canceló."
-    lock_organizer_unknown: "No se ha confirmado que usted organiza este evento, por lo que no se puede cambiar aquí."
-    lock_drag_all_day: "Los eventos de todo el día no se pueden arrastrar. Abra el evento para editarlo."
-    lock_drag_several_days: "Los eventos de un día o más no se pueden arrastrar. Abra el evento para editarlo."
-    lock_drag_several_calendars: "Este evento también está en otro calendario, por lo que no se puede arrastrar. Ábralo para editar la copia de Outlook."
-    all_day_stays: "Los días de un evento de todo el día solo se pueden cambiar en Outlook."
-    err_changed: "Este evento ha cambiado desde que se cargó el calendario. No se ha guardado nada. Inténtalo de nuevo con la versión actual."
-    err_not_own: "Solo el organizador puede cambiar este evento."
-    err_time_zone: "La zona horaria de este evento no se puede cambiar aquí de forma segura. No se ha guardado nada. Cámbialo en Outlook."
-    err_other_day: "La serie se repite en días fijos. Solo este evento se puede mover a otro día."
-    err_clock_change: "Entre estas horas hay un cambio de hora, por lo que solo se puede mover este evento."
-    err_neighbour: "Outlook no permite mover un evento al día de otro evento de la serie ni más allá. No se ha guardado nada."
-    err_not_saved: "No se ha guardado nada: %{reason}"
-    err_unclear: "No está claro si el cambio se ha guardado. Comprueba el evento en el calendario antes de volver a cambiarlo."
 calendar:
   peek:
-    edit: Editar
     all_day: Todo el día
     teams_meeting: Reunión de Microsoft Teams
     google_meet: Google Meet

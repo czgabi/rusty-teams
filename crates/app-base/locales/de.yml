@@ -724,36 +724,6 @@ calls:
     details: Details
     details_placeholder: Details hinzufügen
     teams_link_added: Teams-Besprechungslink wird hinzugefügt
-    scope_title: "Wiederkehrenden Termin bearbeiten"
-    scope_event: "Nur dieser Termin"
-    scope_series: "Alle Termine der Serie"
-    time_title: "Zeit ändern?"
-    time_before: "Bisher"
-    time_after: "Neu"
-    saving: "Wird gespeichert..."
-    checking: "Termin wird geprüft..."
-    update_goes_out: "Alle Eingeladenen erhalten ein Update."
-    series_days_stay: "Die Tage der Serie bleiben gleich."
-    series_reset: "Eine neue Zeit kann einzeln geänderte oder gelöschte Termine zurücksetzen."
-    series_reset_days: "Eine neue Uhrzeit kann einzeln geänderte oder gelöschte Tage auf die Serie zurücksetzen: %{dates}"
-    series_in_utc: "Diese Serie ist in UTC gespeichert. Ihre Uhrzeit verschiebt sich bei der Zeitumstellung um eine Stunde."
-    end_date: "Enddatum"
-    err_all_day: "Die Tage eines ganztägigen Termins lassen sich hier nicht ändern. Es wurde nichts gespeichert. Ändern Sie sie in Outlook."
-    lock_other_source: "Dieser Termin stammt aus einem anderen Kalender. Ändern Sie ihn dort."
-    lock_cancelled: "Dieser Termin wurde abgesagt."
-    lock_organizer_unknown: "Es ist nicht bestätigt, dass Sie diesen Termin organisieren. Deshalb lässt er sich hier nicht ändern."
-    lock_drag_all_day: "Ganztägige Termine lassen sich nicht ziehen. Öffnen Sie den Termin, um ihn zu bearbeiten."
-    lock_drag_several_days: "Termine, die einen Tag oder länger dauern, lassen sich nicht ziehen. Öffnen Sie den Termin, um ihn zu bearbeiten."
-    lock_drag_several_calendars: "Dieser Termin steht auch in einem anderen Kalender und lässt sich deshalb nicht ziehen. Öffnen Sie ihn, um die Outlook-Kopie zu bearbeiten."
-    all_day_stays: "Die Tage eines ganztägigen Termins lassen sich nur in Outlook ändern."
-    err_changed: "Dieser Termin wurde geändert, seit der Kalender geladen wurde. Es wurde nichts gespeichert. Versuchen Sie es mit dem aktuellen Stand noch einmal."
-    err_not_own: "Nur der Organisator kann diesen Termin ändern."
-    err_time_zone: "Die Zeitzone dieses Termins lässt sich hier nicht sicher ändern. Es wurde nichts gespeichert. Ändern Sie den Termin in Outlook."
-    err_other_day: "Die Serie findet an festen Tagen statt. Nur dieser Termin kann auf einen anderen Tag verschoben werden."
-    err_clock_change: "Zwischen diesen Zeiten wird die Uhr umgestellt. Deshalb kann nur dieser Termin verschoben werden."
-    err_neighbour: "Outlook erlaubt nicht, einen Termin auf den Tag eines anderen Termins der Serie oder darüber hinaus zu verschieben. Es wurde nichts gespeichert."
-    err_not_saved: "Es wurde nichts gespeichert: %{reason}"
-    err_unclear: "Es ist unklar, ob die Änderung gespeichert wurde. Prüfen Sie den Termin im Kalender, bevor Sie ihn erneut ändern."
     show_as: Anzeigen als
     show_as_free: Frei
     show_as_working_elsewhere: An anderem Ort tätig
