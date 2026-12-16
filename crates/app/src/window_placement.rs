@@ -239,15 +239,13 @@ fn fit(bounds: Bounds<Pixels>, min_size: Size<Pixels>, visible: Bounds<Pixels>) 
     if !reachable {
         return Bounds::centered_at(visible.center(), window_size);
     }
+    // The window is no larger than the display, yet `left + width - width` can round to just
+    // below `left` at a fractional scale factor, and `clamp` panics when its limits cross.
+    let max_x = (visible.right() - window_size.width).max(visible.left());
+    let max_y = (visible.bottom() - window_size.height).max(visible.top());
     let origin = point(
-        bounds
-            .origin
-            .x
-            .clamp(visible.left(), visible.right() - window_size.width),
-        bounds
-            .origin
-            .y
-            .clamp(visible.top(), visible.bottom() - window_size.height),
+        bounds.origin.x.clamp(visible.left(), max_x),
+        bounds.origin.y.clamp(visible.top(), max_y),
     );
     Bounds::new(origin, window_size)
 }
@@ -419,5 +417,67 @@ mod tests {
         let display = rect(1920., 0., 2560., 1440.);
         let bounds = rect(2000., 50., 1400., 900.);
         assert_eq!(fit(bounds, MIN, display), bounds);
+    }
+
+    // At 150 % a 2560 px wide display right of a 1920 px one starts at 1280 and is 1706.67 wide,
+    // and `encode` rounds a window maximized on it to 1707: `left + width - width` comes out
+    // just below `left`, which made `clamp` panic on every start (#528).
+    #[test]
+    fn a_window_as_wide_as_a_scaled_display_fills_it() {
+        let display = rect(1920. / 1.5, 0., 2560. / 1.5, 1392. / 1.5);
+        let bounds = rect(1280., 0., 1707., 928.);
+        assert_eq!(fit(bounds, MIN, display), display);
+    }
+
+    #[test]
+    fn a_window_as_tall_as_a_scaled_display_fills_it() {
+        let display = rect(0., 2560. / 1.5, 1280., 1392. / 1.5);
+        let bounds = rect(0., 1707., 1280., 928.);
+        assert_eq!(fit(bounds, MIN, display), display);
+    }
+
+    #[test]
+    fn a_window_as_wide_as_a_scaled_display_left_of_the_main_one_fills_it() {
+        let display = rect(-1366. / 1.5, 0., 3840. / 1.5, 1392. / 1.5);
+        let bounds = rect(-911., 0., 2560., 928.);
+        assert_eq!(fit(bounds, MIN, display), display);
+    }
+
+    #[test]
+    fn a_window_saved_maximized_fits_its_display_at_any_scale() {
+        for scale in [1.25_f32, 1.5, 1.75, 2.25] {
+            for offset in [-3840_f32, -3656., -2560., -1920., -1366., 0., 1920., 2560.] {
+                for (width, height) in [
+                    (1920_f32, 1032_f32),
+                    (2560., 1392.),
+                    (3840., 2112.),
+                    (1366., 720.),
+                ] {
+                    let display = rect(
+                        offset / scale,
+                        offset / scale,
+                        width / scale,
+                        height / scale,
+                    );
+                    // What `encode` keeps of a window that covers the display.
+                    let saved = rect(
+                        (offset / scale).round(),
+                        (offset / scale).round(),
+                        (width / scale).round(),
+                        (height / scale).round(),
+                    );
+                    let fitted = fit(saved, MIN, display);
+                    // Centering can land a rounding step past an edge.
+                    let slack = px(0.01);
+                    assert!(
+                        fitted.left() >= display.left() - slack
+                            && fitted.top() >= display.top() - slack
+                            && fitted.right() <= display.right() + slack
+                            && fitted.bottom() <= display.bottom() + slack,
+                        "{saved:?} on {display:?} became {fitted:?}"
+                    );
+                }
+            }
+        }
     }
 }
