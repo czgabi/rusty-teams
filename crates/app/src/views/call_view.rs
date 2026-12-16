@@ -798,6 +798,42 @@ fn share_items(popup: PopupMenu, app: &Entity<AppState>, model: &CallModel) -> P
     popup
 }
 
+/// Opening the menu lists the screens and windows again (`refresh_share_sources`), but the
+/// menu is built from the list known before, so windows opened since then were missing.
+/// The open menu is rebuilt whenever a new list arrives.
+fn follow_share_sources(
+    app: &Entity<AppState>,
+    mut shown: Vec<ShareSource>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) {
+    let items_app = app.clone();
+    cx.observe_in(app, window, move |menu, app, window, cx| {
+        let model = {
+            let Some(call) = app.read(cx).call.as_ref() else {
+                return;
+            };
+            if !share_sources_changed(&mut shown, &call.model.share_sources) {
+                return;
+            }
+            call.model.clone()
+        };
+        menu.rebuild(window, cx, |popup, _, _| {
+            share_items(popup, &items_app, &model)
+        });
+    })
+    .detach();
+}
+
+/// Whether `current` differs from the list the menu shows; remembers it when it does.
+fn share_sources_changed(shown: &mut Vec<ShareSource>, current: &[ShareSource]) -> bool {
+    if shown.as_slice() == current {
+        return false;
+    }
+    *shown = current.to_vec();
+    true
+}
+
 /// The dropdown builds its items once per opening, before the thumbnails taken on opening
 /// arrive, so each item reads its thumbnail from the call when it is drawn.
 fn share_source_item(
@@ -883,7 +919,8 @@ fn share_button(app: &Entity<AppState>, model: &CallModel, menu_open: bool) -> A
     let open_app = app.clone();
     let model = model.clone();
     tool_trigger("call-share", face)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
+            follow_share_sources(&app, model.share_sources.clone(), window, cx);
             share_items(popup, &app, &model)
         })
         .open(menu_open)
@@ -1972,6 +2009,31 @@ mod tests {
                 assert_eq!(cx.update(|cx| item.is_inactive(cx)), music_mode);
             }
         }
+    }
+
+    /// The open share menu takes the list that opening it asked for, once.
+    #[test]
+    fn an_open_share_menu_takes_each_new_window_list_once() {
+        use calling::{ShareKind, ShareSource};
+        let source = |id: u64, kind: ShareKind, title: &str| ShareSource {
+            id,
+            kind,
+            title: title.into(),
+        };
+        let before = vec![
+            source(1, ShareKind::Screen, ""),
+            source(2, ShareKind::Window, "Notes"),
+        ];
+        let mut shown = before.clone();
+        assert!(!super::share_sources_changed(&mut shown, &before));
+        let mut after = before.clone();
+        after.push(source(3, ShareKind::Window, "Sheet"));
+        assert!(super::share_sources_changed(&mut shown, &after));
+        assert_eq!(shown, after);
+        assert!(!super::share_sources_changed(&mut shown, &after));
+        let renamed = vec![before[0].clone(), source(2, ShareKind::Window, "Notes 2")];
+        assert!(super::share_sources_changed(&mut shown, &renamed));
+        assert!(super::share_sources_changed(&mut shown, &before[..1]));
     }
 
     #[test]
