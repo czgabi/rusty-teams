@@ -1330,6 +1330,7 @@ agents:
     no_output: "Žádný výstup"
     no_steps: "Zatím žádné kroky"
   settings:
+    command_unrestricted: "Rusty Teams umí omezit jen to, co smí dělat Claude Code. Spuštění tohoto příkazu, i na zprávy od jiných lidí, může dělat cokoli, co dovolí jeho vlastní nastavení."
     note: "Agenti dostanou zprávu, jejího odesílatele a až 20 předchozích zpráv. Bez vás se do Teams nic neodešle."
     on_this_computer: "NA TOMTO POČÍTAČI"
     scan_again: "Prohledat znovu"
@@ -2578,6 +2579,7 @@ message_menu:
   unpin: "Odepnout"
   unsave: "Zrušit uložení této zprávy"
 message_row:
+  forward_origin_unavailable: "K původní zprávě nemáte přístup."
   edited: "Upraveno"
   forwarded: "Přeposláno"
   new: "Nové"
@@ -2622,6 +2624,15 @@ quick_view:
   unknown_author: "Neznámý"
   unsave: "Zrušit uložení"
 reactions:
+  category_activities: "Aktivity"
+  category_animals: "Zvířata a příroda"
+  category_flags: "Vlajky"
+  category_food: "Jídlo a pití"
+  category_objects: "Předměty"
+  category_people: "Lidé a tělo"
+  category_smileys: "Smajlíci a emoce"
+  category_symbols: "Symboly"
+  category_travel: "Cestování a místa"
   choose_emoji: "Vyberte emoji"
   customize_description: "Klikněte níže na reakci a pak vyberte emoji, kterým ji nahradíte."
   customize_title: "Přizpůsobte si reakce a vzhled v Teams"
